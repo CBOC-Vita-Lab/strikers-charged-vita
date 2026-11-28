@@ -7996,7 +7996,7 @@
   },
   {
    "path": "native/platform/sdk/tests/test_ax.cpp",
-   "sha256": "b2fc5e9676233154e2ec12fd7e32f2879e13d44d31675d539c4c8a74eb3200fe"
+   "sha256": "cd46458e6a72fc4b3a5a940e534bcf7248dc0bccba60334e3fba221eaf42f163"
   },
   {
    "path": "native/platform/sdk/tests/test_cert_clock.cpp",
@@ -8128,7 +8128,7 @@
   },
   {
    "path": "native/platform/sdk/tests/test_os.cpp",
-   "sha256": "f6cc34497df11302cd34e7ca774056d3147f64f183b6f88c136fba26e41fb750"
+   "sha256": "7edc11bc7d8df0428c9ac7db5f1d7742f22e4c9d62a9bfd48d2849049e5137df"
   },
   {
    "path": "native/platform/sdk/tests/test_safe_file.cpp",

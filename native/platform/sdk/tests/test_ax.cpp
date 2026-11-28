@@ -104,10 +104,11 @@ int main() {
            g_callbacks, st.mix_ns_total / 1e6, st.mix_ns_max / 1e6);
     CHECK(g_callbacks > 200);
     CHECK(g_cap_frames > 20000);
-    // analyse: find a stretch with signal; count rising zero crossings of the left channel
-    uint32_t best_start = 0; int peak = 0;
-    for (uint32_t i = 0; i < g_cap_frames; ++i) { int a = abs(g_cap[i * 2]); if (a > peak) { peak = a; best_start = i; } }
-    printf("  peak %d at frame %u\n", peak, best_start);
+    // analyse: find the active signal span (ignoring startup silence before the voice starts
+    // and shutdown tail after AX_VOICE_STOP) and count rising zero crossings of the left channel.
+    uint32_t peak_at = 0; int peak = 0;
+    for (uint32_t i = 0; i < g_cap_frames; ++i) { int a = abs(g_cap[i * 2]); if (a > peak) { peak = a; peak_at = i; } }
+    printf("  peak %d at frame %u\n", peak, peak_at);
     if (getenv("MSC_AX_STATS")) {
         for (uint32_t b = 0; b + 4800 <= g_cap_frames; b += 4800) {
             int pk = 0; for (uint32_t i = b; i < b + 4800; ++i) { int a = abs(g_cap[i * 2]); if (a > pk) pk = a; int c = abs(g_cap[i * 2 + 1]); if (c > pk) pk = c; }
@@ -115,15 +116,26 @@ int main() {
         }
     }
     CHECK(peak > 1500);
-    uint32_t a0 = best_start > 8000 ? best_start - 4000 : 2000, a1 = a0 + 16000 <= g_cap_frames ? a0 + 16000 : g_cap_frames;
+    uint32_t first_sig = g_cap_frames, last_sig = 0;
+    const int thresh = peak / 2;
+    for (uint32_t i = 0; i < g_cap_frames; ++i) {
+        if (abs(g_cap[i * 2]) > thresh) {
+            if (first_sig == g_cap_frames) first_sig = i;
+            last_sig = i;
+        }
+    }
+    uint32_t a0 = first_sig + 1000;
+    uint32_t a1 = last_sig > 1000 ? last_sig - 1000 : 0;
+    if (a1 > a0 + 16000) a1 = a0 + 16000;
+    CHECK(a1 > a0 && (a1 - a0) >= 8000);
     int rising = 0; double energy = 0, lr = 0;
     for (uint32_t i = a0 + 1; i < a1; ++i) {
         if (g_cap[(i - 1) * 2] < 0 && g_cap[i * 2] >= 0) rising++;
         energy += (double)g_cap[i * 2] * g_cap[i * 2];
         lr += (double)g_cap[i * 2] * g_cap[i * 2 + 1];
     }
-    double secs = (double)(a1 - a0) / 32000.0;
-    printf("  %d rising crossings in %.3f s = %.1f Hz\n", rising, secs, rising / secs);
+    double secs = a1 > a0 ? (double)(a1 - a0) / 32000.0 : 1.0;
+    printf("  %d rising crossings in %.3f s (frames %u..%u) = %.1f Hz\n", rising, secs, a0, a1, rising / secs);
     CHECK(rising / secs > 900 && rising / secs < 1100);
     CHECK(lr > 0);   // centred voice: left and right correlated
 

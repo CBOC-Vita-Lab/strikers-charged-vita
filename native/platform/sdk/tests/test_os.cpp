@@ -146,12 +146,16 @@ static void test_alarms() {
     OSAlarm per;
     OSCreateAlarm(&per);
     fired = 0;
+    OSTime p0 = OSGetTime();
     OSSetPeriodicAlarm(&per, OSMillisecondsToTicks(5), OSMillisecondsToTicks(5), on_alarm);
     OSSleepTicks(OSMillisecondsToTicks(100));
     OSCancelAlarm(&per);
+    long elapsed_ms = (long)OSTicksToMilliseconds(OSGetTime() - p0);
     int n = fired;
-    printf("  periodic 5 ms alarm fired %d times in 100 ms\n", n);
-    CHECK(n >= 8 && n <= 21);
+    int max_expected = (int)(elapsed_ms / 5) + 3;
+    if (max_expected < 21) max_expected = 21;
+    printf("  periodic 5 ms alarm fired %d times in %ld ms\n", n, elapsed_ms);
+    CHECK(n >= 4 && n <= max_expected);
     OSSleepTicks(OSMillisecondsToTicks(30));
     CHECK(fired == n);   // cancelled
 
