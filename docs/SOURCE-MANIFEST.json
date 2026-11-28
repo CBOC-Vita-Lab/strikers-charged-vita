@@ -1,5 +1,5 @@
 {
- "date": "2026-11-27",
+ "date": "2026-11-28",
  "scope": "Current source tree (native/, renderer/, dependencies/); packaged runtime provenance is recorded separately in docs/RELEASE.json",
  "files": [
   {
@@ -7944,7 +7944,7 @@
   },
   {
    "path": "native/platform/sdk/tests/fake_sce/fake_sce.cpp",
-   "sha256": "47d5ad3a526135256416d63f186861dffa2a1059664a0641e08da51d179155a1"
+   "sha256": "6e089f7fce062d7f463cd18cc566678ab528aaf021fe92e78083ec4009d4322d"
   },
   {
    "path": "native/platform/sdk/tests/fake_sce/psp2/display.h",

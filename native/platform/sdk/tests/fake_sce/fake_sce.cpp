@@ -19,11 +19,10 @@
 #include <psp2/kernel/threadmgr.h>
 
 namespace {
-std::mutex g_mu;
-int g_next = 100;
 struct Sema { sem_t s; };
 struct Thr {
     pthread_t th;
+    int id = 0;
     bool started = false, exited = false;
     SceKernelThreadEntry entry = 0;
     char arg[64];
@@ -33,15 +32,27 @@ struct Thr {
     int status = 0;
     void* stackBase = 0;
 };
-std::map<int, Sema*> g_semas;
-std::map<int, Thr*> g_threads;
-std::map<int, void*> g_blocks;
-std::map<int, size_t> g_sizes;
+struct FakeState {
+    std::mutex mu;
+    int next = 100;
+    std::map<int, Sema*> semas;
+    std::map<int, Thr*> threads;
+    std::map<int, void*> blocks;
+    std::map<int, size_t> sizes;
+};
+// Immortal by design: host tests may exit while detached helper threads (e.g. os-alarm)
+// are still starting up or waiting inside fake sceKernel* calls, so these tables and mutex
+// must stay alive through __cxa_finalize.
+FakeState& state() {
+    static FakeState* s = new FakeState();
+    return *s;
+}
 __thread int tl_id = 0;
 Thr* thr(int id) {
-    std::lock_guard<std::mutex> l(g_mu);
-    auto it = g_threads.find(id);
-    return it == g_threads.end() ? 0 : it->second;
+    FakeState& st = state();
+    std::lock_guard<std::mutex> l(st.mu);
+    auto it = st.threads.find(id);
+    return it == st.threads.end() ? 0 : it->second;
 }
 }  // namespace
 
@@ -52,24 +63,27 @@ int sceDisplayGetVcount(void) { return -1; }
 SceUID sceKernelCreateSema(const char*, SceUInt, int initVal, int, SceKernelSemaOptParam*) {
     Sema* s = new Sema;
     sem_init(&s->s, 0, (unsigned)initVal);
-    std::lock_guard<std::mutex> l(g_mu);
-    int id = g_next++;
-    g_semas[id] = s;
+    FakeState& st = state();
+    std::lock_guard<std::mutex> l(st.mu);
+    int id = st.next++;
+    st.semas[id] = s;
     return id;
 }
 int sceKernelDeleteSema(SceUID id) {
-    std::lock_guard<std::mutex> l(g_mu);
-    auto it = g_semas.find(id);
-    if (it == g_semas.end()) return -1;
+    FakeState& st = state();
+    std::lock_guard<std::mutex> l(st.mu);
+    auto it = st.semas.find(id);
+    if (it == st.semas.end()) return -1;
     sem_destroy(&it->second->s);
     delete it->second;
-    g_semas.erase(it);
+    st.semas.erase(it);
     return 0;
 }
 static Sema* sema(int id) {
-    std::lock_guard<std::mutex> l(g_mu);
-    auto it = g_semas.find(id);
-    return it == g_semas.end() ? 0 : it->second;
+    FakeState& st = state();
+    std::lock_guard<std::mutex> l(st.mu);
+    auto it = st.semas.find(id);
+    return it == st.semas.end() ? 0 : it->second;
 }
 int sceKernelSignalSema(SceUID id, int n) {
     Sema* s = sema(id);
@@ -110,10 +124,7 @@ int sceKernelUnlockLwMutex(SceKernelLwMutexWork* w, int) { return pthread_mutex_
 
 static void* thread_main(void* p) {
     Thr* t = (Thr*)p;
-    {
-        std::lock_guard<std::mutex> l(g_mu);
-        for (auto& kv : g_threads) if (kv.second == t) tl_id = kv.first;
-    }
+    tl_id = t->id;
     int r = t->entry(t->arglen, t->arg);
     t->status = r;
     t->exited = true;
@@ -129,9 +140,11 @@ SceUID sceKernelCreateThread(const char* name, SceKernelThreadEntry entry, int p
     t->prio = prio;
     t->mask = mask;
     t->stack = (int)stackSize;
-    std::lock_guard<std::mutex> l(g_mu);
-    int id = g_next++;
-    g_threads[id] = t;
+    FakeState& st = state();
+    std::lock_guard<std::mutex> l(st.mu);
+    int id = st.next++;
+    t->id = id;
+    st.threads[id] = t;
     return id;
 }
 int sceKernelStartThread(SceUID id, SceSize len, void* argp) {
@@ -156,11 +169,12 @@ int sceKernelWaitThreadEnd(SceUID id, int* stat, SceUInt*) {
     return 0;
 }
 int sceKernelDeleteThread(SceUID id) {
-    std::lock_guard<std::mutex> l(g_mu);
-    auto it = g_threads.find(id);
-    if (it == g_threads.end()) return -1;
+    FakeState& st = state();
+    std::lock_guard<std::mutex> l(st.mu);
+    auto it = st.threads.find(id);
+    if (it == st.threads.end()) return -1;
     delete it->second;
-    g_threads.erase(it);
+    st.threads.erase(it);
     return 0;
 }
 int sceKernelExitThread(int status) {
@@ -175,19 +189,16 @@ int sceKernelExitDeleteThread(int status) {
     pthread_t self = pthread_self();
     pthread_detach(self);   // nobody will join a self-deleting thread
     {
-        std::lock_guard<std::mutex> l(g_mu);
-        auto it = g_threads.find(id);
-        if (it != g_threads.end()) { delete it->second; g_threads.erase(it); }
+        FakeState& st = state();
+        std::lock_guard<std::mutex> l(st.mu);
+        auto it = st.threads.find(id);
+        if (it != st.threads.end()) { delete it->second; st.threads.erase(it); }
     }   // released before pthread_exit: the program has no exceptions, so no destructor runs on the way out
     pthread_exit(0);
     return 0;
 }
 SceUID sceKernelGetThreadId(void) {
-    if (tl_id) return tl_id;
-    static std::mutex m;
-    std::lock_guard<std::mutex> l(m);
-    static int mainid = 1;
-    return mainid;   // the process's main thread
+    return tl_id ? tl_id : 1;   // 1 = the process's main thread
 }
 int sceKernelGetThreadInfo(SceUID id, SceKernelThreadInfo* info) {
     memset(((char*)info) + sizeof(SceSize), 0, sizeof(*info) - sizeof(SceSize));
@@ -236,7 +247,8 @@ SceUID sceKernelAllocMemBlock(const char*, SceKernelMemBlockType, SceSize size, 
     // The Vita's user memory sits in 0x81000000..0x9FFFFFFF (what the audio mixer's address rule needs): hint there.
     // Deliberately filled with garbage, not zero: the Vita file must clear the block itself.
     static uintptr_t hint = 0x84000000u;
-    std::lock_guard<std::mutex> l(g_mu);
+    FakeState& st = state();
+    std::lock_guard<std::mutex> l(st.mu);
     void* p = MAP_FAILED;
 #ifdef MAP_FIXED_NOREPLACE
     p = mmap((void*)hint, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
@@ -246,25 +258,27 @@ SceUID sceKernelAllocMemBlock(const char*, SceKernelMemBlockType, SceSize size, 
     if (p == MAP_FAILED) return -1;
     hint = ((uintptr_t)p + size + 0xfffffu) & ~(uintptr_t)0xfffffu;
     memset(p, 0xA5, size);
-    int id = g_next++;
-    g_blocks[id] = p;
-    g_sizes[id] = size;
+    int id = st.next++;
+    st.blocks[id] = p;
+    st.sizes[id] = size;
     return id;
 }
 int sceKernelGetMemBlockBase(SceUID id, void** base) {
-    std::lock_guard<std::mutex> l(g_mu);
-    auto it = g_blocks.find(id);
-    if (it == g_blocks.end()) return -1;
+    FakeState& st = state();
+    std::lock_guard<std::mutex> l(st.mu);
+    auto it = st.blocks.find(id);
+    if (it == st.blocks.end()) return -1;
     *base = it->second;
     return 0;
 }
 int sceKernelFreeMemBlock(SceUID id) {
-    std::lock_guard<std::mutex> l(g_mu);
-    auto it = g_blocks.find(id);
-    if (it == g_blocks.end()) return -1;
-    munmap(it->second, g_sizes[id]);
-    g_blocks.erase(it);
-    g_sizes.erase(id);
+    FakeState& st = state();
+    std::lock_guard<std::mutex> l(st.mu);
+    auto it = st.blocks.find(id);
+    if (it == st.blocks.end()) return -1;
+    munmap(it->second, st.sizes[id]);
+    st.blocks.erase(it);
+    st.sizes.erase(id);
     return 0;
 }
 }  // extern "C"
