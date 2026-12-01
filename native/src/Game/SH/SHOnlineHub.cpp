@@ -31,6 +31,7 @@
 #include "NL/nlBind.h"
 #include "NL/nlFunction.inl"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlLocalizationLookup.h"
 #include "Game/FE/feDPD.h"
 #include "Game/SH/SHNavigation.h"
@@ -258,7 +259,7 @@ void SHOnlineHub::UpdateFriendAndSeasonText()
     nlSNPrintf(onlineText, 4, (const u16*)L"%d", online);
     nlSNPrintf(friendsText, 4, (const u16*)L"%d", friends);
     WideBasicString friendString = Format(WideBasicString(LookupLocString("ONLINE_HUB_FRIENDS")), onlineText, friendsText);
-    memcpy(mFriendsText, friendString.c_str(), sizeof(mFriendsText));
+    nlStrNCpy(mFriendsText, friendString.c_str(), sizeof(mFriendsText) / sizeof(mFriendsText[0]));
     text->SetString(mFriendsText);
     DWCDate date;
     DWCTime time;
@@ -282,7 +283,7 @@ void SHOnlineHub::UpdateFriendAndSeasonText()
     }
     text = FEFinder<TLTextInstance, 3>::Find<>(mPresentation->m_currentSlide, "Layer", "subheading");
     WideBasicString string = Format(WideBasicString(LookupLocString("ONLINE_HUB_DAYS_REMAIN")), days, hours, minutes);
-    memcpy(mDaysRemainText, string.c_str(), sizeof(mDaysRemainText));
+    nlStrNCpy(mDaysRemainText, string.c_str(), sizeof(mDaysRemainText) / sizeof(mDaysRemainText[0]));
     text->SetString(mDaysRemainText);
 }
 

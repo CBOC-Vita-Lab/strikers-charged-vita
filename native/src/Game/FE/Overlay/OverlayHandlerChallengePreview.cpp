@@ -19,6 +19,7 @@
 #include "NL/nlBind.h"
 #include "NL/nlLocalization.h"
 #include "NL/nlFormat_fwd.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlPrint.h"
 
 #include <string.h>
@@ -140,7 +141,7 @@ void ChallengePreviewOverlay::SceneCreated()
     WideBasicString string = Format(
         WideBasicString(g_pLocalization->GetString("CHALLENGE_PREVIEW_OBJECTIVE")),
         g_pLocalization->GetString(objective));
-    memcpy(mTextBuffers[0], string.c_str(), sizeof(mTextBuffers[0]));
+    nlStrNCpy(mTextBuffers[0], string.c_str(), sizeof(mTextBuffers[0]) / sizeof(mTextBuffers[0][0]));
     text->SetString(mTextBuffers[0]);
 
     int remainingTime = challenge->GetRemainingTime();
@@ -164,7 +165,7 @@ void ChallengePreviewOverlay::SceneCreated()
     }
 
     text = FEFinder<TLTextInstance, 3>::Find<TLInstance>(options, "OPTION_2");
-    memcpy(mTextBuffers[1], string.c_str(), sizeof(mTextBuffers[1]));
+    nlStrNCpy(mTextBuffers[1], string.c_str(), sizeof(mTextBuffers[1]) / sizeof(mTextBuffers[1][0]));
     text->SetString(mTextBuffers[1]);
 
     unsigned short homeScore[4];
@@ -176,7 +177,7 @@ void ChallengePreviewOverlay::SceneCreated()
         homeScore, awayScore);
 
     text = FEFinder<TLTextInstance, 3>::Find<TLInstance>(options, "OPTION_4");
-    memcpy(mTextBuffers[2], string.c_str(), sizeof(mTextBuffers[2]));
+    nlStrNCpy(mTextBuffers[2], string.c_str(), sizeof(mTextBuffers[2]) / sizeof(mTextBuffers[2][0]));
     text->SetString(mTextBuffers[2]);
 
     GetHBMManager()->Unblock();

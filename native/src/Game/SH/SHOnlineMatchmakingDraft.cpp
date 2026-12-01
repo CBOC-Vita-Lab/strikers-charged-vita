@@ -29,6 +29,13 @@
 #include "Game/FE/feDPD.h"
 #include "Game/SH/SHNavigation.h"
 #include "Game/FE/tlDefault.h"
+#include "platform/sdk/net/np_settings_help.h"
+
+extern "C" int NpOnlineFormatSearchStatus(char* out, size_t size, int elapsedSec) __attribute__((weak));
+
+static float sMatchmakingSearchElapsed = 0.0f;
+static int sMatchmakingLastSec = -1;
+static char sMatchmakingLastStatus[192] = "";
 
 int gOnlineLocalControllerIndices[2] = { -1, -1 };
 u8 gOnlineStartMatchmaking;
@@ -96,6 +103,10 @@ SHOnlineMatchmakingDraft::SHOnlineMatchmakingDraft()
     , mCountdown(-1)
     , mErrorPopupOpen(false)
 {
+    sMatchmakingSearchElapsed = 0.0f;
+    sMatchmakingLastSec = -1;
+    sMatchmakingLastStatus[0] = 0;
+    NpSettingsHelpShow(0, 0, 0, 0);
     if (gOnlineStartMatchmaking)
     {
         mPlayerCount = gOnlineMaxMatchmakingEntries;
@@ -192,8 +203,11 @@ void SHOnlineMatchmakingDraft::UpdateDraftStatuses()
 
 SHOnlineMatchmakingDraft::~SHOnlineMatchmakingDraft()
 {
+    NpSettingsHelpShow(0, 0, 0, 0);
+    sMatchmakingLastStatus[0] = 0;
+    sMatchmakingLastSec = -1;
     SHNavigation* scene = GetNavigationScene();
-    if (scene != 0)
+    if (scene != 0 && scene->mTimer != 0)
         scene->mTimer->m_bVisible = false;
 }
 
@@ -275,7 +289,10 @@ void SHOnlineMatchmakingDraft::SceneCreated()
 
 void SHOnlineMatchmakingDraft::UpdateCountdownText(int countdown)
 {
-    TLTextInstance* text = static_cast<TLTextInstance*>(GetNavigationScene()->mTimer);
+    SHNavigation* nav = GetNavigationScene();
+    if (nav == 0 || nav->mTimer == 0)
+        return;
+    TLTextInstance* text = static_cast<TLTextInstance*>(nav->mTimer);
     if (countdown == -1)
         text->m_bVisible = false;
     else
@@ -290,6 +307,9 @@ void SHOnlineMatchmakingDraft::UpdateCountdownText(int countdown)
 
 inline void SHOnlineMatchmakingDraft::ShowError(int error)
 {
+    NpSettingsHelpShow(0, 0, 0, 0);
+    sMatchmakingLastStatus[0] = 0;
+    UpdateCountdownText(-1);
     if (GameSceneManager::Instance()->GetSceneType(GameSceneManager::Instance()->GetCurrentScene()) != SCENE_POPUP_MENU)
     {
         FEAudio::StopAnimAudioEvent(0x89B1FC93, (void*)0x2A);
@@ -329,12 +349,17 @@ void SHOnlineMatchmakingDraft::Update(float fDeltaT)
         if (NetworkDraft::Instance()->mState == NET_DRAFT_CAPTAINS)
         {
             mDraftStarted = true;
+            NpSettingsHelpShow(0, 0, 0, 0);
+            sMatchmakingLastStatus[0] = 0;
+            UpdateCountdownText(NetworkDraft::Instance()->GetCountdown());
             UpdateDraftTeams();
             FEMusic::StartStreamIfDifferent(8);
             FEAudio::StopAnimAudioEvent(0x89B1FC93, (void*)0x2A);
         }
         else if (g_pNetworkSession->GetOnlineLobby()->mMatchFailed)
         {
+            NpSettingsHelpShow(0, 0, 0, 0);
+            sMatchmakingLastStatus[0] = 0;
             g_pNetworkSession->GetOnlineLobby()->CloseConnectionsAndReset();
             if (g_pNetworkSession->RequiresDisconnectAfterError())
                 mReturnScene = SCENE_MAIN_MENU;
@@ -344,6 +369,35 @@ void SHOnlineMatchmakingDraft::Update(float fDeltaT)
         }
         else
         {
+            sMatchmakingSearchElapsed += fDeltaT;
+            const int sec = sMatchmakingSearchElapsed > 0.0f ? int(sMatchmakingSearchElapsed) : 0;
+            if (sec != sMatchmakingLastSec)
+            {
+                sMatchmakingLastSec = sec;
+                if (NetworkDraft::Instance()->GetCountdown() == -1)
+                {
+                    SHNavigation* nav = GetNavigationScene();
+                    if (nav != 0 && nav->mTimer != 0)
+                    {
+                        TLTextInstance* text = static_cast<TLTextInstance*>(nav->mTimer);
+                        char buffer[8];
+                        nlSNPrintf(buffer, sizeof(buffer), "%d:%02d", sec / 60, sec % 60);
+                        nlStrToWcs(buffer, mCountdownBuffer, 8);
+                        text->SetString(mCountdownBuffer);
+                        text->m_bVisible = true;
+                    }
+                }
+                if (NpOnlineFormatSearchStatus)
+                {
+                    char status[192];
+                    if (NpOnlineFormatSearchStatus(status, sizeof(status), sec) && strcmp(status, sMatchmakingLastStatus) != 0)
+                    {
+                        nlStrNCpy(sMatchmakingLastStatus, status, sizeof(sMatchmakingLastStatus));
+                        sMatchmakingLastStatus[sizeof(sMatchmakingLastStatus) - 1] = 0;
+                        NpSettingsHelpShow(sMatchmakingLastStatus, 0, 0, mFEScene);
+                    }
+                }
+            }
             int count = g_pNetworkSession->GetOnlineLobby()->GetConnectionCount();
             if (mConnectionCount != count)
             {
@@ -412,6 +466,8 @@ void SHOnlineMatchmakingDraft::Update(float fDeltaT)
                 mScrollWidget.Update(event, fDeltaT);
             if (mBackButton.UpdateBackButton(event, fDeltaT))
             {
+                NpSettingsHelpShow(0, 0, 0, 0);
+                sMatchmakingLastStatus[0] = 0;
                 CancelOnlineMatchmaking();
                 FEMusic::StartStreamIfDifferent(8);
                 FEAudio::StopAnimAudioEvent(0x89B1FC93, (void*)0x2A);

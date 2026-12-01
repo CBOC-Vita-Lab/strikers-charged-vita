@@ -117,7 +117,7 @@ describe('worker + durable object', () => {
     const st = await call('GET', '/v1/admin/stats', undefined, undefined, { admin: true });
     expect(st.data.profiles).toBeGreaterThanOrEqual(1);
     const ex = await call('GET', '/v1/admin/export', undefined, undefined, { admin: true });
-    expect(ex.data.schema).toEqual([{ id: 1, name: 'initial' }, { id: 2, name: 'abuse_controls' }, { id: 3, name: 'status_that_lasts' }, { id: 1001, name: 'strikers_endpoint_claims' }, { id: 1002, name: 'friends_quick_match' }, { id: 1003, name: 'problem_reports' }, { id: 1004, name: 'queue_same_build' }, { id: 1005, name: 'guess_misses_report_summary' }, { id: 1006, name: 'turn_pass_usernames' }]);
+    expect(ex.data.schema).toEqual([{ id: 1, name: 'initial' }, { id: 2, name: 'abuse_controls' }, { id: 3, name: 'status_that_lasts' }, { id: 1001, name: 'strikers_endpoint_claims' }, { id: 1002, name: 'friends_quick_match' }, { id: 1003, name: 'problem_reports' }, { id: 1004, name: 'queue_same_build' }, { id: 1005, name: 'guess_misses_report_summary' }, { id: 1006, name: 'turn_pass_usernames' }, { id: 1007, name: 'matches_started_index' }]);
     const rows = await call('GET', '/v1/admin/export?table=profiles&after=0&limit=1000', undefined, undefined, { admin: true });
     const row = rows.data.rows.find((r) => r.pid === who.pid);
     expect(row.name).toBe(who.name);

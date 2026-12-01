@@ -28,7 +28,7 @@
 #include "Game/TweakValue.inl"
 
 static int s_nTimeoutFindingMaxPlayersAcceptMin = 20;
-static float s_fConnectionTimeout = 5.0f;
+static float s_fConnectionTimeout = 15.0f;
 
 static void MatchmakingCallback(
     DWCError error, BOOL cancelled, void* param);
@@ -995,6 +995,7 @@ void NetworkLobby::Update(float dt)
             {
                 SendLocalMachineInfo(0);
                 mState = NET_LOBBY_READY;
+                mConnectionDeadline = 0.0f;
             }
         }
         break;
@@ -1014,6 +1015,7 @@ void NetworkLobby::Update(float dt)
             tDebugPrintManager::Print(DC_NETWORK,
                 "DWCLobby host finished waiting for all machine info\n");
             mState = NET_LOBBY_READY;
+            mConnectionDeadline = 0.0f;
         }
         break;
     }
@@ -1028,6 +1030,7 @@ void NetworkLobby::Update(float dt)
 void NetworkLobby::MarkGameStarted()
 {
     mGameStarted = 1;
+    mConnectionDeadline = 0.0f;
 }
 
 bool NetworkLobby::AllMachineInfoReceived()

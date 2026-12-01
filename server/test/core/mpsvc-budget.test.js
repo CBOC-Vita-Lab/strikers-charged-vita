@@ -3,7 +3,7 @@
 import { describe, it, expect } from 'vitest';
 import { makeServer, signUp } from '../helpers.js';
 import { createApp } from '../../src/core/app.js';
-import { classify, refusedAt } from '../../src/core/budget.js';
+import { classify, refusedAt, FLUSH_EVERY } from '../../src/core/budget.js';
 
 const info = (srv, ip = '203.0.113.9') => srv.call('GET', '/v1/info', undefined, undefined, { ip });
 async function use(srv, n) { for (let i = 0; i < n; i++) await info(srv, '203.0.113.' + (1 + (i % 200))); }
@@ -111,14 +111,92 @@ describe('daily request budget', () => {
     expect(srv.app.budget.state.used).toBeLessThan(5);
   });
 
-  it('the count survives a restart of the object (written every 200 requests, plus a margin)', async () => {
+  it('the count survives a restart of the object (written every FLUSH_EVERY requests, no margin)', async () => {
     const srv = makeServer({ DAILY_REQUEST_BUDGET: '100000' });
     await use(srv, 450);
     const had = srv.app.budget.state.used;
     const app2 = createApp({ sql: srv.store.sql, tx: srv.store.tx, env: srv.env, now: () => srv.clock.now });
     await app2.handle(new Request('https://x.invalid/v1/info', { headers: { 'cf-connecting-ip': '203.0.113.1' } }));
-    expect(app2.budget.state.used).toBeGreaterThanOrEqual(400);
-    expect(app2.budget.state.used).toBeLessThanOrEqual(had + 201);
+    expect(app2.budget.state.used).toBeGreaterThanOrEqual(had - FLUSH_EVERY + 1);
+    expect(app2.budget.state.used).toBeLessThanOrEqual(had + 1);
+  });
+
+  it('F1: scattered traffic (a few requests per object life) is not lost: the first request after a start saves at once', async () => {
+    const srv = makeServer({ DAILY_REQUEST_BUDGET: '100000' });
+    const req = () => new Request('https://x.invalid/v1/info', { headers: { 'cf-connecting-ip': '203.0.113.1' } });
+    let app = srv.app;
+    await info(srv); // the first life: 1 request (plus whatever makeServer did)
+    let floor = app.budget.state.used;
+    for (let life = 0; life < 10; life++) {
+      app = createApp({ sql: srv.store.sql, tx: srv.store.tx, env: srv.env, now: () => srv.clock.now });
+      await app.handle(req());
+      await app.handle(req());
+      // the first request of each life is saved at once; the second is not (FLUSH_EVERY not reached) and is the bounded loss of the next restart
+      expect(app.budget.state.used).toBeGreaterThanOrEqual(floor + 1);
+      expect(app.budget.state.used).toBeLessThanOrEqual(floor + 2); // never counts what did not happen
+      floor = app.budget.state.used;
+    }
+  });
+
+  it('F1: hundreds of short lives (alarm-only ones included) count exactly what happened: no margin compounds, for requests or rows', async () => {
+    const srv = makeServer({ DAILY_REQUEST_BUDGET: '45000', DAILY_ROWS_BUDGET: '50000' });
+    await info(srv);
+    const u0 = srv.app.budget.state.used;
+    const r0 = srv.app.budget.state.rows;
+    let app = srv.app;
+    for (let life = 0; life < 300; life++) {
+      app = createApp({ sql: srv.store.sql, tx: srv.store.tx, env: srv.env, now: () => srv.clock.now, log: () => {} });
+      if (life % 2) app.sweep(); else await app.handle(new Request('https://x.invalid/v1/info', { headers: { 'cf-connecting-ip': '203.0.113.1' } }));
+    }
+    expect(app.budget.state.used).toBe(u0 + 300);
+    expect(app.budget.state.rows - r0).toBeLessThan(300 * 6); // only the saves' own rows (two small upserts a life), no 400-row margin each time
+    expect(app.budget.level(srv.clock.now)).toBe('');
+  });
+
+  it('F1: bursts of a few requests followed by the housekeeping alarm, then a restart, lose nothing (the alarm is the trailing save)', async () => {
+    const srv = makeServer({ DAILY_REQUEST_BUDGET: '45000' });
+    const req = () => new Request('https://x.invalid/v1/info', { headers: { 'cf-connecting-ip': '203.0.113.1' } });
+    let app = srv.app;
+    await info(srv);
+    for (let i = 0; i < 4; i++) await info(srv);
+    app.sweep();
+    let expected = app.budget.state.used;
+    for (let life = 0; life < 20; life++) {
+      app = createApp({ sql: srv.store.sql, tx: srv.store.tx, env: srv.env, now: () => srv.clock.now, log: () => {} });
+      expect(app.budget.summary(srv.clock.now).used).toBe(expected); // what the last life counted, exactly
+      for (let i = 0; i < 5; i++) await app.handle(req());
+      app.sweep();
+      expected += 6;
+    }
+    const fresh = createApp({ sql: srv.store.sql, tx: srv.store.tx, env: srv.env, now: () => srv.clock.now, log: () => {} });
+    expect(fresh.budget.summary(srv.clock.now).used).toBe(expected);
+  });
+
+  it('F1: a one-request life followed by its alarm reloads both (the alarm saves its own count)', async () => {
+    const srv = makeServer({ DAILY_REQUEST_BUDGET: '45000' });
+    const req = () => new Request('https://x.invalid/v1/info', { headers: { 'cf-connecting-ip': '203.0.113.1' } });
+    let app = srv.app;
+    await info(srv);
+    app.sweep();
+    let expected = app.budget.state.used;
+    for (let life = 0; life < 10; life++) {
+      app = createApp({ sql: srv.store.sql, tx: srv.store.tx, env: srv.env, now: () => srv.clock.now, log: () => {} });
+      expect(app.budget.summary(srv.clock.now).used).toBe(expected);
+      await app.handle(req());
+      app.sweep();
+      expected += 2;
+    }
+    expect(app.budget.state.used - app.budget.state.flushed).toBe(0);
+  });
+
+  it('F1: the first request of a new UTC day saves at once too', async () => {
+    const srv = makeServer({ DAILY_REQUEST_BUDGET: '100000' });
+    await use(srv, 5);
+    srv.advance(24 * 3600 * 1000);
+    await info(srv);
+    const day = Math.floor(srv.clock.now / 86400000);
+    const v = srv.store.sql.exec(`SELECT value FROM settings WHERE key = ?`, 'budget').toArray()[0].value;
+    expect(v).toBe(`${day}:${srv.app.budget.state.used}`);
   });
 
   it('the housekeeping alarm counts (it is a Durable Object request)', async () => {

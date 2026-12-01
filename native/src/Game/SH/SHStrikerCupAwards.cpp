@@ -44,6 +44,7 @@ StrikerCupAwardsScene::StrikerCupAwardsScene(int cupPage)
     , mPlayButtonInstance(0)
     , mTransitionState(STRIKER_CUP_AWARDS_ENTERING)
 {
+    mPageControls = 0;
     mPlayButton.mContext = 0;
 
     mPointerHoverCounts[0] = 0;
@@ -206,23 +207,22 @@ void StrikerCupAwardsScene::Update(float deltaTime)
     for (int pad = 0; pad < 4; ++pad)
     {
         TLComponentInstance* pointer = GetPointerInstance(pad);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if (pad != gFEControllerIndex)
         {
-            if (pad != gFEControllerIndex)
-            {
-                pointer->SetActiveSlide("waiting", true, false);
-                continue;
-            }
+            pointer->SetActiveSlide("waiting", true, false);
+            continue;
+        }
 
-            if (mPointerHoverCounts[pad] > 0 || mBackButton.mPointerInside[pad]
-                || mPageControls->mPointerInside[0] || mPageControls->mPointerInside[1])
-            {
-                pointer->SetActiveSlide("A", true, false);
-            }
-            else
-            {
-                pointer->SetActiveSlide("cursor", true, false);
-            }
+        if (mPointerHoverCounts[pad] > 0 || mBackButton.mPointerInside[pad]
+            || (mPageControls != 0 && (mPageControls->mPointerInside[0] || mPageControls->mPointerInside[1])))
+        {
+            pointer->SetActiveSlide("A", true, false);
+        }
+        else
+        {
+            pointer->SetActiveSlide("cursor", true, false);
         }
 
         u8 valid = 1;
@@ -237,7 +237,8 @@ void StrikerCupAwardsScene::Update(float deltaTime)
             mTeamButtons[row].HandlePointerEvent(&event);
         }
 
-        mPageControls->Update(event, deltaTime);
+        if (mPageControls != 0)
+            mPageControls->Update(event, deltaTime);
         mPlayButton.HandlePointerEvent(&event);
         mScrollBar.Update(event, deltaTime);
 
@@ -253,7 +254,7 @@ void StrikerCupAwardsScene::Update(float deltaTime)
             return;
         }
 
-        if (mPageControls->IsButtonPressed(1) || mPageControls->IsButtonPressed(0))
+        if (mPageControls != 0 && (mPageControls->IsButtonPressed(1) || mPageControls->IsButtonPressed(0)))
         {
             FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, true);
             FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, true);

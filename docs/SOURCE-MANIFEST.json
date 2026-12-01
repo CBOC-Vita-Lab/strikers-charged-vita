@@ -1,5 +1,5 @@
 {
- "date": "2026-11-28",
+ "date": "2026-12-01",
  "scope": "Current source tree (native/, renderer/, dependencies/); packaged runtime provenance is recorded separately in docs/RELEASE.json",
  "files": [
   {
@@ -324,7 +324,7 @@
   },
   {
    "path": "native/Makefile",
-   "sha256": "59b91e9cf260f709a8b5bed206c00a2886dcddb8bab67d4208418fa401a2b5c3"
+   "sha256": "32c730a27ec282bf70a9b7697a1511e79f098d2cee925e792eadb71bff963d54"
   },
   {
    "path": "native/docs/sdk-symbols.tsv",
@@ -2284,7 +2284,7 @@
   },
   {
    "path": "native/include/Game/SH/SHCredits.h",
-   "sha256": "03e7b7c58b2f543a17265b0d7f018cd10807c6e8d222b4aa9c9d3f6aa856e181"
+   "sha256": "516482a8bbd9799dea9d82c8cb45a9fc8270ff9ad2db6c248d2950f1d5cb2479"
   },
   {
    "path": "native/include/Game/SH/SHCupCheater.h",
@@ -7148,7 +7148,7 @@
   },
   {
    "path": "native/platform/sdk/dwc/np_dwc_match.cpp",
-   "sha256": "7edb0dfd287955e378065ce6b72497038862fe578e95bd601bf502643491b7ee"
+   "sha256": "264d6ea427381467bfb4b2759cdba2321315b0080454f5cce88a8edd11ec0df6"
   },
   {
    "path": "native/platform/sdk/dwc/np_dwc_rank.cpp",
@@ -7164,11 +7164,11 @@
   },
   {
    "path": "native/platform/sdk/dwc/np_online_api.cpp",
-   "sha256": "67383dc4d01883a1c330a00bdeb00e6094d4acd2d3b4bea3f980e27b32826970"
+   "sha256": "2fefd0ca68f9eaae2c2e4ee630e77eea89890accacd9b2f08e7c1ee69b9696c5"
   },
   {
    "path": "native/platform/sdk/dwc/np_online_api.h",
-   "sha256": "24774733a84d209f6c75f63d4bbf6a9018e8b1c7d8731db36b5cdf306961f6ec"
+   "sha256": "e377afaa83f737a7231b72c13c2adc5f2607e714c118c215c7eab6ec74ed37fd"
   },
   {
    "path": "native/platform/sdk/dwc/np_online_fake.cpp",
@@ -7192,7 +7192,7 @@
   },
   {
    "path": "native/platform/sdk/dwc/np_online_http.cpp",
-   "sha256": "ead2e319bf1a294b3481d39e27dfffa871fc6dd1c145ece7b8f9798097baa816"
+   "sha256": "e033230fee9faa76f307321534c19d16055d94ac28d0550fffda33b566a0717a"
   },
   {
    "path": "native/platform/sdk/dwc/np_online_http.h",
@@ -7304,7 +7304,7 @@
   },
   {
    "path": "native/platform/sdk/input/np_game_input.cpp",
-   "sha256": "9f16a1f18b450009c613fc26cde626dae0f53db50e0fa3779e930a72c3ee2c26"
+   "sha256": "5e40e3e0710836084c342f46cdf3633515ee0bc147b6a5dfdef749d4b7816e55"
   },
   {
    "path": "native/platform/sdk/input/np_game_input.h",
@@ -7312,7 +7312,7 @@
   },
   {
    "path": "native/platform/sdk/input/np_menu_nav.cpp",
-   "sha256": "52e6f7b53bf57a854b2b7587a0703cde8accba9d800375e8af957bbe4a47abe6"
+   "sha256": "b2d2f424a698db5ce5e6bc35a9724320dccae12aef0cd4df1ba98e7dbf201a0b"
   },
   {
    "path": "native/platform/sdk/input/np_prompt_art.cpp",
@@ -7428,7 +7428,7 @@
   },
   {
    "path": "native/platform/sdk/net/np_menu_flow.cpp",
-   "sha256": "83c6cf5ab91ee794d8c346dd2369b4ca11caa2a6f6bd4fc884755b646eca2d77"
+   "sha256": "e244635b6019d02d7b244ab60c58b06fb609aabc9e1568cf4a730b2466677e02"
   },
   {
    "path": "native/platform/sdk/net/np_menu_flow.h",
@@ -7508,7 +7508,7 @@
   },
   {
    "path": "native/platform/sdk/net/online/np_app_version.h",
-   "sha256": "f8134958d24e3d8fb942ca93629f044e84384bcf1af478cbe6209c15d844e6b4"
+   "sha256": "3a06a77791392fe3d45ef431c930a0a6709122de78ca6aa10916c88d5b97a008"
   },
   {
    "path": "native/platform/sdk/net/online/np_crypto.cpp",
@@ -7560,15 +7560,15 @@
   },
   {
    "path": "native/platform/sdk/net/online/np_online.cpp",
-   "sha256": "18ac9c5cf6ddae47349972ff47085362af9342b2f0be581de10b97f000ff423c"
+   "sha256": "fb7a0e74e2ec0352c73bb5b9137da1a37238b8e08a034c0bd4383b17292e7f33"
   },
   {
    "path": "native/platform/sdk/net/online/np_online.h",
-   "sha256": "c86b0e921a08e62435638b8913631aabb4f209e0b70713e72f95f6f8d252c5e2"
+   "sha256": "244ef0c1db05e1df1e679484094670e2748f3b37a78e6ffae10d460b4c52fe61"
   },
   {
    "path": "native/platform/sdk/net/online/np_online_api.h",
-   "sha256": "db0e454c89d8d0c12343c2f6de6680e5d2895637823dd8577d30ead55e074c8e"
+   "sha256": "a9b4d2f6d97de4567b916bfd9416fcc54378235f565fe60df180bba86cd2f2e0"
   },
   {
    "path": "native/platform/sdk/net/online/np_peer.cpp",
@@ -7596,7 +7596,7 @@
   },
   {
    "path": "native/platform/sdk/net/online/np_signal.h",
-   "sha256": "67f77647d26f68fee72d4532c45789e475ca3f659c4aa4519a8e06ac95b9268a"
+   "sha256": "cc06bfc574734f70c71f1b7e55ac14353c909b76306e3f1b2f221d3200b51164"
   },
   {
    "path": "native/platform/sdk/net/online/np_signal_fake.cpp",
@@ -7604,7 +7604,7 @@
   },
   {
    "path": "native/platform/sdk/net/online/np_signal_http.cpp",
-   "sha256": "f1fe07502034f12c921c15b7f25a7329d3751fb7369f493cc59fd6079aab0277"
+   "sha256": "0f35e07e1022bd1d4c1ef3c2abc0e27a0c9934fd4a158e3cd7a901bddea52235"
   },
   {
    "path": "native/platform/sdk/net/online/np_signal_http.h",
@@ -7652,7 +7652,7 @@
   },
   {
    "path": "native/platform/sdk/net/so_net.cpp",
-   "sha256": "33391aac1dea9e0e0eaa4a35ee0193bbb20a0b65f5c0d1fd3d4eb77ece71f74b"
+   "sha256": "6c7417394b19d3658f02508d8da1aa5ba6b1555882ea7cc4547b85afd9541eba"
   },
   {
    "path": "native/platform/sdk/net/vlink.cpp",
@@ -7664,7 +7664,7 @@
   },
   {
    "path": "native/platform/sdk/net/vlink_online.cpp",
-   "sha256": "c3c1b40dc40dadbca1d3774ce9caf2f23039988c2df499111167c825e5131d3b"
+   "sha256": "618ff6433870154e820f18e298a6ae9c8c286faa4f90f66acbb44390208da336"
   },
   {
    "path": "native/platform/sdk/net/vlink_udp.cpp",
@@ -7840,7 +7840,7 @@
   },
   {
    "path": "native/platform/sdk/src/input_native.cpp",
-   "sha256": "347f3e50b23dd24d29ddc8aac7291851c7758b7fe8bd797ebfacaef24a3293e6"
+   "sha256": "93f2d0080bc9d8a9c28811ac3100dddd6f37c2f988489b3f03ebb9965c4df20e"
   },
   {
    "path": "native/platform/sdk/src/mtx_native.c",
@@ -8068,7 +8068,7 @@
   },
   {
    "path": "native/platform/sdk/tests/test_input.cpp",
-   "sha256": "666365bf6877605ae943c421e2427a8d1055ecb7d0532be8d239d1d56615ab4f"
+   "sha256": "5a39630e45965efd14e0e958ada7a8848a6deb4712922b76905edd2381a397b7"
   },
   {
    "path": "native/platform/sdk/tests/test_input_default.cpp",
@@ -8232,7 +8232,7 @@
   },
   {
    "path": "native/platform/vita/include/np_vita.h",
-   "sha256": "a59ac2dfd5af96ac7001262815fa0a0be3123137f04d242c07973082b03b7277"
+   "sha256": "44765e1e0f91e866c0a879980ea74e9e3368a7a422bd5d979c78a9aac06090dc"
   },
   {
    "path": "native/platform/vita/lab/vitalab.py",
@@ -8544,7 +8544,7 @@
   },
   {
    "path": "native/platform/vita/src/np_build_identity.h",
-   "sha256": "7f292f03abd389e14418d3284d24e3b06059e6d68d3bce5bd112d0ad9f9152a8"
+   "sha256": "b7a82b41a06009abc836710010d4a2aa532218481193a5d9f2387df80598d813"
   },
   {
    "path": "native/platform/vita/src/np_change_guard.cpp",
@@ -8676,7 +8676,7 @@
   },
   {
    "path": "native/platform/vita/src/np_vita_input.cpp",
-   "sha256": "8478e7a7f856629658619324755b9e46bb3b505924cda5abadfd86f078c9f3ec"
+   "sha256": "2f9888a0c4512e9780cc18bd4aed9ca3b6a509405f430b8a952cf393762b8bfe"
   },
   {
    "path": "native/platform/vita/src/np_vita_internal.h",
@@ -8688,7 +8688,7 @@
   },
   {
    "path": "native/platform/vita/src/np_vita_multipad.h",
-   "sha256": "f8fa5f4cbb974468bb193c2a7b69ea9b785cd6f820ff3d473f3a5dd9c9826056"
+   "sha256": "bd3b1c035d3df4140f24f6d79b5a21d558581644e74d8506584ede9ff6c552ca"
   },
   {
    "path": "native/platform/vita/src/np_vita_platform.cpp",
@@ -8712,7 +8712,7 @@
   },
   {
    "path": "native/platform/vita/src/np_vita_wire.cpp",
-   "sha256": "607f433bbdb2a5dc096c105756c7ef264d1eb927a481a90655da7646484f5685"
+   "sha256": "df15880e55ccf2ef2bb71e2bda3e1e3d3b7c5766a3c398f133459d397c7bde8c"
   },
   {
    "path": "native/platform/vita/src/plat_realclock.h",
@@ -9408,7 +9408,7 @@
   },
   {
    "path": "native/platform/vita/vita.mk",
-   "sha256": "1ad735b2b83ba0b2ec7a58414ca8a916b8b18d6a11e7e7b12bbc577e746f692f"
+   "sha256": "f3250507000ff22d97a13a029ab1ad189bd988168a9586302f2657fd432e3c5d"
   },
   {
    "path": "native/platform/vita/vita_clang.mk",
@@ -12828,7 +12828,7 @@
   },
   {
    "path": "native/src/Game/FE/BaseGameSceneManager.cpp",
-   "sha256": "3cc2be3bbb02948e1c7b885918939851ebdd9711d6f18277dc82452a3a9bec61"
+   "sha256": "6fa1283cd9f39dbd9e4b342664e86dc541217160e12bb10d8e48fb65bdefb626"
   },
   {
    "path": "native/src/Game/FE/BaseSceneHandler.cpp",
@@ -12852,7 +12852,7 @@
   },
   {
    "path": "native/src/Game/FE/MatchSummary.cpp",
-   "sha256": "67071c3ebbbc88a0a208d11d13fec442f1768747603fd426d548d01ae244e3ef"
+   "sha256": "9ffe4e91c69346fc46093245392b1e7ac445443246a3651b3f8e52fa6dfc96ec"
   },
   {
    "path": "native/src/Game/FE/MenuListComponentInstantiations.cpp",
@@ -12864,7 +12864,7 @@
   },
   {
    "path": "native/src/Game/FE/Overlay/OverlayHandlerChallengePreview.cpp",
-   "sha256": "c905467c636f6308c5525b1c0d72dccd8003d8064964c8c0dee5bc5c3096d139"
+   "sha256": "3aa6d3427c1962377a0072d36ab02cd12f1617f736055c50564cd2fa6fd85a51"
   },
   {
    "path": "native/src/Game/FE/Overlay/OverlayHandlerControllerMap.cpp",
@@ -12880,15 +12880,15 @@
   },
   {
    "path": "native/src/Game/FE/Overlay/OverlayHandlerGoal.cpp",
-   "sha256": "5a00b87879cb6de5f68f2fc832627226f85baa61e5f1134cb118d7151a904514"
+   "sha256": "5de4b6a21ceb5c2b812d1ce05f9a8f5cb0651daa56b572dcfeb98ab9d41ed3f6"
   },
   {
    "path": "native/src/Game/FE/Overlay/OverlayHandlerHUD.cpp",
-   "sha256": "0f74afb5ac46236bdeb794b7e99c204dd7ec0297ad4d98fc95cb43ed444e1138"
+   "sha256": "f15f689fe21c620a68ea8d7a48a2f1f6fa99fd9d7941544865eae23f4aa62ba2"
   },
   {
    "path": "native/src/Game/FE/Overlay/OverlayHandlerInGameText.cpp",
-   "sha256": "9bce5db28bbe6c645d99eed2686acb719f13eb574ff1d9c5404d778869e1c155"
+   "sha256": "c5d8444fd05dae8b77deec52fd02ca3efb5830a4117f3984fb5ceadfbac294d3"
   },
   {
    "path": "native/src/Game/FE/Overlay/OverlayHandlerMegaStrikeMeter.cpp",
@@ -12908,7 +12908,7 @@
   },
   {
    "path": "native/src/Game/FE/SHCrossFader.cpp",
-   "sha256": "73f657c71acad3c10267f57be85a8a52d1965e85d3c04520e662c977d0699b94"
+   "sha256": "c7ea39f601bbb65e776b7accc35c41747a7e1fe90fcce817f162e7e66264193e"
   },
   {
    "path": "native/src/Game/FE/feAnimation.cpp",
@@ -12920,7 +12920,7 @@
   },
   {
    "path": "native/src/Game/FE/feBackButton.cpp",
-   "sha256": "9be422cc8f08720884bcdad9415c0f79cf32b67f6de6c53f3b28b00e551c098f"
+   "sha256": "c3937ab7f198468bf6ab1ec6eb51edbf19ddd0868da541e324896bb510b2fbee"
   },
   {
    "path": "native/src/Game/FE/feButtonComponent.cpp",
@@ -12980,7 +12980,7 @@
   },
   {
    "path": "native/src/Game/FE/feManager.cpp",
-   "sha256": "d610c8a3877320cc297a090bd04c851b4b76ea65c669c29de2ca75d1e1bba8bb"
+   "sha256": "93dacbee34ba5e717a125d700602f3d2c129de2fafb1b43de6589f9b489234c8"
   },
   {
    "path": "native/src/Game/FE/feModelManager.cpp",
@@ -12996,7 +12996,7 @@
   },
   {
    "path": "native/src/Game/FE/feOptionsSubMenus.cpp",
-   "sha256": "ff82fdf7f9e84bce32107c21c9c1695832a70b0661b30ddb684542b20129bf1a"
+   "sha256": "5cdac184c7de77c0eb886bf4b492856db6047a2976d74c082050e523e622dc61"
   },
   {
    "path": "native/src/Game/FE/fePackage.cpp",
@@ -13004,7 +13004,7 @@
   },
   {
    "path": "native/src/Game/FE/fePageControls.cpp",
-   "sha256": "ff2b914a2aa2c82cd9ba5e2da1d2e91e3b7758af3d72e66a354db69c28d21e5a"
+   "sha256": "a7a8d1733d8ad3a7b37a722017bf3eb41a5f5d73c6f2bfb608bf4a0adb008ae9"
   },
   {
    "path": "native/src/Game/FE/fePointer.cpp",
@@ -13020,7 +13020,7 @@
   },
   {
    "path": "native/src/Game/FE/fePopupMenu.cpp",
-   "sha256": "8c2cee3a8179598755054b320179ac1ca408d40c0c7a1fbb201f95cfeb685484"
+   "sha256": "61a8d097f36c17d08ab2457fd01b527314eb6597712c4e0333cb6faafcec5db3"
   },
   {
    "path": "native/src/Game/FE/fePresentation.cpp",
@@ -13304,7 +13304,7 @@
   },
   {
    "path": "native/src/Game/NetworkLobby.cpp",
-   "sha256": "8740a0196723dc0c84f5101592b689c73e15136027c6d2b48173cb28c804cf62"
+   "sha256": "069620881dda112f8e7499b94c434c83786091bcffb905599bf71fd90fa7280f"
   },
   {
    "path": "native/src/Game/NetworkMegaStrikeMessages.cpp",
@@ -13372,11 +13372,11 @@
   },
   {
    "path": "native/src/Game/NisPlayer.cpp",
-   "sha256": "e927a62a3f72f4f86a761a7a461016911b864be326c9590d5031b22765b716c3"
+   "sha256": "bd25fa7c2bd98cc6f350ea9b7a06ae3aba18db5f52dfd524d2d04cdaf198ebc8"
   },
   {
    "path": "native/src/Game/NisPlayerLoading.cpp",
-   "sha256": "be9d7b78c288aec2f417a71ff606bd5bede35a83e44ac49fcf8df89c2fdd59ae"
+   "sha256": "60e8aa7a1447fed1863b38c7cc8afd94505c392b10fad44e0f94f9f5a5386376"
   },
   {
    "path": "native/src/Game/NisPlayer_interp.cpp",
@@ -13748,7 +13748,7 @@
   },
   {
    "path": "native/src/Game/Render/Nis.cpp",
-   "sha256": "b96cbedc887b0c63fe7ef0c90001e1dbec2299e0ec380af79bf585bcfedd3fe9"
+   "sha256": "e0af7182bd712275ac30e09c011e6caa1c2e2fac17b9e05e582b40bbddc3dceb"
   },
   {
    "path": "native/src/Game/Render/NisPlayerOverlay.cpp",
@@ -13972,7 +13972,7 @@
   },
   {
    "path": "native/src/Game/SH/SHCredits.cpp",
-   "sha256": "d238b480e71677bc80b8189bfb78eb7912709d5881e4fffa8ab6be028b444459"
+   "sha256": "14bce94a5f2fbdc0a2322c02d76f64e9909175a0347c542583422b50247c0dee"
   },
   {
    "path": "native/src/Game/SH/SHCupCheater.cpp",
@@ -13980,15 +13980,15 @@
   },
   {
    "path": "native/src/Game/SH/SHCupFinalRounds.cpp",
-   "sha256": "b0c19d18925c632fdb34ecf9f982b8e854ad7b2f10ff952f6fb1907f5e095386"
+   "sha256": "ade01a0dd3ba4253768d46208fd65c325d31991d5dedd2d852e61581424c38e9"
   },
   {
    "path": "native/src/Game/SH/SHCupHub.cpp",
-   "sha256": "5aeb218253d325c418011e354f036cdc81f21616c31d5a1eb349fb49340b36ba"
+   "sha256": "e12178d6f7feaae11f47a61889608357f7edd70e576f1744a6712fb2d44bf3ae"
   },
   {
    "path": "native/src/Game/SH/SHCupKnockout.cpp",
-   "sha256": "41bbd7d43c10084b2be4b898abdc577bc82ddc9ea657e85a9e1e92e7d8844f16"
+   "sha256": "4ccae5bf31d252b8e2a76eba08d24cd2875ad85d3de9ae2f7c313c9550ee8a2a"
   },
   {
    "path": "native/src/Game/SH/SHCupNews.cpp",
@@ -14000,7 +14000,7 @@
   },
   {
    "path": "native/src/Game/SH/SHGameplayOptions.cpp",
-   "sha256": "cb3d2acd3a3b3bb9aacce788e8fc5780a1e8b89418650024eb41f6f84b1b2dda"
+   "sha256": "1d7b455dfcd56d3cbe12bec926fb87b0e6c01e89db64000c4ae381a073fda6ca"
   },
   {
    "path": "native/src/Game/SH/SHHallOfFame.cpp",
@@ -14008,19 +14008,19 @@
   },
   {
    "path": "native/src/Game/SH/SHHallOfFameHistory.cpp",
-   "sha256": "47327bf5cfd5d046ff6d7a6b5324288b6cd6784b1023784fe6d625f65e49cd32"
+   "sha256": "71c5e79d6720234f69ad8a1236bf476ab439a8a30dec5e6501c6337e3867ac1c"
   },
   {
    "path": "native/src/Game/SH/SHHallOfFameRoom.cpp",
-   "sha256": "c1c410c546d2ba67c15c032af62020fec8d9ba3bea244f942889e3870792ef07"
+   "sha256": "cba1f2194f79f5a646e8f022f6d75462db229ed05c6193f063152e418c222f20"
   },
   {
    "path": "native/src/Game/SH/SHHallOfFameSummary.cpp",
-   "sha256": "a45e5e3ebdbcfb05a35df2127ab5ca4a299f72ae8dff078051b05cb2d9fcbea6"
+   "sha256": "d1b63af3d6d151035437e822bb56e8a3317eba713bc0a3ad8c7c05277cef5bc8"
   },
   {
    "path": "native/src/Game/SH/SHLoading.cpp",
-   "sha256": "102ef5d2cd28e2851bb96bc5a9363fe352f7e6e33ecc8d588d69bd74de8ec17d"
+   "sha256": "56a3736f6e61631ea571c7da275acf3d3577cdcad18cc330009362e2664643a0"
   },
   {
    "path": "native/src/Game/SH/SHMainMenu.cpp",
@@ -14028,11 +14028,11 @@
   },
   {
    "path": "native/src/Game/SH/SHMoviePlayer.cpp",
-   "sha256": "ad09a3fce447e1233237ed7ce6089d566a433cae2d5de0e8236b38cf24f60fec"
+   "sha256": "2fb7794b402e85e362e87a9cf9b67f1f3a58558edecf50b0542f7febada39159"
   },
   {
    "path": "native/src/Game/SH/SHNavigation.cpp",
-   "sha256": "b7d2f24b43cf9dfac18ffab9bdebca7e7133771c1c88675bb5ebbb91f08e631a"
+   "sha256": "c374156b06c13c75e603e5895e818d4fbd33b68bb7a987724eb370b3b233dea9"
   },
   {
    "path": "native/src/Game/SH/SHNetworkStart.cpp",
@@ -14044,11 +14044,11 @@
   },
   {
    "path": "native/src/Game/SH/SHOnlineFriendCodeEntry.cpp",
-   "sha256": "de355c7bf30600f6647bc20628740ecbd1de7b43481742d1c6c4721b45faa763"
+   "sha256": "7038a52fdec3f55c6559b98e786a8a34ebc205fa6035582239540832211fb936"
   },
   {
    "path": "native/src/Game/SH/SHOnlineFriends.cpp",
-   "sha256": "ef8a6ed083d440a6140065c0c04e45508795489ea0b766d32b24ac793b3812db"
+   "sha256": "0ec2fe282d039952f4fc33aa7976f8f6e862b693831e44795b0924a6004cb122"
   },
   {
    "path": "native/src/Game/SH/SHOnlineFriendsChooseSides.cpp",
@@ -14060,23 +14060,23 @@
   },
   {
    "path": "native/src/Game/SH/SHOnlineGuestControllerSelect.cpp",
-   "sha256": "aa4eb9d31573e94f8d1fd29a4a53e1eae1dbbc9a251d00537dd86ffefaabe164"
+   "sha256": "882e2e3acc414e339ead167be6ff504aa69fcd2caad9f247ab281dc5a0254a52"
   },
   {
    "path": "native/src/Game/SH/SHOnlineHub.cpp",
-   "sha256": "01c307a3119aee340c10a61b65d2be3ed9596f7ffbe35c5a5984be6aea85eeb7"
+   "sha256": "035b8a2c5d704ae9663f5808d62206c13d17117e52fb34f60e1001933c4292c9"
   },
   {
    "path": "native/src/Game/SH/SHOnlineInvitePlayers.cpp",
-   "sha256": "c30cf8b8aa14904504daf9faaa30173368f32aa08ee8c6e292c62144ed0159a1"
+   "sha256": "7eb4db7be5c595b9b217cd3b237cb24a84cbec32d38ab647a6e69c3ed93ce4f9"
   },
   {
    "path": "native/src/Game/SH/SHOnlineInvitePreview.cpp",
-   "sha256": "5af372b8495fc3084f5a60a3b9c9fd79f05f62a4a30088458a15dbc06a37dcaf"
+   "sha256": "b3fd47dadf2005f7a91b33bdf08681e3c714dda8c41ccdb9be0ce47e2ed97671"
   },
   {
    "path": "native/src/Game/SH/SHOnlineInviteResponse.cpp",
-   "sha256": "0f512236a0ad226243318f88df222a6551ddfdd404d6c558194e7849bf819922"
+   "sha256": "02b038112d72fec49b468d4f49b77520b2205690147a8442b874297df0cc1e6a"
   },
   {
    "path": "native/src/Game/SH/SHOnlineInviteStatus.cpp",
@@ -14088,11 +14088,11 @@
   },
   {
    "path": "native/src/Game/SH/SHOnlineMatchmakingDraft.cpp",
-   "sha256": "9f6d7c436c4889cdf841843f57c1e7317171d8ef80abed9ad63f3c40d4763200"
+   "sha256": "101b477db87f79ec25e3d2971415c8fa7b79f087e850266940cea96355041840"
   },
   {
    "path": "native/src/Game/SH/SHOnlineMiiSelect.cpp",
-   "sha256": "212975cc9a87c876ff29cbebf0f2b3c8a89104e4903ccf010e9bb790c0e24d51"
+   "sha256": "53355d2d9146665efebab156d665900fa333d655adf84f4850ee0239b55437ec"
   },
   {
    "path": "native/src/Game/SH/SHOnlineMiiSelectOverlay.cpp",
@@ -14100,11 +14100,11 @@
   },
   {
    "path": "native/src/Game/SH/SHOnlinePlayerCount.cpp",
-   "sha256": "ebf0e0d097e78ec95c28451e732bf03422338349e0377ba8207106f1dbe979b0"
+   "sha256": "b4df106aec18583b4cc70c865ce5720ac0bc8e2b1db1f341f5170ce81e6f03e6"
   },
   {
    "path": "native/src/Game/SH/SHOnlineRanking.cpp",
-   "sha256": "493d1857d431e83866e4c356e4e857d21b082464183c8afa7a319ff9390503e9"
+   "sha256": "d2207edb6ba8380e1885d3ca5a689c71aed36fc47a9b7597ea2e964d9362f539"
   },
   {
    "path": "native/src/Game/SH/SHOptions.cpp",
@@ -14120,23 +14120,23 @@
   },
   {
    "path": "native/src/Game/SH/SHPausePostGame.cpp",
-   "sha256": "11d4d4c932869d28ea1c822a5ecfe4b699980e31ccfc4f92ad71aa53efe50942"
+   "sha256": "8a3475aef2953744e647e6a643b1b11faffdd98085c82b2485b5e588c4be754b"
   },
   {
    "path": "native/src/Game/SH/SHRoadToStrikersCupHub.cpp",
-   "sha256": "851f175cf5b955715f4825bca11aee46d073472c7c094e1071d449bc022b33ed"
+   "sha256": "5ef80eef2d9b13ee488c2b57cf164ee44521775798c36593ddfcc277b615d51e"
   },
   {
    "path": "native/src/Game/SH/SHStadiumSelect.cpp",
-   "sha256": "267edf35b204cd6ea802bd40845646c3c644bdfe3d7db5dec504972e1147cba6"
+   "sha256": "e7ac14ce2fe778fc8025a6d1a4f348276e58498ecda2d247972db4a89b93c1bf"
   },
   {
    "path": "native/src/Game/SH/SHStrikerCupAwards.cpp",
-   "sha256": "f2cd9b3a99ffb6a2df1cf177ed036dd2124fa8fb2167d2c6631f19d1bd6ca448"
+   "sha256": "a8ce3885494cd6045bc1a50309f8fe601340ee541f1478c9ff844df0bd6d7acb"
   },
   {
    "path": "native/src/Game/SH/SHStrikerCupStandings.cpp",
-   "sha256": "63a4882df45a7d97a2aca8c0d83d02433c8b960a10700a884897af1a4ca10860"
+   "sha256": "ae697e1a6bd6a1e960ebc7689164d465f455fb85dbe90760a44daf4e7aaec3b4"
   },
   {
    "path": "native/src/Game/SH/SHStrikerTimesBase.cpp",
@@ -14152,7 +14152,7 @@
   },
   {
    "path": "native/src/Game/SH/SHVitaSettings.cpp",
-   "sha256": "f909badf157a29f3e020e255510afccd44347df8f4d050ea1d2b640ae3f012b8"
+   "sha256": "66fb7d2fbee7d28cf8fecae8acbaa8e61a0f9a1e0d4a648845661e1d56f208a7"
   },
   {
    "path": "native/src/Game/SHierarchy.cpp",
@@ -14168,7 +14168,7 @@
   },
   {
    "path": "native/src/Game/Sys/movie.cpp",
-   "sha256": "6b5597c1b4c07e7d064cd9bf66b8cc40d51ca2d8350b7af8f8dd6ae5b2ace77c"
+   "sha256": "a65524d5d4a0b0004ede5afc1f0763cf5addd643c03962277cc04878cc8fb4e4"
   },
   {
    "path": "native/src/Game/Sys/simpleparser.cpp",
@@ -17236,7 +17236,7 @@
   },
   {
    "path": "native/tools/net/online_test.cpp",
-   "sha256": "47184e2c89165b08aa9d16bdf01f684d58d0053bdcedaa44361e8cd8fd34ccc9"
+   "sha256": "42c324ceeacfc02531309b768d1f0968cf320d0f27a07ac83a2df78da68797c2"
   },
   {
    "path": "native/tools/net/onlogin23_mutants.sh",

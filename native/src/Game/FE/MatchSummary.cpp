@@ -7,6 +7,7 @@
 #include "Game/FE/tlImageInstance.h"
 #include "Game/FE/tlTextInstance.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlLocalizationLookup.h"
 #include "NL/nlString.h"
 #include "NL/nlPrint.h"
@@ -155,7 +156,7 @@ void MatchSummary::SetStatValue(int side, int row, int value, int extra, TLTextI
 
     const unsigned short* string = formatted.c_str();
 
-    memcpy(&mBuffersColBySide[side][row][0], string, 0x40);
+    nlStrNCpy(&mBuffersColBySide[side][row][0], string, sizeof(mBuffersColBySide[side][row]) / sizeof(mBuffersColBySide[side][row][0]));
     instance->SetString(&mBuffersColBySide[side][row][0]);
 }
 

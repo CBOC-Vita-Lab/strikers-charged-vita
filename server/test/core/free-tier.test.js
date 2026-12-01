@@ -204,7 +204,11 @@ describe('wrangler.toml production defaults', () => {
   it('version gating is required in production (2.0.0 minimum)', () => {
     expect(v('REQUIRE_APP_VERSION')).toBe('1');
     expect(v('MIN_APP_VERSION')).toBe('2.0.0');
-    expect(v('LATEST_APP_VERSION')).toBe('2.0.0');
+    expect(v('LATEST_APP_VERSION')).toBe('2.0.2');
+    expect(Number(v('JOIN_ACK_SEC'))).toBeGreaterThanOrEqual(15);
+    expect(Number(v('QUEUE_REGION_STRICT_SEC'))).toBeLessThanOrEqual(5);
+    expect(Number(v('QUEUE_BASE_WINDOW'))).toBeGreaterThanOrEqual(250);
+    expect(Number(v('QUEUE_WINDOW_STEP'))).toBeGreaterThanOrEqual(100);
   });
   it('workers.dev stays on, the budget share is 45,000 (the custom domain is not in the toml: see deploy-guard.test.js)', () => {
     expect(toml).toMatch(/^workers_dev\s*=\s*true/m);

@@ -9,6 +9,7 @@
 import { ApiError, b64decode } from './util.js';
 import { windowStart, season, dayStart } from './calendar.js';
 import { blobByteOrder } from './ranking.js';
+import { liveStats } from './live.js';
 
 export const MEMO_MS = 60_000;
 export const DEFAULT_LIMIT = 50;
@@ -112,6 +113,7 @@ function build(c, q) {
       q.season, limit,
     ));
   }
+  body.live = liveStats(c);
   return body;
 }
 

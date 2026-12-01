@@ -23,6 +23,7 @@
 #include "NL/nlFunction.inl"
 #include "NL/nlPrint.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlLocalizationLookup.h"
 
 typedef BasicString<unsigned short, Detail::TempStringAllocator> WideString;
@@ -43,6 +44,7 @@ CupHubScene::CupHubScene()
     , mEntryCount(false)
     , mState(CUP_HUB_ENTERING)
 {
+    mPageControls = 0;
     mRulesComponent.mContext = 0;
     mHoverCounts[0] = 0;
     mHoverCounts[1] = 0;
@@ -189,21 +191,20 @@ void CupHubScene::Update(float fDeltaT)
     for (int i = 0; i < 4; ++i)
     {
         TLComponentInstance* pointer = GetPointerInstance(i);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if ((unsigned int)i != gFEControllerIndex)
         {
-            if ((unsigned int)i != gFEControllerIndex)
-            {
-                pointer->SetActiveSlide("waiting", true, false);
-                continue;
-            }
-            if (mHoverCounts[i] > 0 || mNavigationComponent.mPointerInside[i]
-                || mPageControls->mPointerInside[0] || mPageControls->mPointerInside[1])
-                pointer->SetActiveSlide("A", true, false);
-            else
-                pointer->SetActiveSlide("cursor", true, false);
-            if (mHoverCounts[i] < 1)
-                mMovingHighlight->m_bVisible = false;
+            pointer->SetActiveSlide("waiting", true, false);
+            continue;
         }
+        if (mHoverCounts[i] > 0 || mNavigationComponent.mPointerInside[i]
+            || (mPageControls != 0 && (mPageControls->mPointerInside[0] || mPageControls->mPointerInside[1])))
+            pointer->SetActiveSlide("A", true, false);
+        else
+            pointer->SetActiveSlide("cursor", true, false);
+        if (mHoverCounts[i] < 1)
+            mMovingHighlight->m_bVisible = false;
 
         u8 valid = 1;
         FEPointerEvent event;
@@ -215,7 +216,7 @@ void CupHubScene::Update(float fDeltaT)
         {
             mMatchupComponents[j].HandlePointerEvent(&event);
         }
-        if (mPagingEnabled)
+        if (mPagingEnabled && mPageControls != 0)
             mPageControls->Update(event, fDeltaT);
         if (!mSuppressInput)
             mRulesComponent.HandlePointerEvent(&event);
@@ -235,20 +236,17 @@ void CupHubScene::Update(float fDeltaT)
         if (!mSuppressInput)
             mScrollWidget.Update(event, fDeltaT);
 
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (mPageControls != 0 && (mPageControls->IsButtonPressed(1) || mPageControls->IsButtonPressed(0)))
         {
-            if (mPageControls->IsButtonPressed(1) || mPageControls->IsButtonPressed(0))
-            {
-                FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, 1);
-                FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
-                mState = CUP_HUB_TRANSITIONING;
-                mPresentation->SetActiveSlide("out", true);
-                if (mPageControls->IsButtonPressed(1))
-                    mPreviousPagePressed = true;
-                else if (mPageControls->IsButtonPressed(0))
-                    mNextPagePressed = true;
-                return;
-            }
+            FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, 1);
+            FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
+            mState = CUP_HUB_TRANSITIONING;
+            mPresentation->SetActiveSlide("out", true);
+            if (mPageControls->IsButtonPressed(1))
+                mPreviousPagePressed = true;
+            else if (mPageControls->IsButtonPressed(0))
+                mNextPagePressed = true;
+            return;
         }
     }
     if (mScrollWidget.IsScrolling(1, true))
@@ -276,7 +274,7 @@ void CupHubScene::UpdateRoundText(int index, int value)
     nlStrToWcs(buffer, wideBuffer, 4);
     format = g_pLocalization->GetString("ROUND");
     result = Format(format, wideBuffer);
-    memcpy(mTextBuffers[index], result.c_str(), sizeof(mTextBuffers[index]));
+    nlStrNCpy(mTextBuffers[index], result.c_str(), sizeof(mTextBuffers[index]) / sizeof(mTextBuffers[index][0]));
     text->SetString(mTextBuffers[index]);
 }
 
@@ -369,9 +367,9 @@ void CupHubScene::UpdateRoundGameText(TLTextInstance* roundText, int round, TLTe
     roundResult = Format(roundFormat, roundWide);
     gameFormat = g_pLocalization->GetString("GAME");
     gameResult = Format(gameFormat, gameWide);
-    memcpy(mTextBuffers[index], roundResult.c_str(), sizeof(mTextBuffers[index]));
+    nlStrNCpy(mTextBuffers[index], roundResult.c_str(), sizeof(mTextBuffers[index]) / sizeof(mTextBuffers[index][0]));
     roundText->SetString(mTextBuffers[index]);
-    memcpy(mGameText[index], gameResult.c_str(), sizeof(mGameText[index]));
+    nlStrNCpy(mGameText[index], gameResult.c_str(), sizeof(mGameText[index]) / sizeof(mGameText[index][0]));
     gameText->SetString(mGameText[index]);
 }
 

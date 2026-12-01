@@ -40,6 +40,7 @@ public:
     virtual ~CreditScene();
     virtual void SceneCreated();
     virtual void Update(float fDeltaT);
+    virtual bool CheckMoviePlayerAbort();
     virtual void OnMoviePlaybackEnded();
 
     void DisplayFinalMessage();

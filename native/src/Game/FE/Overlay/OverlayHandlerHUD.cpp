@@ -20,6 +20,7 @@
 #include "Game/Team.h"
 #include "NL/nlMemory.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlLocalizationLookup.h"
 #include <string.h>
 #include "NL/nlPrint.h"
@@ -462,7 +463,7 @@ void HUDClock::Init(FEPresentation* presentation)
         nlStrToWcs(goalLimit, goalLimitWide, 4);
         WideString unformatted(g_pLocalization->GetString("HUD_FIRST_TO"));
         WideString formatted = Format(unformatted, goalLimitWide);
-        memcpy(mClockBuffer, formatted.c_str(), sizeof(mClockBuffer));
+        nlStrNCpy(mClockBuffer, formatted.c_str(), sizeof(mClockBuffer) / sizeof(mClockBuffer[0]));
         m_pTextInstanceGameType->SetString(mClockBuffer);
         m_pTextInstanceClock[0]->m_bVisible = false;
         m_pTextInstanceClock[1]->m_bVisible = false;
@@ -562,7 +563,7 @@ void HUDClock::Update(float fDeltaT)
             unformatted = WideString(g_pLocalization->GetString("CLOCK"));
             formatted = Format(unformatted, minutesWideString, secondsWideString);
         }
-        memcpy(mClockBuffer, formatted.c_str(), sizeof(mClockBuffer));
+        nlStrNCpy(mClockBuffer, formatted.c_str(), sizeof(mClockBuffer) / sizeof(mClockBuffer[0]));
         m_pTextInstanceClock[0]->SetString(mClockBuffer);
         m_pTextInstanceClock[1]->SetString(mClockBuffer);
     }

@@ -253,22 +253,21 @@ void SHOnlineFriendCodeEntry::Update(float fDeltaT)
     for (int pad = 0; pad < 4; ++pad)
     {
         TLComponentInstance* controller = GetPointerInstance(pad);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if (pad != gFEControllerIndex)
         {
-            if (pad != gFEControllerIndex)
-            {
-                controller->SetActiveSlide("waiting", true, false);
-                continue;
-            }
+            controller->SetActiveSlide("waiting", true, false);
+            continue;
+        }
 
-            if (mHoverCount > 0 || mBackButton.mPointerInside[pad])
-            {
-                controller->SetActiveSlide("A", true, false);
-            }
-            else
-            {
-                controller->SetActiveSlide("cursor", true, false);
-            }
+        if (mHoverCount > 0 || mBackButton.mPointerInside[pad])
+        {
+            controller->SetActiveSlide("A", true, false);
+        }
+        else
+        {
+            controller->SetActiveSlide("cursor", true, false);
         }
 
         unsigned char valid = 1;

@@ -1,4 +1,5 @@
 #include "Game/FE/feBackButton.h"
+#include "Game/FE/fePointer.inl"
 #include "NL/nlFunction.inl"
 #include "Game/Render/RLViewLayers.h"
 #include "Game/FE/tlImageInstance.h"
@@ -50,6 +51,12 @@ FEBackButton::~FEBackButton()
  */
 void FEBackButton::SetButtonInstance(TLComponentInstance* instance)
 {
+    if (instance == 0)
+    {
+        mButtonInstance = 0;
+        Disable();
+        return;
+    }
     if (IsWidescreen())
     {
         instance->SetActiveSlide("16:9", true, false);
@@ -61,6 +68,10 @@ void FEBackButton::SetButtonInstance(TLComponentInstance* instance)
 
     mButtonPosition = instance->GetAssetPosition();
     mButtonInstance = FEFinder<TLComponentInstance, 2>::Find<TLSlide>(instance->GetActiveSlide(), "back");
+    if (mButtonInstance == 0)
+    {
+        Disable();
+    }
 }
 
 static void InitializePointerButton(FEBackButton* button)
@@ -85,7 +96,7 @@ static void InitializePointerButton(FEBackButton* button)
  */
 bool FEBackButton::UpdateBackButton(FEPointerEvent event, float)
 {
-    if (mDisabled)
+    if (mDisabled || mButtonInstance == 0)
     {
         return false;
     }
@@ -132,7 +143,7 @@ bool FEBackButton::UpdateBackButton(FEPointerEvent event, float)
  */
 void FEBackButton::OnPointerEnter(int index, void* context)
 {
-    if (!HasOtherPointerState(POINTER_BUTTON_HOVER, index))
+    if (!HasOtherPointerState(POINTER_BUTTON_HOVER, index) && mButtonInstance != 0)
     {
         mButtonInstance->SetActiveSlide("over", true, false);
         FEAudio::PlayAnimAudioEvent(0xACCDCA48, 0, 0, 1);
@@ -176,7 +187,10 @@ void FEBackButton::OnPointerLeave(int index, void* context)
     if (!HasOtherPointerState(POINTER_BUTTON_HOVER, index))
     {
         m_padB8 = 0.0f;
-        mButtonInstance->SetActiveSlide("off", true, false);
+        if (mButtonInstance != 0)
+        {
+            mButtonInstance->SetActiveSlide("off", true, false);
+        }
         m_padCE = false;
     }
     SetPointerState(POINTER_BUTTON_NORMAL, index);

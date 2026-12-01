@@ -47,6 +47,7 @@ SHOnlineMiiSelect::SHOnlineMiiSelect()
     , mMiiButtons()
     , mBackButton()
 {
+    mPageControls = 0;
     mMiiCount = RFLGetAvailableOfficialDataNum();
     mPageCount = mMiiCount / 10 + (mMiiCount % 10 != 0);
     if (mPageCount == 0)
@@ -275,56 +276,52 @@ void SHOnlineMiiSelect::Update(float fDeltaT)
     for (unsigned int pad = 0; pad < 4; ++pad)
     {
         TLComponentInstance* controller = GetPointerInstance(pad);
-        bool processInput;
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if (pad != gFEControllerIndex)
         {
-            if (pad != gFEControllerIndex)
-            {
-                controller->SetActiveSlide("waiting", true, false);
-                processInput = false;
-                goto checkInput;
-            }
-
-            if (mHoverCounts[pad] > 0
-                || mBackButton.mPointerInside[pad]
-                || mPageControls->mPointerInside[0]
-                || mPageControls->mPointerInside[1])
-            {
-                controller->SetActiveSlide("A", true, false);
-            }
-            else
-            {
-                controller->SetActiveSlide("cursor", true, false);
-            }
+            controller->SetActiveSlide("waiting", true, false);
+            continue;
         }
-        processInput = true;
 
-    checkInput:
-        if (processInput)
+        if (mHoverCounts[pad] > 0
+            || mBackButton.mPointerInside[pad]
+            || (mPageControls != 0 && (mPageControls->mPointerInside[0]
+            || mPageControls->mPointerInside[1])))
         {
-            unsigned char valid = 1;
-            FEPointerEvent event;
-            event.mIndex = pad;
-            event.mPosition = GetPointerPosition(pad, &valid);
-            event.mPressed
-                = g_pFEInput->JustPressed((eFEINPUT_PAD)pad, 0x1E, true, 0);
-            event.mReleased
-                = g_pFEInput->JustReleased((eFEINPUT_PAD)pad, 0x1E, true, 0);
+            controller->SetActiveSlide("A", true, false);
+        }
+        else
+        {
+            controller->SetActiveSlide("cursor", true, false);
+        }
 
+        unsigned char valid = 1;
+        FEPointerEvent event;
+        event.mIndex = pad;
+        event.mPosition = GetPointerPosition(pad, &valid);
+        event.mPressed
+            = g_pFEInput->JustPressed((eFEINPUT_PAD)pad, 0x1E, true, 0);
+        event.mReleased
+            = g_pFEInput->JustReleased((eFEINPUT_PAD)pad, 0x1E, true, 0);
+
+        if (mPageControls != 0)
             mPageControls->Update(event, fDeltaT);
 
-            if (mBackButton.UpdateBackButton(event, fDeltaT))
-            {
-                FEAudio::PlayAnimAudioEvent(0x4430B152, 0, 0, 1);
-                FrontEndPresentation::GetInstance()->Call("TransitionOnlineMatchToMainMenu");
-                return;
-            }
+        if (mBackButton.UpdateBackButton(event, fDeltaT))
+        {
+            FEAudio::PlayAnimAudioEvent(0x4430B152, 0, 0, 1);
+            FrontEndPresentation::GetInstance()->Call("TransitionOnlineMatchToMainMenu");
+            return;
+        }
 
-            for (int i = 0; i < 10; ++i)
-            {
-                mMiiButtons[i].HandlePointerEvent(&event);
-            }
+        for (int i = 0; i < 10; ++i)
+        {
+            mMiiButtons[i].HandlePointerEvent(&event);
+        }
 
+        if (mPageControls != 0)
+        {
             bool previous = false;
             if (mPageControls->mPointerPressed[1]
                 || mPageControls->mPadPressed[1])
@@ -352,8 +349,8 @@ void SHOnlineMiiSelect::Update(float fDeltaT)
                     FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
                 }
             }
-            mSuppressPageInput = false;
         }
+        mSuppressPageInput = false;
     }
 }
 

@@ -219,6 +219,8 @@ void FrontEnd::EnterMenuState(FrontEnd::MenuEnterType menuType)
             break;
         }
         popup->Create(popupType, Function<FnVoidVoid>(PopupNetworkErrorOverlayCallback));
+        popup->mControlInput = FE_ALL_PADS;
+        popup->mAllPointersActive = true;
         WorldDarkening::Instance().Fade(100.0f, 1.0f);
         break;
     }

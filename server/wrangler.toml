@@ -43,7 +43,11 @@ KILL_SWITCH = ""                   # comma list: all, register, rooms, ranked, r
 MAINTENANCE_MESSAGE = ""
 REQUIRE_APP_VERSION = "1"          # production: every request must carry X-Msc-App (version gating fails closed). Tests set "0" explicitly.
 MIN_APP_VERSION = "2.0.0"          # production: refuse pre-2.0 clients at the Worker edge with 426 update_required
-LATEST_APP_VERSION = "2.0.0"       # echoed as latestVersion in every error (clients show "Different version: please update the game to 2.0.0.")
+LATEST_APP_VERSION = "2.0.2"       # echoed as latestVersion in every error (clients show "Different version: please update the game to 2.0.2.")
+JOIN_ACK_SEC = "15"                # allow a Vita held-poll gap / Wi-Fi blip without cancelling a newly paired room
+QUEUE_REGION_STRICT_SEC = "5"      # brief same-region preference before opening cross-region ranked pairing
+QUEUE_BASE_WINDOW = "250"          # wider initial Elo window for a smaller player pool
+QUEUE_WINDOW_STEP = "100"          # widen faster every 5 s so two queued players pair promptly
 RANK_PUT_POLICY = "credit"         # credit | delta | open (open = no server-side score check)
 TURN_PROVIDER = "cloudflare"       # cloudflare | stub | "" (off)
 TURN_TTL_SEC = "3600"

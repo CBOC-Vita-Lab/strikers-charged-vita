@@ -91,6 +91,36 @@ static void test_pstv_four_controllers_and_sparse() {
     CHECK(s[1].port == -1);
 }
 
+static void test_pstv_sticky_slots_preserve_identities() {
+    // Initial pairing: P1 on port 1, P2 on port 2, P3 on port 3.
+    uint8_t all3[5] = {kTypeVirt, kTypeDs4, kTypeDs3, kTypeDs4, kTypeUnpaired};
+    Slot s0[4], s1[4], s2[4];
+    SelectSlots(all3, true, true, s0);
+    CHECK(s0[0].port == 1 && s0[1].port == 2 && s0[2].port == 3 && s0[3].port == -1);
+
+    // P1 (port 1) turns off mid-match: P2 stays on slot 1 and P3 stays on slot 2 (never hijacking P1).
+    uint8_t p1Off[5] = {kTypeVirt, kTypeUnpaired, kTypeDs3, kTypeDs4, kTypeUnpaired};
+    SelectSlots(p1Off, true, true, s1, s0);
+    CHECK(s1[0].port == -1);
+    CHECK(s1[1].port == 2 && s1[1].type == kTypeDs3);
+    CHECK(s1[2].port == 3 && s1[2].type == kTypeDs4);
+    CHECK(s1[3].port == -1);
+
+    // P1 reconnects (even on port 4): reclaims empty slot 0 while P2 and P3 stay undisturbed.
+    uint8_t p1Back[5] = {kTypeVirt, kTypeUnpaired, kTypeDs3, kTypeDs4, kTypeDs4};
+    SelectSlots(p1Back, true, true, s2, s1);
+    CHECK(s2[0].port == 4 && s2[0].type == kTypeDs4);
+    CHECK(s2[1].port == 2 && s2[1].type == kTypeDs3);
+    CHECK(s2[2].port == 3 && s2[2].type == kTypeDs4);
+    CHECK(s2[3].port == -1);
+
+    // Online/LAN engaged while P1 is disconnected (s1 has slot 0 empty, slot 1 = port 2): compacts port 2 into slot 0 so controls don't go dead.
+    Slot sOnline[4];
+    SelectSlots(p1Off, true, false, sOnline, s1);
+    CHECK(sOnline[0].port == 2 && sOnline[0].type == kTypeDs3);
+    CHECK(sOnline[1].port == -1 && sOnline[2].port == -1 && sOnline[3].port == -1);
+}
+
 static void test_button_normalization() {
     // Legacy Positive mode: mask only game bits, L/R stay in place.
     CHECK(NormalizeButtons(kBtnCross | kBtnLTrigger | kBtnRTrigger | kBtnL3 | kBtnR3, false) ==
@@ -128,6 +158,7 @@ int main() {
     test_handheld_ds34vita_plus_extra_bt_pads();
     test_handheld_minivitatv();
     test_pstv_four_controllers_and_sparse();
+    test_pstv_sticky_slots_preserve_identities();
     test_button_normalization();
     test_rumble_and_names();
     if (g_fail) return 1;

@@ -53,18 +53,9 @@ struct Slot {
 };
 
 // Maps Vita SceCtrlPortInfo::port[0..4] to 4 Wii player slots (0..3).
-//
-// Hardware/plugin cases:
-//  - Standard handheld Vita (!isPsTv && port[0] == PHY, port[1..4] == UNPAIRED):
-//      Slot 0 = port 0 (PHY); Slots 1..3 = none.
-//  - Handheld Vita + ds34vita (1 BT pad mirroring port 0: port[0] == PHY, port[1] == DS3/DS4):
-//      Slot 0 = port 0 (PHY) with extPort = 1 (DS3/DS4) so L2/R2 and rumble work with zero ghost Player 2.
-//      Additional BT pads on ports 2..4 (if present and allowMulti) fill slots 1..3.
-//  - PlayStation TV (isPsTv) or Handheld + MiniVitaTV (port[0] == VIRT/UNPAIRED):
-//      port[0] is only a virtual alias of the first paired controller; real paired pads on port[1..4]
-//      fill slots 0..3 in order (or slot 0 only when !allowMulti).
-//      Falls back to slot 0 = port 0 if a plugin exposes no real port on 1..4 so Player 1 never loses input.
-inline void SelectSlots(const uint8_t portTypes[5], bool isPsTv, bool allowMulti, Slot out[4]) {
+// When `prev` is non-null, still-connected ports keep their assigned player slot so disconnecting
+// Player 1 on PS TV never hijacks Player 2 into slot 0 or cuts off Player 2's rumble.
+inline void SelectSlots(const uint8_t portTypes[5], bool isPsTv, bool allowMulti, Slot out[4], const Slot* prev = nullptr) {
     for (int i = 0; i < 4; ++i) out[i] = Slot{};
     const bool handheldPrimary = !isPsTv && portTypes[0] == kTypePhy;
     if (handheldPrimary) {
@@ -75,28 +66,59 @@ inline void SelectSlots(const uint8_t portTypes[5], bool isPsTv, bool allowMulti
             out[0].extType = portTypes[1];
         }
         if (allowMulti) {
-            int nextSlot = 1;
-            for (int p = 2; p <= 4 && nextSlot < 4; ++p) {
-                if (IsRealPortType(portTypes[p])) {
-                    out[nextSlot].port = p;
-                    out[nextSlot].type = portTypes[p];
-                    ++nextSlot;
+            bool used[5] = {true, true, false, false, false};
+            if (prev) {
+                for (int s = 1; s < 4; ++s) {
+                    const int p = prev[s].port;
+                    if (p >= 2 && p <= 4 && !used[p] && IsRealPortType(portTypes[p])) {
+                        out[s].port = p;
+                        out[s].type = portTypes[p];
+                        used[p] = true;
+                    }
+                }
+            }
+            for (int p = 2; p <= 4; ++p) {
+                if (used[p] || !IsRealPortType(portTypes[p])) continue;
+                for (int s = 1; s < 4; ++s) {
+                    if (out[s].port < 0) {
+                        out[s].port = p;
+                        out[s].type = portTypes[p];
+                        used[p] = true;
+                        break;
+                    }
                 }
             }
         }
         return;
     }
 
-    int nextSlot = 0;
     const int limit = allowMulti ? 4 : 1;
-    for (int p = 1; p <= 4 && nextSlot < limit; ++p) {
-        if (IsRealPortType(portTypes[p])) {
-            out[nextSlot].port = p;
-            out[nextSlot].type = portTypes[p];
-            ++nextSlot;
+    bool used[5] = {false, false, false, false, false};
+    int assigned = 0;
+    if (prev) {
+        for (int s = 0; s < limit; ++s) {
+            const int p = prev[s].port;
+            if (p >= 1 && p <= 4 && !used[p] && IsRealPortType(portTypes[p])) {
+                out[s].port = p;
+                out[s].type = portTypes[p];
+                used[p] = true;
+                ++assigned;
+            }
         }
     }
-    if (nextSlot == 0) {
+    for (int p = 1; p <= 4; ++p) {
+        if (used[p] || !IsRealPortType(portTypes[p])) continue;
+        for (int s = 0; s < limit; ++s) {
+            if (out[s].port < 0) {
+                out[s].port = p;
+                out[s].type = portTypes[p];
+                used[p] = true;
+                ++assigned;
+                break;
+            }
+        }
+    }
+    if (assigned == 0) {
         out[0].port = 0;
         out[0].type = portTypes[0] != kTypeUnpaired ? portTypes[0] : kTypeVirt;
     }

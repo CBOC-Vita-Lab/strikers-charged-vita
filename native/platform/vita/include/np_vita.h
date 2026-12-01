@@ -66,6 +66,8 @@ typedef struct NpVitaInput {
 int NpVitaReadInput(NpVitaInput* out);
 /* Peeks player slot `slot` (0..3) for multi-controller play on PS TV / MiniVitaTV; 0 = disconnected / no sample. */
 int NpVitaReadPad(int slot, NpVitaInput* out);
+/* Updates runtime multi-controller gating (0 during online/LAN) so sticky slots compact to slot 0 and extra-slot rumble stops. */
+void NpVitaSetMultiPadAllowed(int allow);
 /* Drives DualShock 3 / DualShock 4 rumble on player slot `slot` (0..3); safe no-op on handheld Vita. */
 void NpVitaSetRumble(int slot, int on);
 void NpVitaStopAllRumble(void);

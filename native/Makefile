@@ -226,6 +226,12 @@ endif
 endif
 # the game's own main() becomes np_game_main(); platform/compat/np_main.cpp provides main()
 $(OUT)/obj/src/Game/main.cpp.o $(OUT)/syn/src/Game/main.cpp.ok: EXTRA_DEFS := -Dmain=np_game_main
+# Optional lockstep link build identity for so_net.cpp (NpLanFingerprint / X-Msc-Build).
+# Shipped 2.0 and 2.0.1 binaries hashed build=2.0.0 (fingerprint 435ab3e9); compatible maintenance
+# releases pass NP_LINK_BUILD_ID=2.0.0 so 2.0, 2.0.1, and 2.0.2 consoles stay 100% cross-compatible.
+ifneq ($(strip $(NP_LINK_BUILD_ID)),)
+$(OUT)/pobj/platform/sdk/net/so_net.cpp.o: EXTRA_DEFS += -DNP_BUILD_ID='"$(NP_LINK_BUILD_ID)"'
+endif
 
 # TUs that are #include'd by another TU (e.g. Foo_interp.cpp) are not compiled on their own.
 INCLUDED_TUS := $(shell grep -rhoE '\#[[:space:]]*include[[:space:]]+"src/[^"]*\.cpp"' src include | sed -E 's/.*"(.*)"/\1/')

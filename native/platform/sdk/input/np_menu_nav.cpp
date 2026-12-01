@@ -432,14 +432,15 @@ Result Update(int chan, uint32_t dir, NpPoint stick, bool backButton, int pageIn
     static ButtonList buttons;
     collect_buttons(chan, &buttons);
     s_hasSelected[chan] = false;
-    if (dir || backButton || hypotf(stick.x, stick.y) > 0.5f) s_engaged[chan] = true;
-    if (!s_engaged[chan]) return r;   // idle extra pad: leave its pointer alone
     BaseSceneHandler* sceneNow = current_scene();
     if (buttons.empty()) {
+        if (st.hideHandFrames > 0) set_hand_visible(chan, true);
         st = State();
         st.sceneWhenEmpty = sceneNow;
         return r;
     }
+    if (dir || backButton || hypotf(stick.x, stick.y) > 0.5f) s_engaged[chan] = true;
+    if (!s_engaged[chan]) return r;   // idle extra pad: leave its pointer alone (sceneWhenEmpty already tracked above)
     r.menu = true;
     // One direction at a time; the first press moves at once, holding repeats.
     if (dir & (kUp | kDown)) dir &= (kUp | kDown);
@@ -495,6 +496,14 @@ Result Update(int chan, uint32_t dir, NpPoint stick, bool backButton, int pageIn
         }
         snap_to(st, buttons, start, cursor);
         select_at(chan, buttons, st.goal);
+        if (st.overlay && backPressed) {
+            bool hasBack = false;
+            for (const Button& b : buttons) if (b.back) { hasBack = true; break; }
+            if (!hasBack) {
+                st.pauseFrames = 3;
+                r.pressPause = true;
+            }
+        }
         return r;
     }
     if (s_hasSelected[chan]) memory_store(chan, st.memoryKey, s_selected[chan].centre);

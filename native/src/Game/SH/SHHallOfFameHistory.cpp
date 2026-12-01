@@ -29,6 +29,7 @@
 #include "NL/nlAlgorithm.h"
 #include "NL/nlBasicString.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlLocalization.h"
 #include "NL/nlLocalizationLookup.h"
 #include "NL/nlMemory.h"
@@ -227,51 +228,43 @@ void SHHallOfFameHistory::Update(float fDeltaT)
     for (unsigned int pad = 0; pad < 4; ++pad)
     {
         TLComponentInstance* controller = GetPointerInstance(pad);
-        bool processInput;
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if (pad != gFEControllerIndex)
         {
-            if (pad != gFEControllerIndex)
-            {
-                controller->SetActiveSlide("waiting", true, false);
-                processInput = false;
-                goto checkInput;
-            }
-            else if (mHoverCounts[pad] > 0)
-            {
-                controller->SetActiveSlide("A", true, false);
-            }
-            else
-            {
-                controller->SetActiveSlide("cursor", true, false);
-            }
+            controller->SetActiveSlide("waiting", true, false);
+            continue;
+        }
+        else if (mHoverCounts[pad] > 0)
+        {
+            controller->SetActiveSlide("A", true, false);
+        }
+        else
+        {
+            controller->SetActiveSlide("cursor", true, false);
         }
 
-        processInput = true;
-    checkInput:
-        if (processInput)
-        {
-            unsigned char valid = 1;
-            FEPointerEvent event;
-            event.mIndex = pad;
-            event.mPosition = GetPointerPosition(pad, &valid);
-            event.mPressed
-                = g_pFEInput->JustPressed((eFEINPUT_PAD)pad, 0x1E, true, 0);
-            event.mReleased
-                = g_pFEInput->JustReleased((eFEINPUT_PAD)pad, 0x1E, true, 0);
-            mScrollWidget.Update(event, fDeltaT);
+        unsigned char valid = 1;
+        FEPointerEvent event;
+        event.mIndex = pad;
+        event.mPosition = GetPointerPosition(pad, &valid);
+        event.mPressed
+            = g_pFEInput->JustPressed((eFEINPUT_PAD)pad, 0x1E, true, 0);
+        event.mReleased
+            = g_pFEInput->JustReleased((eFEINPUT_PAD)pad, 0x1E, true, 0);
+        mScrollWidget.Update(event, fDeltaT);
 
-            if (mNavigation.UpdateBackButton(event, fDeltaT))
+        if (mNavigation.UpdateBackButton(event, fDeltaT))
+        {
+            FEAudio::PlayAnimAudioEvent(0x80BA0C86, 0, 0, 1);
+            mState = HOF_HISTORY_EXITING_BACK;
+            SHNavigation* object = GetNavigationScene();
+            if (object != 0)
             {
-                FEAudio::PlayAnimAudioEvent(0x80BA0C86, 0, 0, 1);
-                mState = HOF_HISTORY_EXITING_BACK;
-                SHNavigation* object = GetNavigationScene();
-                if (object != 0)
-                {
-                    object->HideButtons();
-                }
-                mPresentation->SetActiveSlide("OUT", true);
-                return;
+                object->HideButtons();
             }
+            mPresentation->SetActiveSlide("OUT", true);
+            return;
         }
     }
 
@@ -367,7 +360,7 @@ void SHHallOfFameHistory::UpdateTitle()
         break;
     }
 
-    memcpy(mTitleText, title.c_str(), sizeof(mTitleText));
+    nlStrNCpy(mTitleText, title.c_str(), sizeof(mTitleText) / sizeof(mTitleText[0]));
     titleText->SetString(mTitleText);
 }
 
@@ -407,7 +400,7 @@ void SHHallOfFameHistory::UpdateCupRecordText()
     unformatted = WideBasicString(LookupLocString("ROAD_HUB_TEAM_RECORD_STATS"));
     formatted = Format(unformatted, winsWideString, lossesWideString, overtimeLossesWideString);
 
-    memcpy(mRecordText, formatted.c_str(), sizeof(mRecordText));
+    nlStrNCpy(mRecordText, formatted.c_str(), sizeof(mRecordText) / sizeof(mRecordText[0]));
     recordText->SetString(mRecordText);
 }
 
@@ -472,7 +465,7 @@ void SHHallOfFameHistory::UpdateGoalsRecordText()
     }
 
     formatted = Format(unformatted, goalsWideString);
-    memcpy(mRecordText, formatted.c_str(), sizeof(mRecordText));
+    nlStrNCpy(mRecordText, formatted.c_str(), sizeof(mRecordText) / sizeof(mRecordText[0]));
     goalsText->SetString(mRecordText);
 }
 
@@ -513,7 +506,7 @@ void SHHallOfFameHistory::UpdateDateText()
     unformatted = WideBasicString(LookupLocString("DATE_STAMP"));
     formatted
         = Format(unformatted, dayWideString, monthWideString, yearWideString);
-    memcpy(mDateText, formatted.c_str(), sizeof(mDateText));
+    nlStrNCpy(mDateText, formatted.c_str(), sizeof(mDateText) / sizeof(mDateText[0]));
     dateText->SetString(mDateText);
 }
 
@@ -567,7 +560,7 @@ void SHHallOfFameHistory::UpdateTeamDisplay()
     FEPresentation* presentation = mFEScene->GetPackage()->GetPresentation();
     TLTextInstance* text = FEFinder<TLTextInstance, 3>::FindOrDefault(presentation->GetActiveSlide(),
         "Layer", "HISTORY", "NAMES", "NAMES");
-    memcpy(mTeamNameText, string.c_str(), sizeof(mTeamNameText));
+    nlStrNCpy(mTeamNameText, string.c_str(), sizeof(mTeamNameText) / sizeof(mTeamNameText[0]));
     text->SetString(mTeamNameText);
 
     const CharacterInfo& captain = GetCharacterInfo(GetCharacterIndexFromCaptain(value0));
@@ -707,44 +700,36 @@ void SHHallOfFamePlayerCard::Update(float fDeltaT)
     for (unsigned int pad = 0; pad < 4; ++pad)
     {
         TLComponentInstance* controller = GetPointerInstance(pad);
-        bool processInput;
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if (pad != gFEControllerIndex)
         {
-            if (pad != gFEControllerIndex)
-            {
-                controller->SetActiveSlide("waiting", true, false);
-                processInput = false;
-                goto checkInput;
-            }
-
-            if (mHoverCounts[pad] > 0)
-            {
-                controller->SetActiveSlide("A", true, false);
-            }
-            else
-            {
-                controller->SetActiveSlide("cursor", true, false);
-            }
+            controller->SetActiveSlide("waiting", true, false);
+            continue;
         }
-        processInput = true;
 
-    checkInput:
-        if (processInput)
+        if (mHoverCounts[pad] > 0)
         {
-            unsigned char valid = 1;
-            FEPointerEvent event;
-            event.mIndex = pad;
-            event.mPosition = GetPointerPosition(pad, &valid);
-            event.mPressed
-                = g_pFEInput->JustPressed((eFEINPUT_PAD)pad, 0x1E, true, 0);
-            event.mReleased
-                = g_pFEInput->JustReleased((eFEINPUT_PAD)pad, 0x1E, true, 0);
+            controller->SetActiveSlide("A", true, false);
+        }
+        else
+        {
+            controller->SetActiveSlide("cursor", true, false);
+        }
 
-            if (mNavigation.UpdateBackButton(event, fDeltaT))
-            {
-                LeaveHallOfFamePage(mMode);
-                return;
-            }
+        unsigned char valid = 1;
+        FEPointerEvent event;
+        event.mIndex = pad;
+        event.mPosition = GetPointerPosition(pad, &valid);
+        event.mPressed
+            = g_pFEInput->JustPressed((eFEINPUT_PAD)pad, 0x1E, true, 0);
+        event.mReleased
+            = g_pFEInput->JustReleased((eFEINPUT_PAD)pad, 0x1E, true, 0);
+
+        if (mNavigation.UpdateBackButton(event, fDeltaT))
+        {
+            LeaveHallOfFamePage(mMode);
+            return;
         }
     }
 }
@@ -867,13 +852,13 @@ void SHHallOfFamePlayerCard::UpdateText()
         break;
     }
 
-    memcpy(mTitleText, title.c_str(),
-        sizeof(mTitleText));
+    nlStrNCpy(mTitleText, title.c_str(),
+        sizeof(mTitleText) / sizeof(mTitleText[0]));
     titleText->SetString(mTitleText);
-    memcpy(mNameText, name.c_str(), sizeof(mNameText));
+    nlStrNCpy(mNameText, name.c_str(), sizeof(mNameText) / sizeof(mNameText[0]));
     nameText->SetString(mNameText);
-    memcpy(mDescriptionText, description.c_str(),
-        sizeof(mDescriptionText));
+    nlStrNCpy(mDescriptionText, description.c_str(),
+        sizeof(mDescriptionText) / sizeof(mDescriptionText[0]));
     descriptionText->SetString(mDescriptionText);
 }
 

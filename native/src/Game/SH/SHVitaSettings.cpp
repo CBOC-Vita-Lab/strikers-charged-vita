@@ -90,7 +90,7 @@ VitaSettingsScene::VitaSettingsScene()
     , mHelpKey(0)
     , mBusy(false)
     , mSwallow(0)
-    , mFrontEnd(sFrontEndNext)
+    , mFrontEnd(sFrontEndNext && GameSceneManager::Instance() != 0)
 {
     sFrontEndNext = false;
     for (int i = 0; i < 7; ++i) {
@@ -285,6 +285,7 @@ void VitaSettingsScene::OpenAll() {
     }
     if (!NS::OpenAll()) return;
     mAllFrames = 1;   // the technical screen runs at this frame's end and returns before the next frame: Update reads the file again then
+    UpdateHelp();     // hide the help bar immediately on this frame before the technical screen runs
     std::fprintf(stderr, "[vitaset] ONLINE ACCOUNT requested\n");
 }
 
@@ -352,7 +353,7 @@ void VitaSettingsScene::ServicePopup() {
     if (g_popupKind == POPUP_NONE) return;
     const bool onStack = g_pOverlayManager->IsOnStack(SCENE_POPUP_MENU);
     const bool ready = g_popupObj && g_popupObj->mFEScene && g_popupObj->mFEScene->mState == FE_SCENE_READY;
-    if (g_result < 0 && onStack && ready && g_pFEInput && g_pFEInput->PlatJustPressed(FE_ALL_PADS, 31, true, 0)) {   // Circle: keep editing / close the message
+    if (g_result < 0 && onStack && ready && g_pOverlayManager->GetCurrentScene() == g_popupObj && g_pFEInput && g_pFEInput->PlatJustPressed(FE_ALL_PADS, 31, true, 0)) {   // Circle: keep editing / close the message
         g_pOverlayManager->Pop();
         WorldDarkening::Instance().Fade(100.0f, 0.0f);
         Sound(kSoundBack);
@@ -495,13 +496,16 @@ void VitaSettingsScene::Update(float fDeltaT) {
         else g_pOverlayManager->Push(SCENE_PAUSE, SCREEN_NOTHING, true);
         return;
     }
-    if (mAllFrames > 0 && ++mAllFrames > 2) {
-        mAllFrames = 0;
-        NS::Reload();
-        Relabel();
-        std::fprintf(stderr, "[vitaset] back from ONLINE ACCOUNT: file read again\n");
-    }
     UpdateHelp();
+    if (mAllFrames > 0) {
+        if (++mAllFrames > 2) {
+            mAllFrames = 0;
+            NS::Reload();
+            Relabel();
+            std::fprintf(stderr, "[vitaset] back from ONLINE ACCOUNT: file read again\n");
+        }
+        return;
+    }
     if (mPopup != POPUP_NONE) {
         ServicePopup();
         return;
@@ -515,7 +519,8 @@ void VitaSettingsScene::Update(float fDeltaT) {
             GetPointerInstance(i)->SetActiveSlide("waiting", true, false);
             continue;
         }
-        if (g_pFEInput->JustPressed((eFEINPUT_PAD)i, 47, true, 0)) {   // Start, and Circle (the menu navigation taps it where there is no back bar)
+        if (g_pFEInput->JustPressed((eFEINPUT_PAD)i, 47, true, 0)
+            || g_pFEInput->JustPressed((eFEINPUT_PAD)i, 31, true, 0)) {   // Start or Circle closes VITA SETTINGS in both front end and pause menu
             Sound(kSoundBack);
             BeginDone();
             return;

@@ -49,20 +49,24 @@ please [open an issue](https://github.com/CBOC-Vita-Lab/strikers-charged-vita/is
   modes no longer do that. Choose Quality (Auto), Performance (60) or Locked 30
   again to get the current version. A hand-written core plan line and the 1.1 Anti-aliasing line also
   show CUSTOM until you change that row.
-- **No Mega Strikes does not apply everywhere.** Strikers 101 and the
-  challenges keep their Mega Strikes. In local play both Vitas must use the same
-  setting, and the same goes for Original Game Fixes: ALL.
+- **No Mega Strikes does not apply everywhere.** Strikers 101, the challenges,
+  and public Online Ranked / Quick Play matches always keep Mega Strikes on
+  (since 2.0.2, having No Mega Strikes enabled no longer isolates you from
+  public online queues). In local Wi-Fi / Nearby play and private online rooms,
+  both Vitas must use the same setting, and the same goes for Original Game
+  Fixes: ALL.
 - **Wider testing needed** for two-Vita local play, the Classic layout, rear
   touch and long career runs. Reports are very welcome.
 
 ## Local Play And Online
 
-- **2.0 / 2.0.1 are cross-compatible, but cannot play 1.0 or 1.1 over the local link.**
-  Version `2.0.1` keeps the exact same simulation and link fingerprint as `2.0`, so
-  `2.0` and `2.0.1` players can connect freely over both Online and Local Wi-Fi /
-  Nearby play. Earlier `1.0` and `1.1` builds use an older link version — update
-  both Vitas to connect. Two Vitas with different match rules (No Mega Strikes,
-  Original Game Fixes: ALL) also do not find each other.
+- **2.0 / 2.0.1 / 2.0.2 are cross-compatible, but cannot play 1.0 or 1.1 over the local link.**
+  Versions `2.0.1` and `2.0.2` keep the exact same simulation and link
+  fingerprint as `2.0`, so `2.0`, `2.0.1`, and `2.0.2` players can connect
+  freely over both Online and Local Wi-Fi / Nearby play. Earlier `1.0` and `1.1`
+  builds use an older link version — update both Vitas to connect. Two Vitas
+  with different match rules (Original Game Fixes: ALL, or No Mega Strikes in
+  local / private rooms) also do not find each other.
 - **Same-console multi-controller play is local-only by default.** Extra paired
   controllers (Players 2–4 on PS TV or handheld with `MiniVitaTV`) work in local
   matches and menus and are paused automatically during Online and Vita-to-Vita

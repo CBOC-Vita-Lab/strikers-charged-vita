@@ -23,7 +23,7 @@ class VersionIdentity(unittest.TestCase):
         self.app_ver = re.search(r"^NP_APP_VER\s*\?=\s*([0-9]{2}\.[0-9]{2})", read("native/platform/vita/vita.mk"), re.M).group(1)
 
     def test_sfo_version_is_the_game_version(self):
-        self.assertEqual(self.app_ver, "02.01")
+        self.assertEqual(self.app_ver, "02.02")
         built = re.search(r'return AppVersionValid\(NP_ONLINE_APP_VERSION\) \? NP_ONLINE_APP_VERSION : "([0-9.]+)"', read("native/platform/sdk/net/online/np_app_version.h")).group(1)
         self.assertEqual(built, dotted(self.app_ver))
         fallback = re.search(r"#else\s+return \"([0-9.]+)\";", read("native/platform/sdk/net/online/np_app_version.h")).group(1)

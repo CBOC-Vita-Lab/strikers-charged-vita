@@ -22,6 +22,7 @@
 #include "Game/GameInfo.h"
 #include "Game/Team.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlLocalization.h"
 #include "NL/nlPrint.h"
 #include "NL/nlSingleton.h"
@@ -216,7 +217,7 @@ void InGameTextOverlay::DisplayFinalScore()
                 WINNER_SLIDE_NAME, OVERLAY_HANDLER_LAYER_NAME, "name");
         TLTextInstance* winnerNameTextInstance = (TLTextInstance*)winnerNameInstance;
 
-        memcpy(mWinnerBuffer, formattedName.c_str(), sizeof(mWinnerBuffer));
+        nlStrNCpy(mWinnerBuffer, formattedName.c_str(), sizeof(mWinnerBuffer) / sizeof(mWinnerBuffer[0]));
         winnerNameTextInstance->SetString(mWinnerBuffer);
 
         eTeamID team = (eTeamID)nlSingleton<GameInfoManager>::Instance()->GetTeam(0);
@@ -249,6 +250,6 @@ void InGameTextOverlay::DisplayFinalScore()
         }
     }
 
-    memcpy(mScoresBuffer, formatted.c_str(), sizeof(mScoresBuffer));
+    nlStrNCpy(mScoresBuffer, formatted.c_str(), sizeof(mScoresBuffer) / sizeof(mScoresBuffer[0]));
     pTextInstance->SetString(mScoresBuffer);
 }

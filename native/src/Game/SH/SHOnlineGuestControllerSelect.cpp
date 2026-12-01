@@ -28,6 +28,7 @@
 #include "NL/nlLocalization.h"
 #include "NL/nlLocalizationLookup.h"
 #include "NL/nlString.h"
+#include "NL/nlstring_tmpl.h"
 #include <string.h>
 #include "Game/FE/feDPD.h"
 #include "Game/SH/SHNavigation.h"
@@ -52,7 +53,7 @@ SHOnlineGuestControllerSelect::SHOnlineGuestControllerSelect()
     mGuestController = gOnlineLocalControllerIndices[1];
 
     WideBasicString string(LookupLocString("ONLINE_CONTROLLERS_GUEST"));
-    memcpy(mGuestName, string.c_str(), sizeof(mGuestName));
+    nlStrNCpy(mGuestName, string.c_str(), sizeof(mGuestName) / sizeof(mGuestName[0]));
     mNavigation.SetPopScene(false);
 }
 

@@ -267,13 +267,13 @@ function settle(c, m, status, leaverSlot, agreed) {
     `UPDATE matches SET status = ?, leaver_slot = ?, score0 = ?, score1 = ?, resolved_ms = ?, reason = ? WHERE match_id = ?`,
     status, leaverSlot, agreed ? agreed.score0 : null, agreed ? agreed.score1 : null, c.now, reason, m.match_id,
   );
-  if (m.kind !== 'ranked') return; // unranked: record only
-  // a settled ranked match frees its players: the room ends and they may queue again
+  // a settled ranked or quick-play match frees its players: the room ends and they may queue again
   c.db.run(
     `UPDATE rooms SET state = 'closed', closed_reason = 'match_over', expires_ms = ?, version = version + 1
-     WHERE match_id = ? AND state IN ('open','joined','ready','started')`,
+     WHERE match_id = ? AND (kind = 'ranked' OR quick = 1) AND state IN ('open','joined','ready','started')`,
     c.now, m.match_id,
   );
+  if (m.kind !== 'ranked') return; // unranked: record only
   const pids = [m.p0, m.p1];
   const prof = pids.map((pid) => c.db.get(`SELECT * FROM profiles WHERE pid = ?`, pid));
   const updateRating = (winnerIdx) => {

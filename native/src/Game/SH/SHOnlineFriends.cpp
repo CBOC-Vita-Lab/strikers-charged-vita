@@ -533,7 +533,7 @@ void SHOnlineFriends::UpdateFriendCode()
     nlStrNCpy(mFriendCodeBuffer, friendKey, 14);
     format = WideString(LookupLocString("ONLINE_FRIEND_CODE_YOURS"));
     string = Format(format, mFriendCodeBuffer);
-    memcpy(mFriendCodeBuffer, string.c_str(), sizeof(mFriendCodeBuffer));
+    nlStrNCpy(mFriendCodeBuffer, string.c_str(), sizeof(mFriendCodeBuffer) / sizeof(mFriendCodeBuffer[0]));
     mFriendCodeText->SetString(mFriendCodeBuffer);
 }
 

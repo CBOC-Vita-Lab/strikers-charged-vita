@@ -1,5 +1,30 @@
 # What's New
 
+## Version 2.0.2 — December 1, 2026
+
+**Online Matchmaking reliability & live player activity update, plus PS TV multi-controller hardening and cutscene / Settings menu crash fixes — staying 100% Online & LAN compatible with 2.0 and 2.0.1.**
+
+### Online Matchmaking Reliability & Live Activity Status
+- **Live matchmaking status & player counts in-game and on the web.** The Ranked Match and Quick Play search screen now shows a live `MM:SS` search timer plus real-time activity counts (**players in queue**, **live matches**, and **recently active players**) alongside clear region/skill expansion status — and the Online hub and **[strikers.psvita.dev/leaderboard](https://strikers.psvita.dev/leaderboard)** now display live online activity at a glance so you always know whether opponents are searching.
+- **No more silent ghost queues or endless hangs.** Fixed multiple matchmaking state-machine bugs that could leave players searching indefinitely:
+  - Setting **No Mega Strikes** in Vita Settings no longer isolates Ranked / Quick Play players into an empty queue bucket (since Mega Strikes are always on in online ranked/quick matches).
+  - Recovering from a paired-room join acknowledgment timeout now cleanly re-enters the queue instead of hanging on an expired match.
+  - Cancelling a search now properly removes your queue ticket on the server, and re-entering matchmaking cleanly leaves any stale session instead of wedging.
+  - Faster cross-region pairing (instant for Quick Play, 5 seconds for Ranked) with a wider Elo pairing window and a longer 15-second join-ack window to absorb brief Vita Wi-Fi hiccups.
+  - Quick Play matches now auto-close their server room on completion instead of lingering as stale active rooms, and transient server/edge busy errors retry cleanly instead of silently failing.
+
+### PlayStation TV & Multi-Controller Hardening
+- **Rock-solid 2–4 player PS TV & handheld multi-controller support.** Fixed controller slot assignment stability (sticky player slots across brief reconnects), reliable port scanning across all Vita / PS TV ports, consistent per-epoch pad-presence and hot-plug reporting across all Wii remote APIs, clean vibration shutoff on reassignment, and `ds34vita` `L2`/`R2` trigger latching.
+- **Multi-player pause & menu control polish.** Fixed Player 2 unpausing and pointer restoration on the pause/post-game menu, per-player shake-hold timers across all 4 slots, and automatic local-controller compaction when entering Online or LAN sessions.
+
+### Cutscenes, Movies & Settings Menu Stability
+- **Opening cutscenes & Settings crash fixes.** Fixed null-pointer crashes and input-lock leaks when skipping opening movies, rapidly opening/closing **VITA SETTINGS** or popups, backing out during stadium/scene cross-fades, or navigating screens with empty/uninitialized widgets across 15+ frontend screens.
+- **Safe bounded text copies across menus & overlays.** Replaced unsafe fixed-buffer string copies with bounded copies across menus, HUD overlays, credits, and movie playback.
+
+### Maintenance & Compatibility
+- **Full `2.0 ↔ 2.0.1 ↔ 2.0.2` Online & Local cross-compatibility.** Keeps the exact same simulation and lockstep link fingerprint (`435ab3e9`) as `2.0` and `2.0.1`, so `2.0`, `2.0.1`, and `2.0.2` consoles connect seamlessly over Online and Local Wi-Fi / Nearby play.
+- **Clean `2.0.2` version reporting & drop-in update.** Displays `02.02` (`2.0.2`) in LiveArea / VitaDB and installs directly over `2.0` or `2.0.1` without touching your game files, saves, or settings.
+
 ## Version 2.0.1 — November 27, 2026
 
 **PlayStation TV & local multi-controller update — adding 2–4 player same-console multiplayer, DualShock 3/4 L2/R2 trigger bindings, per-player rumble, and live controller hot-plugging, while staying 100% Online & LAN compatible with 2.0.**

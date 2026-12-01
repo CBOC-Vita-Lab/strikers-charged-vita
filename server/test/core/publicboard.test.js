@@ -35,7 +35,7 @@ describe('GET /v1/public/leaderboard: shape and privacy', () => {
     await seed(s, [{ name: 'Robin', score: 12, wins: 1, losses: 0 }], { category: 1 });
     const season = await get(s);
     expect(season.status).toBe(200);
-    expect(Object.keys(season.data)).toEqual(['board', 'season', 'updatedMs', 'rows']);
+    expect(Object.keys(season.data)).toEqual(['board', 'season', 'updatedMs', 'rows', 'live']);
     expect(season.data.board).toBe('season');
     expect(Object.keys(season.data.season)).toEqual(['index', 'startMs', 'endMs']);
     expect(season.data.season.index).toBe(43); // the weekly season that began on 29 Oct (calendar.js)
@@ -48,7 +48,7 @@ describe('GET /v1/public/leaderboard: shape and privacy', () => {
     ]);
     for (const row of season.data.rows) expect(Object.keys(row)).toEqual(['rank', 'name', 'wins', 'losses', 'points', 'lastPlayedMs']);
     const daily = await get(s, '?board=daily');
-    expect(Object.keys(daily.data)).toEqual(['board', 'season', 'day', 'updatedMs', 'rows']);
+    expect(Object.keys(daily.data)).toEqual(['board', 'season', 'day', 'updatedMs', 'rows', 'live']);
     expect(daily.data.day).toEqual({ startMs: Date.UTC(2026, 9, 30), endMs: Date.UTC(2026, 9, 31) });
     expect(daily.data.rows).toEqual([{ rank: 1, name: 'Robin', wins: 1, losses: 0, points: 12, lastPlayedMs: null }]);
     expect(season.headers.get('content-type')).toContain('application/json');
@@ -61,7 +61,7 @@ describe('GET /v1/public/leaderboard: shape and privacy', () => {
     const r = await get(s, '?limit=100', { ip: '203.0.113.77' });
     const text = JSON.stringify(r.data);
     expect([...keysDeep(r.data)].sort()).toEqual(
-      ['board', 'endMs', 'index', 'lastPlayedMs', 'losses', 'name', 'points', 'rank', 'rows', 'season', 'startMs', 'updatedMs', 'wins'],
+      ['board', 'endMs', 'inMatch', 'index', 'lastMatchMs', 'lastPlayedMs', 'live', 'losses', 'matchesToday', 'name', 'online', 'openRooms', 'points', 'rank', 'rows', 'searchingQuick', 'searchingRanked', 'season', 'startMs', 'updatedMs', 'wins'],
     );
     for (const p of ps) {
       expect(text).not.toContain(p.token);

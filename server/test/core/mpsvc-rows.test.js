@@ -160,7 +160,7 @@ describe('persistence', () => {
   function reopen(store, env, now) {
     return createApp({ sql: store.sql, tx: store.tx, env, now: () => now, log: () => {} });
   }
-  it('flush writes day:rows in its own row and leaves day:requests in the old format; a restarted object reloads it and adds the margin', async () => {
+  it('flush writes day:rows in its own row and leaves day:requests in the old format; a restarted object reloads it', async () => {
     const srv = makeServer({ DAILY_ROWS_BUDGET: '100000' });
     await signUp(srv, 'Alice1');
     srv.app.budget.rows(srv.clock.now, 5000);
@@ -173,7 +173,7 @@ describe('persistence', () => {
     const rowsThen = Number(m[2]);
     const app2 = reopen(srv.store, srv.env, srv.clock.now);
     app2.budget.level(srv.clock.now);
-    expect(app2.budget.state.rows).toBe(rowsThen + ROWS_FLUSH_EVERY);
+    expect(app2.budget.state.rows).toBe(rowsThen); // F1: no margin per restart (the row is at most one save behind)
   });
 
   it('the rows persist on their own: ROWS_FLUSH_EVERY rows of writes cause a flush at the next request', async () => {

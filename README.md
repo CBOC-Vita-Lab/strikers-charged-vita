@@ -6,12 +6,19 @@ This isn't emulation and it isn't streaming. The full Wii game has been rebuilt 
 
 ![Gameplay on a PS Vita](store/screenshots/gameplay-vita.png)
 
-**[Download Version 2.0.1](https://github.com/CBOC-Vita-Lab/strikers-charged-vita/releases/latest)** ·
+**[Download Version 2.0.2](https://github.com/CBOC-Vita-Lab/strikers-charged-vita/releases/latest)** ·
 [Easy Install](EASY-INSTALL.md) · [Manual Install](MANUAL-INSTALL.md) · [Controls](CONTROLS.md) · [Live Leaderboard](https://strikers.psvita.dev/leaderboard) · [Full Release Notes](CHANGELOG.md)
 
 > Bring your own Wii USA (Rev 1) disc copy of *Mario Strikers Charged*. No Nintendo game data or artwork is bundled in this repository or VPK.
 
 ---
+
+## What's New In Version 2.0.2
+
+- **Online Matchmaking reliability & live player activity.** Shows a live `MM:SS` search timer, players in queue, and live matches directly on the matchmaking screen, Online hub, and **[strikers.psvita.dev/leaderboard](https://strikers.psvita.dev/leaderboard)** — plus fixes ghost queue tickets, `No Mega Strikes` queue isolation, join-ack hangs, and faster cross-region pairing.
+- **PS TV & multi-controller hardening.** Sticky player slots, cleaner hot-plug and rumble shutoff across 2–4 paired controllers, Player 2 pause/menu fixes, and automatic Online/LAN slot compaction.
+- **Cutscene, movie & Settings stability.** Hardens opening movie skips, **VITA SETTINGS** open/close transitions, and scene cross-fades against menu crashes and input-lock leaks.
+- **100% Online & Local cross-compatible with `2.0` and `2.0.1`** — update seamlessly without losing saves, settings, or matchmaking compatibility.
 
 ## What's New In Version 2.0.1
 

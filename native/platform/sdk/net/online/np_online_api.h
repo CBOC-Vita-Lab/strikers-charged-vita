@@ -31,6 +31,7 @@ const char* NpNetInviteCode(void);   // "" until the server created / found the 
 int NpNetMemberCount(void);          // other members in the room
 int NpNetConnectedCount(void);       // of those, the ones with a working path
 const char* NpNetError(void);
+const char* NpNetClosedReason(void);
 const char* NpNetWarning(void);      // the session goes on but degraded ("" if not)
 // Why the last link ended, as a sentence for the toast when the lobby comes back ("The online link ended because the Vita went to sleep."), "" if none.
 const char* NpNetEndReason(void);

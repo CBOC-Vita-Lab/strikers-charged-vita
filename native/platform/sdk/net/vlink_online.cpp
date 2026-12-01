@@ -249,6 +249,12 @@ const char* NpNetError(void) {
     return info.error;
 }
 
+const char* NpNetClosedReason(void) {
+    static OnlineInfo info;
+    NpNetGetInfo(&info);
+    return info.closedReason;
+}
+
 const char* NpNetEndReason(void) {
     static OnlineInfo info;
     NpNetGetInfo(&info);

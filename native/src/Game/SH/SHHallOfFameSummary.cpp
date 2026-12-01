@@ -18,6 +18,7 @@
 #include "NL/nlAlgorithm.h"
 #include "NL/nlBasicString.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlLocalization.h"
 #include "NL/nlLocalizationLookup.h"
 #include "NL/nlPrint.h"
@@ -225,75 +226,68 @@ void SHHallOfFameSummary::Update(float fDeltaT)
         mScrollBar.Initialize();
     }
 
-    bool processInput;
     for (unsigned int pad = 0; pad < 4; pad++)
     {
         TLComponentInstance* controller = GetPointerInstance(pad);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if (pad != gFEControllerIndex)
         {
-            if (pad != gFEControllerIndex)
-            {
-                controller->SetActiveSlide("waiting", true, false);
-                processInput = false;
-                goto checkInput;
-            }
-
-            if (mPointerInsideCount[pad] > 0)
-            {
-                controller->SetActiveSlide("A", true, false);
-            }
-            else
-            {
-                controller->SetActiveSlide("cursor", true, false);
-            }
+            controller->SetActiveSlide("waiting", true, false);
+            continue;
         }
-        processInput = true;
 
-    checkInput:
-        if (processInput)
+        if (mPointerInsideCount[pad] > 0)
         {
-            unsigned char valid = 1;
-            FEPointerEvent event;
-            event.mIndex = pad;
-            event.mPosition = GetPointerPosition(pad, &valid);
-            event.mPressed
-                = g_pFEInput->JustPressed((eFEINPUT_PAD)pad, 0x1E, true, 0);
-            event.mReleased
-                = g_pFEInput->JustReleased((eFEINPUT_PAD)pad, 0x1E, true, 0);
+            controller->SetActiveSlide("A", true, false);
+        }
+        else
+        {
+            controller->SetActiveSlide("cursor", true, false);
+        }
 
+        unsigned char valid = 1;
+        FEPointerEvent event;
+        event.mIndex = pad;
+        event.mPosition = GetPointerPosition(pad, &valid);
+        event.mPressed
+            = g_pFEInput->JustPressed((eFEINPUT_PAD)pad, 0x1E, true, 0);
+        event.mReleased
+            = g_pFEInput->JustReleased((eFEINPUT_PAD)pad, 0x1E, true, 0);
+
+        if (mPageControls != 0)
             mPageControls->Update(event, fDeltaT);
-            mScrollBar.Update(event, fDeltaT);
+        mScrollBar.Update(event, fDeltaT);
 
-            if (mBackButton.UpdateBackButton(event, fDeltaT))
+        if (mBackButton.UpdateBackButton(event, fDeltaT))
+        {
+            mState = HOF_SUMMARY_EXITING_BACK;
+            SHNavigation* scene = GetNavigationScene();
+            if (scene != 0)
             {
-                mState = HOF_SUMMARY_EXITING_BACK;
-                SHNavigation* scene = GetNavigationScene();
-                if (scene != 0)
-                {
-                    scene->HideButtons();
-                }
-                mPresentation->SetActiveSlide("OUT", true);
-                return;
+                scene->HideButtons();
             }
+            mPresentation->SetActiveSlide("OUT", true);
+            return;
+        }
 
-            if (mPageControls->IsButtonPressed(1)
-                || mPageControls->IsButtonPressed(0))
+        if (mPageControls != 0 && (mPageControls->IsButtonPressed(1)
+            || mPageControls->IsButtonPressed(0)))
+        {
+            FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
+            FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, 1);
+            mState = HOF_SUMMARY_TRANSITIONING;
+            mPresentation->SetActiveSlide("out", true);
+
+            if (mPageControls->IsButtonPressed(1))
             {
-                FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
-                FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, 1);
-                mState = HOF_SUMMARY_TRANSITIONING;
-                mPresentation->SetActiveSlide("out", true);
-
-                if (mPageControls->IsButtonPressed(1))
-                {
-                    mPreviousPageRequested = true;
-                }
-                else if (mPageControls->IsButtonPressed(0))
-                {
-                    mNextPageRequested = true;
-                }
-                return;
+                mPreviousPageRequested = true;
             }
+            else if (mPageControls->IsButtonPressed(0))
+            {
+                mNextPageRequested = true;
+            }
+            return;
         }
     }
 
@@ -329,7 +323,7 @@ void SHHallOfFameSummary::UpdateTitle()
         break;
     }
 
-    memcpy(this->mTitleBuffer, title.c_str(), sizeof(this->mTitleBuffer));
+    nlStrNCpy(this->mTitleBuffer, title.c_str(), sizeof(this->mTitleBuffer) / sizeof(this->mTitleBuffer[0]));
     titleText->SetString(this->mTitleBuffer);
 }
 
@@ -400,8 +394,8 @@ void SHHallOfFameSummary::UpdateRow(int index, const char* stringId, bool unlock
         }
     }
 
-    memcpy(this->mItemTextBuffers[index], itemText.c_str(),
-        sizeof(this->mItemTextBuffers[index]));
+    nlStrNCpy(this->mItemTextBuffers[index], itemText.c_str(),
+        sizeof(this->mItemTextBuffers[index]) / sizeof(this->mItemTextBuffers[index][0]));
     rowText->SetString(this->mItemTextBuffers[index]);
 
     char tournamentName[16];

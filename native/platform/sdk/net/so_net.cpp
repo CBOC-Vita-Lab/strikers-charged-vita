@@ -97,10 +97,12 @@ const uint8_t kRuleNoMega = 2;    // MSC_RULE_NOMEGA (No Mega Strikes)
 
 }  // namespace
 
+extern "C" int NpRankedBusy(void) __attribute__((weak));   // np_dwc_match.cpp: ranked & quick matches always play standard Mega Strikes (Fielder.cpp)
+
 extern "C" uint8_t NpLanRules() {
     uint8_t rules = 0;
     if (NpGameFix(NP_FIX_NK_BUG)) rules |= kRuleNkFix;
-    if (NpRuleNoMegaChosen()) rules |= kRuleNoMega;
+    if (NpRuleNoMegaChosen() && !(NpRankedBusy && NpRankedBusy())) rules |= kRuleNoMega;
     return rules;
 }
 
@@ -125,16 +127,26 @@ static const char* FingerprintBuild() {
 #endif
 }
 
-extern "C" uint32_t NpLanFingerprint() {
+static uint32_t FingerprintForRules(uint8_t rules) {
     char text[160];
     const char* build = FingerprintBuild();
-    if (build) snprintf(text, sizeof text, "%s build=%s rules=%02x", kProtocol, build, (unsigned)NpLanRules());
-    else snprintf(text, sizeof text, "%s rules=%02x", kProtocol, (unsigned)NpLanRules());
+    if (build) snprintf(text, sizeof text, "%s build=%s rules=%02x", kProtocol, build, (unsigned)rules);
+    else snprintf(text, sizeof text, "%s rules=%02x", kProtocol, (unsigned)rules);
     uint32_t fingerprint = Fnv1a(text, strlen(text));
 #if !defined(NP_TARGET_VITA)
     if (const char* v = getenv("MSC_LINK_FINGERPRINT")) fingerprint = uint32_t(strtoul(v, 0, 16));
 #endif
     return fingerprint;
+}
+
+extern "C" uint32_t NpLanFingerprint() {
+    return FingerprintForRules(NpLanRules());
+}
+
+// Standard-Mega-Strikes fingerprint for Ranked / Quick online queue matching (Fielder.cpp forces Mega Strikes ON in online ranked/quick matches,
+// so a player with MSC_RULE_NOMEGA=1 in settings must not be silently isolated into an empty queue bucket).
+extern "C" uint32_t NpLanFingerprintForOnlineQueue() {
+    return FingerprintForRules(uint8_t(NpLanRules() & ~kRuleNoMega));
 }
 
 namespace {

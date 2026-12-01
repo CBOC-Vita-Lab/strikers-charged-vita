@@ -108,6 +108,8 @@ void ContinuePostGame(bool online)
             tracker->mNumGamesWon[1] = 0;
             SetPointerEnabled(true);
             FEPopupMenu* popup = static_cast<FEPopupMenu*>(g_pOverlayManager->Push(SCENE_POPUP_MENU, SCREEN_NOTHING, false));
+            popup->mControlInput = FE_ALL_PADS;
+            popup->mAllPointersActive = true;
             popup->Create(POPUP_SERIES_OVER, Function<FnVoidVoid>(PausePostGameScene::OnSelectRematch),
                 Function<FnVoidVoid>(PausePostGameScene::OnSelectChangeTeams), Function<FnVoidVoid>(PausePostGameScene::OnSelectQuit));
         }

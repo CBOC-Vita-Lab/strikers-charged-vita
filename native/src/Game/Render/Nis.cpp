@@ -130,6 +130,11 @@ Nis::Nis(NisHeader& header, char* data, int size)
                     if (mImpostors[i] == 0)
                         break;
                 }
+                if (i >= 8)
+                {
+                    chunk = nextChunk;
+                    continue;
+                }
                 mImpostors[i] = new (8, false) ImpostorModel(*npcTemplate->hierarchy, npcTemplate->modelID, npcTemplate->mResourcePool);
                 mImpostors[i]->PlayAnimation(*anim, PM_HOLD, 0);
                 mImpostors[i]->mVisible = true;
@@ -493,6 +498,10 @@ nlVector3 Nis::Offset() const
 void Nis::AddTrigger(NisTriggerType triggerType, float frameNumber,
     const char* name, const char* target, Nis::TriggerParams* trigParams)
 {
+    if (mNumTriggers < 0 || mNumTriggers >= MAX_NUM_TRIGGERS)
+    {
+        return;
+    }
     mTriggers[mNumTriggers].type = triggerType;
     mTriggers[mNumTriggers].frameNumber = frameNumber;
     mTriggers[mNumTriggers].name = name;
@@ -865,6 +874,10 @@ void Nis::PlayAnimProxy(const char* animName, const char* proxyName,
         if (nlStrICmp(mHeader->animProxyNames[j], proxyName) == 0)
         {
             int i = TargetToIndex(target, winnerType, true);
+            if (i < 0 || i >= MAX_NUM_CHARACTERS || g_pCharacters[i] == 0)
+            {
+                break;
+            }
             mCharacterAnimProxy[i] = j;
             mAnimProxyPositions[j] = mHeader->animProxyPositions[j];
             mAnimProxyDirections[j] = mHeader->animProxyDirections[j];

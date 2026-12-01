@@ -136,6 +136,11 @@ void CupKnockoutScene::SceneCreated()
             mPageControls->SetButtonState(1, true, true);
             mPageControls->SetButtonState(0, true, true);
         }
+        else if (mPageControls != 0)
+        {
+            mPageControls->SetButtonState(1, false, false);
+            mPageControls->SetButtonState(0, false, false);
+        }
     }
     mBackButton.SetButtonInstance(backButton);
     if (mNetworkTournament)
@@ -171,7 +176,13 @@ void CupKnockoutScene::Update(float fDeltaT)
             if (!mPointerButtonsInitialized)
             {
                 SHNavigation* navigation = GetNavigationScene();
-                navigation->SetButtons(NAVIGATION_BUTTON_PLUS | NAVIGATION_BUTTON_MINUS | NAVIGATION_BUTTON_BACK | NAVIGATION_BUTTON_BREADCRUMBS | NAVIGATION_BUTTON_PLAY, false);
+                if (navigation != 0)
+                {
+                    if (mNetworkTournament)
+                        navigation->SetButtons(NAVIGATION_BUTTON_NONE, false);
+                    else
+                        navigation->SetButtons(NAVIGATION_BUTTON_PLUS | NAVIGATION_BUTTON_MINUS | NAVIGATION_BUTTON_BACK | NAVIGATION_BUTTON_BREADCRUMBS | NAVIGATION_BUTTON_PLAY, false);
+                }
                 UpdatePlayButtonText();
                 InitializePointerButtons();
                 mPointerButtonsInitialized = true;
@@ -203,19 +214,18 @@ void CupKnockoutScene::Update(float fDeltaT)
     for (int i = 0; i < 4; ++i)
     {
         TLComponentInstance* pointer = GetPointerInstance(i);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if ((unsigned int)i != gFEControllerIndex)
         {
-            if ((unsigned int)i != gFEControllerIndex)
-            {
-                pointer->SetActiveSlide("waiting", true, false);
-                continue;
-            }
-            if (mPointerHoverCounts[i] > 0 || mBackButton.mPointerInside[i]
-                || mPageControls->mPointerInside[0] || mPageControls->mPointerInside[1])
-                pointer->SetActiveSlide("A", true, false);
-            else
-                pointer->SetActiveSlide("cursor", true, false);
+            pointer->SetActiveSlide("waiting", true, false);
+            continue;
         }
+        if (mPointerHoverCounts[i] > 0 || mBackButton.mPointerInside[i]
+            || (mPageControls != 0 && (mPageControls->mPointerInside[0] || mPageControls->mPointerInside[1])))
+            pointer->SetActiveSlide("A", true, false);
+        else
+            pointer->SetActiveSlide("cursor", true, false);
 
         u8 valid = 1;
         FEPointerEvent event;
@@ -224,7 +234,8 @@ void CupKnockoutScene::Update(float fDeltaT)
         event.mPressed = g_pFEInput->JustPressed((eFEINPUT_PAD)i, 30, true, 0);
         for (int j = 0; j < 7; ++j)
             mMatchupButtons[j].HandlePointerEvent(&event);
-        mPageControls->Update(event, fDeltaT);
+        if (mPageControls != 0)
+            mPageControls->Update(event, fDeltaT);
         mBracketButton.HandlePointerEvent(&event);
         if (mBackButton.UpdateBackButton(event, fDeltaT))
         {
@@ -236,20 +247,17 @@ void CupKnockoutScene::Update(float fDeltaT)
             return;
         }
 
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (mPageControls != 0 && (mPageControls->IsButtonPressed(1) || mPageControls->IsButtonPressed(0)))
         {
-            if (mPageControls->IsButtonPressed(1) || mPageControls->IsButtonPressed(0))
-            {
-                FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, 1);
-                FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
-                mTransitionState = CUP_KNOCKOUT_TRANSITIONING;
-                mPresentation->SetActiveSlide("out", true);
-                if (mPageControls->IsButtonPressed(1))
-                    mPreviousPagePressed = true;
-                else if (mPageControls->IsButtonPressed(0))
-                    mNextPagePressed = true;
-                return;
-            }
+            FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, 1);
+            FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
+            mTransitionState = CUP_KNOCKOUT_TRANSITIONING;
+            mPresentation->SetActiveSlide("out", true);
+            if (mPageControls->IsButtonPressed(1))
+                mPreviousPagePressed = true;
+            else if (mPageControls->IsButtonPressed(0))
+                mNextPagePressed = true;
+            return;
         }
     }
 }

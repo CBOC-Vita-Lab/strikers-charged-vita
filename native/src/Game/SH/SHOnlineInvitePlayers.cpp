@@ -271,18 +271,17 @@ void SHOnlineInvitePlayers::Update(float fDeltaT)
     for (int i = 0; i < 4; ++i)
     {
         TLComponentInstance* controller = GetPointerInstance(i);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if (i != gFEControllerIndex)
         {
-            if (i != gFEControllerIndex)
-            {
-                controller->SetActiveSlide("waiting", true, false);
-                continue;
-            }
-            if (mHoverCounts[i] > 0 || mBackButton.mPointerInside[i] || mStartHovered)
-                controller->SetActiveSlide("A", true, false);
-            else
-                controller->SetActiveSlide("cursor", true, false);
+            controller->SetActiveSlide("waiting", true, false);
+            continue;
         }
+        if (mHoverCounts[i] > 0 || mBackButton.mPointerInside[i] || mStartHovered)
+            controller->SetActiveSlide("A", true, false);
+        else
+            controller->SetActiveSlide("cursor", true, false);
         unsigned char valid = 1;
         FEPointerEvent event;
         event.mIndex = i;

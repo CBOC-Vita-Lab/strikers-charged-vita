@@ -129,7 +129,6 @@ void SHNavigation::Update(float fDeltaT)
     {
         if (mPointerInstances[index] == 0)
         {
-            mPointerInstances[index]->m_bVisible = false;
             continue;
         }
 

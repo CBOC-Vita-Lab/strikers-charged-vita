@@ -43,6 +43,7 @@ extern "C" void NpLanLinkRestored(void) __attribute__((weak));             // np
 extern "C" int NpPlatformWifiUp(void) __attribute__((weak));              // vlink_vita.cpp: 1 connected, 0 not, -1 unknown
 extern "C" const NpSdkConfig* NpSdk_GetConfig(void) __attribute__((weak));   // the SDK layer's configuration (data_dir); absent in the standalone tests
 extern "C" int NpOnlineCentralAvailable(void) __attribute__((weak));
+extern "C" int NpOnlineGetLiveCounts(int* online, int* searchingRanked, int* searchingQuick, int* otherBuild, int* inMatch, int* openRooms, int* matchesToday, int64_t* lastMatchMs, uint64_t* ageMs) __attribute__((weak));
 extern "C++" void NpOnlineForgetAccount() __attribute__((weak));   // np_dwc_login.cpp: online.dat, online_name.txt and online_queue.dat with every copy (absent in the standalone tests)       // np_online_flow.cpp: Online Central is linked (absent in the standalone tests)
 
 namespace {
@@ -887,8 +888,18 @@ extern "C" int NpMenuStep(void) {
             if (!NpMenuUiSceneReady(1)) return kNpMenuBusy;
             f.friendsLevel = false;
             const bool ranked = NpMenuRankedOffered();
-            if (NpMenuUiShow("Friends: play with someone you know. Play with anyone: a quick match that does not count on the leaderboards. "
-                             "Ranked match: counts on the leaderboards. Circle goes back.",
+            std::string prompt = "Friends: play with someone you know. Play with anyone: a quick match that does not count on the leaderboards. "
+                                 "Ranked match: counts on the leaderboards. Circle goes back.";
+            if (NpOnlineGetLiveCounts) {
+                int online = 0, sr = 0, sq = 0, inMatch = 0;
+                uint64_t ageMs = 0;
+                if (NpOnlineGetLiveCounts(&online, &sr, &sq, 0, &inMatch, 0, 0, 0, &ageMs) && ageMs < 180000) {
+                    char extra[128];
+                    snprintf(extra, sizeof extra, "{p}Live now: %d online (%d Quick, %d Ranked, %d in match).", online, sq, sr, inMatch);
+                    prompt += extra;
+                }
+            }
+            if (NpMenuUiShow(prompt.c_str(),
                              NpMpBeta::Tag("FRIENDS"), NpMpBeta::Tag("PLAY WITH ANYONE"), ranked ? NpMpBeta::Tag("RANKED MATCH") : "BACK", 0))
                 f.choiceShown = true;
             return kNpMenuBusy;

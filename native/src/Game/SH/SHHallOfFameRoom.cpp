@@ -120,77 +120,64 @@ void SHHallOfFameRoom::Update(float fDeltaT)
     for (unsigned int pad = 0; pad < 4; ++pad)
     {
         TLComponentInstance* controller = GetPointerInstance(pad);
-        bool processInput;
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if (pad != gFEControllerIndex)
         {
-            if (pad != gFEControllerIndex)
-            {
-                controller->SetActiveSlide("waiting", true, false);
-                processInput = false;
-                goto checkInput;
-            }
-
-            if (mPointerHoverCounts[pad] > 0 || mBackButton.mPointerInside[pad]
-                || mPageControls->mPointerInside[0] || mPageControls->mPointerInside[1])
-            {
-                controller->SetActiveSlide("A", true, false);
-            }
-            else
-            {
-                controller->SetActiveSlide("cursor", true, false);
-            }
+            controller->SetActiveSlide("waiting", true, false);
+            continue;
         }
-        processInput = true;
 
-    checkInput:
-        if (processInput)
+        if (mPointerHoverCounts[pad] > 0 || mBackButton.mPointerInside[pad]
+            || (mPageControls != 0 && (mPageControls->mPointerInside[0] || mPageControls->mPointerInside[1])))
         {
-            unsigned char valid = 1;
-            FEPointerEvent event;
-            event.mIndex = pad;
-            event.mPosition = GetPointerPosition(pad, &valid);
-            event.mPressed
-                = g_pFEInput->JustPressed((eFEINPUT_PAD)pad, 0x1E, true, 0);
-            event.mReleased
-                = g_pFEInput->JustReleased((eFEINPUT_PAD)pad, 0x1E, true, 0);
+            controller->SetActiveSlide("A", true, false);
+        }
+        else
+        {
+            controller->SetActiveSlide("cursor", true, false);
+        }
 
+        unsigned char valid = 1;
+        FEPointerEvent event;
+        event.mIndex = pad;
+        event.mPosition = GetPointerPosition(pad, &valid);
+        event.mPressed
+            = g_pFEInput->JustPressed((eFEINPUT_PAD)pad, 0x1E, true, 0);
+        event.mReleased
+            = g_pFEInput->JustReleased((eFEINPUT_PAD)pad, 0x1E, true, 0);
+
+        if (mPageControls != 0)
             mPageControls->Update(event, fDeltaT);
-            if (mBackButton.UpdateBackButton(event, fDeltaT))
-            {
-                StopHallOfFameTrophyEffects();
-                LeaveHallOfFamePage(mMode);
-                return;
-            }
+        if (mBackButton.UpdateBackButton(event, fDeltaT))
+        {
+            StopHallOfFameTrophyEffects();
+            LeaveHallOfFamePage(mMode);
+            return;
+        }
 
-            if (mPageControls->IsButtonPressed(1))
-            {
-                if (g_pFEInput->m_InputLockDepth == 0)
-                {
-                    StopHallOfFameTrophyEffects();
-                    CycleHallOfFameCup(mMode, false);
-                    FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
-                    FEAudio::PlayAnimAudioEvent(0xD982FCA9, 0, 0, 1);
-                }
-            }
-            else if (mPageControls->IsButtonPressed(0))
-            {
-                if (g_pFEInput->m_InputLockDepth == 0)
-                {
-                    StopHallOfFameTrophyEffects();
-                    CycleHallOfFameCup(mMode, true);
-                    FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
-                    FEAudio::PlayAnimAudioEvent(0xD982FCA9, 0, 0, 1);
-                }
-            }
-            else
-            {
-                HandlePointerEvent(&event, pad, fDeltaT);
-            }
+        if (mPageControls != 0 && mPageControls->IsButtonPressed(1))
+        {
+            StopHallOfFameTrophyEffects();
+            CycleHallOfFameCup(mMode, false);
+            FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
+            FEAudio::PlayAnimAudioEvent(0xD982FCA9, 0, 0, 1);
+        }
+        else if (mPageControls != 0 && mPageControls->IsButtonPressed(0))
+        {
+            StopHallOfFameTrophyEffects();
+            CycleHallOfFameCup(mMode, true);
+            FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
+            FEAudio::PlayAnimAudioEvent(0xD982FCA9, 0, 0, 1);
+        }
+        else
+        {
+            HandlePointerEvent(&event, pad, fDeltaT);
+        }
 
-            if (mPointerHoverCounts[pad] <= 0)
-            {
-                FEAudio::StopAnimAudioEvent(0x1C4C829E, (void*)1);
-            }
+        if (mPointerHoverCounts[pad] <= 0)
+        {
+            FEAudio::StopAnimAudioEvent(0x1C4C829E, (void*)1);
         }
     }
 }
@@ -208,6 +195,7 @@ void StopHallOfFameTrophyEffects()
 
 inline SHHallOfFameRoom::SHHallOfFameRoom()
 {
+    mPageControls = 0;
     mMode = 4;
     mButtonsInitialized = false;
     mPointerHoverCounts[0] = 0;
@@ -343,7 +331,8 @@ void SHHallOfFameCup::OnItemPointerEnter(unsigned int index, void* context)
     ++mPointerHoverCounts[index];
     if (mTrophyTimers[item] == 0.0f)
     {
-        BasicStadium::GetCurrentStadium()->TriggerEffects(GetHallOfFameTrophyID(mMode, item));
+        if (BasicStadium::GetCurrentStadium() != 0)
+            BasicStadium::GetCurrentStadium()->TriggerEffects(GetHallOfFameTrophyID(mMode, item));
         FEAudio::StopAnimAudioEvent(0x1C4C829E, (void*)1);
         FEAudio::PlayAnimAudioEvent(0x1C4C829E, "FE_HUM", (void*)1, false);
     }

@@ -16,6 +16,8 @@
 
 #define HTTP_LOG(...) fprintf(stderr, "[online] " __VA_ARGS__)
 
+extern "C" uint32_t NpLanFingerprintForOnlineQueue(void) __attribute__((weak));
+
 namespace NpOnline {
 namespace {
 
@@ -303,7 +305,20 @@ private:
 
     bool StartStep(Op* op, Step step) {
         switch (step) {
-        case sInfo: return Send(op, sInfo, Base("GET", "/v1/info", false));
+        case sInfo: {
+            HttpRequest h = Base("GET", "/v1/info", false);
+#ifndef NP_ONLINE_BUILD
+            if (GetClientInfo().build[0] && NpLanFingerprintForOnlineQueue) {
+                char buf[16];
+                snprintf(buf, sizeof buf, "%08x", NpLanFingerprintForOnlineQueue());
+                bool replaced = false;
+                for (size_t i = 0; i < h.headers.size(); ++i)
+                    if (h.headers[i].compare(0, 13, "X-Msc-Build: ") == 0) { h.headers[i] = std::string("X-Msc-Build: ") + buf; replaced = true; }
+                if (!replaced) h.headers.push_back(std::string("X-Msc-Build: ") + buf);
+            }
+#endif
+            return Send(op, sInfo, h);
+        }
         case sTime: return Send(op, sTime, Base("GET", "/v1/time", false));
         case sMe: return Send(op, sMe, Base("GET", "/v1/me", true));
         case sRegister: {
@@ -541,6 +556,20 @@ private:
     }
 
     void OnInfo(Op* op, const JValue& j) {
+        if (const JValue* lv = j.Get("live")) {
+            if (lv->IsObj()) {
+                LiveStats stats;
+                stats.online = int(lv->Num_("online", 0));
+                stats.searchingRanked = int(lv->Num_("searchingRanked", 0));
+                stats.searchingQuick = int(lv->Num_("searchingQuick", 0));
+                stats.otherBuild = int(lv->Num_("otherBuild", 0));
+                stats.inMatch = int(lv->Num_("inMatch", 0));
+                stats.openRooms = int(lv->Num_("openRooms", 0));
+                stats.matchesToday = int(lv->Num_("matchesToday", 0));
+                stats.lastMatchMs = int64_t(lv->Num_("lastMatchMs", 0));
+                SetLiveStats(stats);
+            }
+        }
         const double proto = j.Num_("minProto", 1);
         if (proto > 1) {
             std::string text = "A newer version of the game is needed to play online";

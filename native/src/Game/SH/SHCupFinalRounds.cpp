@@ -43,6 +43,7 @@ CupFinalRoundsScene::CupFinalRoundsScene()
     , mBracketButtonInstance(0)
     , mTransitionState(CUP_FINAL_ROUNDS_ENTERING)
 {
+    mPageControls = 0;
     mBracketButton.mContext = 0;
     mPointerHoverCounts[0] = 0;
     mPointerHoverCounts[1] = 0;
@@ -151,19 +152,18 @@ void CupFinalRoundsScene::Update(float fDeltaT)
     for (int i = 0; i < 4; ++i)
     {
         TLComponentInstance* pointer = GetPointerInstance(i);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if ((unsigned int)i != gFEControllerIndex)
         {
-            if ((unsigned int)i != gFEControllerIndex)
-            {
-                pointer->SetActiveSlide("waiting", true, false);
-                continue;
-            }
-            if (mPointerHoverCounts[i] > 0 || mBackButton.mPointerInside[i]
-                || mPageControls->mPointerInside[0] || mPageControls->mPointerInside[1])
-                pointer->SetActiveSlide("A", true, false);
-            else
-                pointer->SetActiveSlide("cursor", true, false);
+            pointer->SetActiveSlide("waiting", true, false);
+            continue;
         }
+        if (mPointerHoverCounts[i] > 0 || mBackButton.mPointerInside[i]
+            || (mPageControls != 0 && (mPageControls->mPointerInside[0] || mPageControls->mPointerInside[1])))
+            pointer->SetActiveSlide("A", true, false);
+        else
+            pointer->SetActiveSlide("cursor", true, false);
 
         u8 valid = 1;
         FEPointerEvent event;
@@ -171,7 +171,8 @@ void CupFinalRoundsScene::Update(float fDeltaT)
         event.mPosition = GetPointerPosition(i, &valid);
         event.mPressed = g_pFEInput->JustPressed((eFEINPUT_PAD)i, 30, true, 0);
         event.mReleased = g_pFEInput->JustReleased((eFEINPUT_PAD)i, 30, true, 0);
-        mPageControls->Update(event, fDeltaT);
+        if (mPageControls != 0)
+            mPageControls->Update(event, fDeltaT);
         mBracketButton.HandlePointerEvent(&event);
         for (int j = 0; j < 3; ++j)
         {
@@ -187,20 +188,17 @@ void CupFinalRoundsScene::Update(float fDeltaT)
             return;
         }
 
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (mPageControls != 0 && (mPageControls->IsButtonPressed(1) || mPageControls->IsButtonPressed(0)))
         {
-            if (mPageControls->IsButtonPressed(1) || mPageControls->IsButtonPressed(0))
-            {
-                FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, 1);
-                FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
-                mTransitionState = CUP_FINAL_ROUNDS_TRANSITIONING;
-                mPresentation->SetActiveSlide("out", true);
-                if (mPageControls->IsButtonPressed(1))
-                    mPreviousPagePressed = true;
-                else if (mPageControls->IsButtonPressed(0))
-                    mNextPagePressed = true;
-                return;
-            }
+            FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, 1);
+            FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
+            mTransitionState = CUP_FINAL_ROUNDS_TRANSITIONING;
+            mPresentation->SetActiveSlide("out", true);
+            if (mPageControls->IsButtonPressed(1))
+                mPreviousPagePressed = true;
+            else if (mPageControls->IsButtonPressed(0))
+                mNextPagePressed = true;
+            return;
         }
     }
 }

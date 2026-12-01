@@ -149,6 +149,55 @@ bool RulesAllowRanked() {
 namespace {
 char g_status[128] = "";
 char g_nameReject[160] = "";
+LiveStats g_live;
+}
+void SetLiveStats(const LiveStats& stats) {
+    pthread_mutex_lock(&g_lock);
+    g_live = stats;
+    g_live.valid = true;
+    g_live.updatedMs = NowMs();
+    pthread_mutex_unlock(&g_lock);
+}
+bool GetLiveStats(LiveStats* out) {
+    pthread_mutex_lock(&g_lock);
+    const bool ok = g_live.valid;
+    if (out) *out = g_live;
+    pthread_mutex_unlock(&g_lock);
+    return ok;
+}
+void ClearLiveStatsForTest() {
+    pthread_mutex_lock(&g_lock);
+    g_live = LiveStats();
+    pthread_mutex_unlock(&g_lock);
+}
+extern "C" void NpOnlineNoteLiveCounts(int online, int searchingRanked, int searchingQuick, int otherBuild, int inMatch, int openRooms, int matchesToday, int64_t lastMatchMs) {
+    LiveStats s;
+    s.online = online;
+    s.searchingRanked = searchingRanked;
+    s.searchingQuick = searchingQuick;
+    s.otherBuild = otherBuild;
+    s.inMatch = inMatch;
+    s.openRooms = openRooms;
+    s.matchesToday = matchesToday;
+    s.lastMatchMs = lastMatchMs;
+    SetLiveStats(s);
+}
+extern "C" int NpOnlineGetLiveCounts(int* online, int* searchingRanked, int* searchingQuick, int* otherBuild, int* inMatch, int* openRooms, int* matchesToday, int64_t* lastMatchMs, uint64_t* ageMs) {
+    LiveStats s;
+    if (!GetLiveStats(&s)) return 0;
+    if (online) *online = s.online;
+    if (searchingRanked) *searchingRanked = s.searchingRanked;
+    if (searchingQuick) *searchingQuick = s.searchingQuick;
+    if (otherBuild) *otherBuild = s.otherBuild;
+    if (inMatch) *inMatch = s.inMatch;
+    if (openRooms) *openRooms = s.openRooms;
+    if (matchesToday) *matchesToday = s.matchesToday;
+    if (lastMatchMs) *lastMatchMs = s.lastMatchMs;
+    if (ageMs) {
+        const uint64_t now = NowMs();
+        *ageMs = now >= s.updatedMs ? now - s.updatedMs : 0;
+    }
+    return 1;
 }
 void SetStatusMessage(const char* text) {
     pthread_mutex_lock(&g_lock);

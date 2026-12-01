@@ -63,6 +63,7 @@ int g_lastStickX = 0, g_lastStickY = 0;
 // 2.0.1: per-slot tap histories (0..3) so extra Bluetooth pads on PS TV / MiniVitaTV keep independent tap latches.
 uint64_t g_lastTapStamp[kMaxSlots] = {};
 #if defined(__vita__)
+uint64_t g_lastExtTapStamp = 0;
 uint64_t g_debugTapStamp = 0;
 bool g_rumbleState[kMaxSlots] = {};
 int g_rumblePort[kMaxSlots] = {-1, -1, -1, -1};
@@ -107,6 +108,9 @@ void MapStick(uint8_t rawX, uint8_t rawY, int8_t& outX, int8_t& outY, const Stic
 
 void InvalidateTapHistory() {
     for (int i = 0; i < kMaxSlots; ++i) g_lastTapStamp[i] = 0;
+#if defined(__vita__)
+    g_lastExtTapStamp = 0;
+#endif
     TapCarryClear();
 }
 
@@ -145,6 +149,8 @@ void LastState(uint16_t* buttons, int* stickX, int* stickY) {
 static NpControls::TapCarry g_tapCarry[kMaxSlots];
 static VitaMultiPad::Slot g_slots[kMaxSlots];
 static bool g_slotsValid = false;
+static bool g_multiPadAllowed = true;
+static bool g_lastAllowMulti = true;
 static unsigned g_portPollCount = 0;
 static char g_lastSig[96] = {};
 constexpr unsigned kPortCachePolls = 60;   // ~1 s at 60 Hz; immediate refresh on disconnect
@@ -176,6 +182,11 @@ static void StopPortRumbleIfActive(int slot) {
 }
 
 static void RefreshSlots(bool force) {
+    const bool allowMulti = MultiPadEnabled() && g_multiPadAllowed;
+    if (allowMulti != g_lastAllowMulti) {
+        g_lastAllowMulti = allowMulti;
+        force = true;
+    }
     if (!force && g_slotsValid && (++g_portPollCount % kPortCachePolls) != 0) return;
     SceCtrlPortInfo info{};
     uint8_t types[5] = {};
@@ -185,12 +196,14 @@ static void RefreshSlots(bool force) {
         types[0] = VitaPlan::IsPsTv() ? VitaMultiPad::kTypeVirt : VitaMultiPad::kTypePhy;
     }
     VitaMultiPad::Slot next[kMaxSlots];
-    VitaMultiPad::SelectSlots(types, VitaPlan::IsPsTv(), MultiPadEnabled(), next);
+    VitaMultiPad::SelectSlots(types, VitaPlan::IsPsTv(), allowMulti, next, g_slotsValid ? g_slots : nullptr);
     int active = 0;
     for (int i = 0; i < kMaxSlots; ++i) {
         if (g_slotsValid && (g_slots[i].port != next[i].port || g_slots[i].extPort != next[i].extPort)) {
             g_lastTapStamp[i] = 0;
             g_tapCarry[i].Clear();
+            if (i == 0) g_lastExtTapStamp = 0;
+            // Always halt rumble on slot reassignment so a moved port cannot stay stuck vibrating untracked.
             StopPortRumbleIfActive(i);
         }
         g_slots[i] = next[i];
@@ -237,8 +250,8 @@ static bool ReadPortWithHistory(int port, bool usePositive2, bool allowPositiveF
     const uint64_t begin = diag ? NpDiagNow() : 0;
     bool actualPositive2 = usePositive2;
     int got = usePositive2 ? sceCtrlPeekBufferPositive2(port, pads, want) : sceCtrlPeekBufferPositive(port, pads, want);
-    if (usePositive2 && got <= 0 && allowPositiveFallback && port == 0) {
-        got = sceCtrlPeekBufferPositive(0, pads, want);
+    if (usePositive2 && got <= 0 && allowPositiveFallback) {
+        got = sceCtrlPeekBufferPositive(port, pads, want);
         actualPositive2 = false;
     }
     const uint64_t end = diag ? NpDiagNow() : 0;
@@ -294,17 +307,31 @@ bool ReadSlot(int slot, Raw& raw) {
         return false;
     }
     const bool usePositive2 = (s.port != 0 || s.type != VitaMultiPad::kTypePhy);
-    if (!ReadPortWithHistory(s.port, usePositive2, slot == 0, slot == 0, raw, g_lastTapStamp[slot])) {
-        if (slot > 0) RefreshSlots(true);
+    if (!ReadPortWithHistory(s.port, usePositive2, true, slot == 0, raw, g_lastTapStamp[slot])) {
+        RefreshSlots(true);
         return false;
     }
-    // Handheld Vita + ds34vita: mirror DS3/DS4 L2/R2 onto Player 1 without creating a ghost Player 2.
+    // Handheld Vita + ds34vita: mirror DS3/DS4 L2/R2 onto Player 1 with history latching so brief taps aren't dropped at 30 Hz.
     if (slot == 0 && s.extPort >= 0) {
-        SceCtrlData extPad{};
-        if (sceCtrlPeekBufferPositive2(s.extPort, &extPad, 1) > 0) {
-            const uint32_t extra = VitaMultiPad::ExtraTriggersFromPositive2(extPad.buttons);
-            raw.buttons |= extra;
-            raw.newestButtons |= extra;
+        constexpr int kExtBuffers = 4;
+        SceCtrlData extPads[kExtBuffers];
+        std::memset(extPads, 0, sizeof(extPads));
+        const int want = NpControls::TapLatchEnabled() ? kExtBuffers : 1;
+        const int got = sceCtrlPeekBufferPositive2(s.extPort, extPads, want);
+        if (got > 0) {
+            int newest = 0;
+            uint32_t b[kExtBuffers];
+            uint64_t t[kExtBuffers];
+            const int n = got < kExtBuffers ? got : kExtBuffers;
+            for (int i = 0; i < n; ++i) {
+                b[i] = VitaMultiPad::ExtraTriggersFromPositive2(extPads[i].buttons);
+                t[i] = extPads[i].timeStamp;
+                if (extPads[i].timeStamp > extPads[newest].timeStamp) newest = i;
+            }
+            raw.buttons |= NpControls::LatchTaps(b, t, n, &g_lastExtTapStamp, NpControls::TapGapUs());
+            raw.newestButtons |= b[newest];
+        } else {
+            g_lastExtTapStamp = 0;
         }
     }
     if (TapCarryOn()) raw.buttons = g_tapCarry[slot].Apply(raw.buttons, raw.newestButtons);   // wave 9 MSC_TAP_CARRY: a frame without a step takes no tap from the next step
@@ -351,6 +378,11 @@ void SetRumble(int slot, bool on) {
 void StopAllRumble() {
     for (int i = 0; i < kMaxSlots; ++i) SetRumble(i, false);
 }
+void SetMultiPadAllowed(bool allow) {
+    if (allow == g_multiPadAllowed) return;
+    g_multiPadAllowed = allow;
+    if (g_slotsValid) RefreshSlots(true);
+}
 #else
 void TapCarryHold(bool) {}
 void TapCarryClear() {}
@@ -359,6 +391,7 @@ bool Read(Raw&) { return false; }
 bool ReadDebug(Raw&) { return false; }
 void SetRumble(int, bool) {}
 void StopAllRumble() {}
+void SetMultiPadAllowed(bool) {}
 #endif
 
 } // namespace VitaInput
@@ -568,6 +601,7 @@ int NpVitaReadPad(int slot, NpVitaInput* out) {
 }
 
 int NpVitaReadInput(NpVitaInput* out) { return NpVitaReadPad(0, out); }
+void NpVitaSetMultiPadAllowed(int allow) { VitaInput::SetMultiPadAllowed(allow != 0); }
 void NpVitaSetRumble(int slot, int on) { VitaInput::SetRumble(slot, on != 0); }
 void NpVitaStopAllRumble(void) { VitaInput::StopAllRumble(); }
 

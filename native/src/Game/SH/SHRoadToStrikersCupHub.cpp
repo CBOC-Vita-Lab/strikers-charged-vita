@@ -25,6 +25,7 @@
 #include "Game/SH/SHNavigation.h"
 #include "NL/nlBind.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlLocalizationLookup.h"
 #include "NL/nlPrint.h"
 #include "NL/nlString.h"
@@ -279,7 +280,7 @@ void RoadToStrikersCupHubScene::UpdateCupRecordText(TLTextInstance* text)
     formatted = Format(
         unformatted, winsWideString, lossesWideString, overtimeLossesWideString);
 
-    memcpy(mCupRecordText, formatted.c_str(), sizeof(mCupRecordText));
+    nlStrNCpy(mCupRecordText, formatted.c_str(), sizeof(mCupRecordText) / sizeof(mCupRecordText[0]));
     text->SetString(mCupRecordText);
 }
 
@@ -348,7 +349,7 @@ void RoadToStrikersCupHubScene::UpdateCupStatus()
             lossesWide);
     }
 
-    memcpy(mCupStatusText, formatted.c_str(), sizeof(mCupStatusText));
+    nlStrNCpy(mCupStatusText, formatted.c_str(), sizeof(mCupStatusText) / sizeof(mCupStatusText[0]));
     currentRound->SetString(mCupStatusText);
 }
 
@@ -408,7 +409,7 @@ void RoadToStrikersCupHubScene::UpdateCupHeading()
         const unsigned short* characterName = LookupLocString(character.GetDisplayNameKey());
         formatted = Format(unformatted, characterName);
     }
-    memcpy(mCupHeadingText, formatted.c_str(), sizeof(mCupHeadingText));
+    nlStrNCpy(mCupHeadingText, formatted.c_str(), sizeof(mCupHeadingText) / sizeof(mCupHeadingText[0]));
     championText->SetString(mCupHeadingText);
 }
 

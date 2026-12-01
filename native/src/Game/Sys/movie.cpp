@@ -141,14 +141,20 @@ bool MovieStart(
     pTex[2]->Prepare();
     GXInvalidateTexAll();
 
-    buffer = (unsigned char*)nlMalloc(
-        THPSimpleCalcNeedMemory(), 32, false);
-    THPSimpleSetBuffer(buffer);
-
     unsigned int frame = glxGetFrameCount();
     g_uNextDecodeFrame = frame;
     g_uStartFrame = frame;
     g_uDecodeCount = 0;
+
+    buffer = (unsigned char*)nlMalloc(
+        THPSimpleCalcNeedMemory(), 32, false);
+    if (buffer == 0)
+    {
+        g_bActive = true;
+        MovieStop();
+        return false;
+    }
+    THPSimpleSetBuffer(buffer);
 
     if (!THPSimplePreLoad(bLoopMovie != false))
     {

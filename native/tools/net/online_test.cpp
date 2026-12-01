@@ -31,6 +31,7 @@
 #include "platform/sdk/net/online/np_http.h"
 #include "platform/sdk/net/online/np_signal.h"
 #include "platform/sdk/net/online/np_signal_http.h"
+#include "platform/sdk/net/online/np_app_version.h"
 #include "platform/sdk/net/online/np_service_busy.h"
 #include "platform/sdk/net/online/np_stun.h"
 
@@ -2736,7 +2737,8 @@ static void TestAppVersionAndDailyCap() {
     printf("X-Msc-App is always sent; a daily cap is terminal with a sentence, an ordinary 429 is waited out\n");
     {   // the version header: empty / invalid config falls back to the default, a valid one is kept
         const char* wanted[] = {"", "abc", "1.3.7"};
-        const char* expect[] = {"X-Msc-App: 2.0.0", "X-Msc-App: 2.0.0", "X-Msc-App: 1.3.7"};
+        const std::string defHdr = std::string("X-Msc-App: ") + NpNet::BuiltAppVersion();
+        const std::string expect[] = {defHdr, defHdr, std::string("X-Msc-App: 1.3.7")};
         for (int v = 0; v < 3; ++v) {
             StubServer srv;
             CHECK(srv.Start());

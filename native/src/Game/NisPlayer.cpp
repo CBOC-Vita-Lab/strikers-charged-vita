@@ -305,20 +305,33 @@ void NisPlayer::ParseDictionary(char* data)
                 if (parsedValueCount != 3)
                     break;
                 SkipLine(dictionaryCursor);
-                header.beginPositions[i] = beginPos;
+                if (i < 4)
+                    header.beginPositions[i] = beginPos;
             }
             sscanf(dictionaryCursor, "\tnum_anim_proxies %d", &header.numAnimProxies);
             SkipLine(dictionaryCursor);
-            for (int i = 0; i < header.numAnimProxies; i++)
+            const int parsedProxies = header.numAnimProxies;
+            if (header.numAnimProxies > 8)
+                header.numAnimProxies = 8;
+            for (int i = 0; i < parsedProxies; i++)
             {
-                sscanf(dictionaryCursor, "\tanim_proxy_name %s", header.animProxyNames[i]);
-                SkipLine(dictionaryCursor);
-                sscanf(dictionaryCursor, "\tanim_proxy_position %f %f", &header.animProxyPositions[i].x, &header.animProxyPositions[i].y);
-                SkipLine(dictionaryCursor);
-                int direction;
-                sscanf(dictionaryCursor, "\tanim_proxy_direction %d", &direction);
-                header.animProxyDirections[i] = direction;
-                SkipLine(dictionaryCursor);
+                if (i < 8)
+                {
+                    sscanf(dictionaryCursor, "\tanim_proxy_name %s", header.animProxyNames[i]);
+                    SkipLine(dictionaryCursor);
+                    sscanf(dictionaryCursor, "\tanim_proxy_position %f %f", &header.animProxyPositions[i].x, &header.animProxyPositions[i].y);
+                    SkipLine(dictionaryCursor);
+                    int direction;
+                    sscanf(dictionaryCursor, "\tanim_proxy_direction %d", &direction);
+                    header.animProxyDirections[i] = direction;
+                    SkipLine(dictionaryCursor);
+                }
+                else
+                {
+                    SkipLine(dictionaryCursor);
+                    SkipLine(dictionaryCursor);
+                    SkipLine(dictionaryCursor);
+                }
             }
             header.buffer = 0;
             header.bufferSize = 0;

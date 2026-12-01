@@ -34,9 +34,28 @@ async function toObject(request, env) {
   const now = Date.now();
   const refusal = gate.check(request.method, new URL(request.url).pathname, ip, auth, now);
   if (refusal) return errorResponse(refusal);
-  const resp = await env.GAME.get(env.GAME.idFromName('main')).fetch(request);
+  let resp;
+  try {
+    resp = await env.GAME.get(env.GAME.idFromName('main')).fetch(request);
+  } catch (e) {
+    return objectRefused(e);
+  }
   gate.learn(resp, now, ip, auth);
   return resp;
+}
+/**
+ * The object refused the call (it threw instead of answering). Before, the throw left this Worker uncaught and Cloudflare answered its
+ * HTML error page 1101, which the game cannot read. Same rule as the Galaxy service (its worker.js forward(), quota32 / fix33 S2): only an
+ * error that NAMES a limit or quota (the free plan's daily Durable Object limit) is answered 503 over_budget with a long wait; every other
+ * throw (a deploy resetting the object, overload, a transient internal error) is 503 busy with a short retry, an ordinary transient for
+ * the game. The text match is a heuristic (Cloudflare documents no error code for it).
+ */
+function objectRefused(e) {
+  const msg = String((e && e.message) || e || '');
+  const quota = !(e && (e.overloaded || e.retryable)) && /exceeded|daily|quota|free tier/i.test(msg) && /limit|quota|allowed|free tier|volume/i.test(msg) && !/reset because|code was updated|was reset|memory|cpu|subrequest/i.test(msg);
+  console.error(`[object-throw] ${quota ? 'quota' : 'other'}: ${msg.slice(0, 200)}`); // keeps a bug in the object visible in the logs
+  if (quota) return errorResponse(new ApiError(503, 'over_budget', 'online play is busy, please try again later', { retryAfterSec: 120, reason: 'object_unavailable' }, { 'retry-after': '120' }));
+  return errorResponse(new ApiError(503, 'busy', 'online play is busy, please try again in a moment', { retryAfterSec: 3, reason: 'object_error' }, { 'retry-after': '3' }));
 }
 let edgeLimiter = null;
 function edgeLimit(request, env) {

@@ -1,8 +1,28 @@
 # Source Record
 
-Versions are plain numbers: the game's `APP_VER` is `02.01` for 2.0.1, `cboc-release.json` says `"version": "2.0.1"`,
-and the release is tagged `v2.0.1`. Every release is one VPK, `Strikers-Charged-Vita.vpk`, with Settings inside the
+Versions are plain numbers: the game's `APP_VER` is `02.02` for 2.0.2, `cboc-release.json` says `"version": "2.0.2"`,
+and the release is tagged `v2.0.2`. Every release is one VPK, `Strikers-Charged-Vita.vpk`, with Settings inside the
 game (the in-game Settings screen, opened from the pause menu's VITA SETTINGS or OPTIONS > VITA SETTINGS, title ID `MSCN00003`).
+
+## Version 2.0.2 (`strikers-v2.0.2`)
+
+| Item | Value |
+| --- | --- |
+| Package | `Strikers-Charged-Vita.vpk` |
+| Title ID | `MSCN00003` (same app as every earlier release; installs as an update) |
+| `APP_VER` | `02.02` |
+| Executable SHA-256 | `9d69958b9e59ba590378c0c11c1f899a3d4c97f7189977129b40a65f8ccc54f5` |
+| VPK SHA-256 | `7007a0133ddd89532a5457a75560568c1873378f4ae12c8a6c560f73a36683d5` |
+| Shader pack | `shadercache/874a13e0.pack` (4,281 compiled Vita shaders, `b3db86d9...`) + `vgx_shaderlist.bin` (`core33`: 830 marked boot programs, 238 `pal60` keys, `cc908e50...`) |
+| Player build flags | `NP_PLAYER=1 NP_LOGGING=0 NP_APP_VER=02.02 NP_BUILD_ID=d3eabe5f5305c345 NP_LINK_BUILD_ID=2.0.0 NP_PGO_ALL=1`, ThinLTO `-O2` + rebased `pgo-int34-prod.profdata` ARMv7 NEON PGO |
+| Toolchain | VitaSDK GCC 15.2.0, Clang 18.1.3 |
+
+2.0.2 fixes online matchmaking reliability bugs (ghost queue tickets, `No Mega Strikes` queue isolation, join-ack hangs, Quick Play room cleanup, faster cross-region & wider-Elo pairing, transient edge-busy retries) and adds live in-game and web leaderboard player activity counts (`MM:SS` timer, players in queue, live matches, recently active), hardens PS TV / 2–4P local multi-controller slot routing, hot-plugging, rumble shutoff, and Player 2 pause/menu handling, and hardens opening cutscenes, movies, `VITA SETTINGS`, and frontend screens against null-pointer crashes and input-lock leaks.
+It preserves `2.0` / `2.0.1`'s exact simulation and lockstep link fingerprint (`435ab3e9` via `NP_LINK_BUILD_ID=2.0.0`) so `2.0`, `2.0.1`, and `2.0.2` consoles remain 100% cross-compatible over Online and Local Wi-Fi / Nearby play.
+Rebuilt cleanly in a fresh build root with rebased `pgo-int34-prod.profdata` (`0.0159%` new profile drift across 30 menu/cutscene/network functions, zero hot gameplay/render drift) and repacked with `tools/repack-release.py --app-version 02.02 --shadercache <pack33>`.
+`appUpdateFrom` includes the `2.0.1` (`830a8cf9...`), `2.0` (`d7bcec2f...`), and `1.1` (`8d58eea7...`) executables so updating preserves game files, saves, and settings.
+
+Verification for this release: server core + Miniflare Worker suite (`524/524`), C++ online/DWC/net/LAN suites (`2,322+` checks), full host & 32-bit CI suites (`tests/`, `native/platform/sdk` `host32` + `PLATFAKE=1`, all 6 `native/platform/vita/tests` settings suites, `verify_vpk.py`, `public_scan.py`), ELF symbol/guard/weak-symbol checks (`check-image-weak.py`), and byte-for-byte `pack33` shader pack verification.
 
 ## Version 2.0.1 (`strikers-v2.0.1`)
 

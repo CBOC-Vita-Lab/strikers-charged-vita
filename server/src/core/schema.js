@@ -342,6 +342,14 @@ export const MIGRATIONS = [
       addColumn('turn_mints', 'revoked', 'INTEGER NOT NULL DEFAULT 0'),
     ],
   },
+  {
+    // Index matches(started_ms) so liveStats() daily count and last-match timestamp queries are O(log N) instead of scanning 90 days of matches.
+    id: 1007,
+    name: 'matches_started_index',
+    sql: [
+      `CREATE INDEX IF NOT EXISTS matches_started ON matches(started_ms)`,
+    ],
+  },
 ];
 
 /** A migration step that adds a column only when the table does not have it yet (so a rerun cannot fail). */

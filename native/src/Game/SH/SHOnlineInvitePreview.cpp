@@ -17,6 +17,7 @@
 #include "NL/nlBasicString.h"
 #include "NL/nlBind.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlFunction.h"
 #include "NL/nlLocalization.h"
 #include "Game/FE/feDPD.h"
@@ -157,7 +158,7 @@ void SHOnlineInvitePreview::SceneCreated()
     unsigned short value1[4];
     nlSNPrintf(value0, 4, (const unsigned short*)L"%d", payload->mGameplaySettings.NumGames);
     WideBasicString string = Format(WideBasicString(g_pLocalization->GetString("ONLINE_PREVIEW_OPTION_0")), value0);
-    memcpy(mBestSeriesText, string.c_str(), sizeof(mBestSeriesText));
+    nlStrNCpy(mBestSeriesText, string.c_str(), sizeof(mBestSeriesText) / sizeof(mBestSeriesText[0]));
     text->SetString(mBestSeriesText);
 
     text = (TLTextInstance*)FEFinder<TLInstance, TLAT_TEXT>::Find<TLSlide>(slide, "Layer", "PREVIEW", "OPTIONS", "OPTION_1");
@@ -177,35 +178,35 @@ void SHOnlineInvitePreview::SceneCreated()
     const unsigned short* format = g_pLocalization->GetString("ONLINE_PREVIEW_OPTION_1");
     string = Format(WideBasicString(g_pLocalization->GetString(id)), value1);
     string = Format(WideBasicString(format), string.c_str());
-    memcpy(mGameLimitText, string.c_str(), sizeof(mGameLimitText));
+    nlStrNCpy(mGameLimitText, string.c_str(), sizeof(mGameLimitText) / sizeof(mGameLimitText[0]));
     text->SetString(mGameLimitText);
 
     text = (TLTextInstance*)FEFinder<TLInstance, TLAT_TEXT>::Find<TLSlide>(slide, "Layer", "PREVIEW", "OPTIONS", "OPTION_2");
     int stadium = payload->mStadium;
     string = Format(WideBasicString(g_pLocalization->GetString("ONLINE_PREVIEW_OPTION_2")),
         g_pLocalization->GetString(GetStadiumTickerStringID(stadium)));
-    memcpy(mStadiumText, string.c_str(), sizeof(mStadiumText));
+    nlStrNCpy(mStadiumText, string.c_str(), sizeof(mStadiumText) / sizeof(mStadiumText[0]));
     text->SetString(mStadiumText);
 
     text = (TLTextInstance*)FEFinder<TLInstance, TLAT_TEXT>::Find<TLSlide>(slide, "Layer", "PREVIEW", "OPTIONS", "OPTION_3");
     id = GetLOCEnvironmentCheatName(settings.GetEnvironmentCheat());
     string = Format(WideBasicString(g_pLocalization->GetString("ONLINE_PREVIEW_OPTION_3")),
         g_pLocalization->GetString(id));
-    memcpy(mEnvironmentCheatText, string.c_str(), sizeof(mEnvironmentCheatText));
+    nlStrNCpy(mEnvironmentCheatText, string.c_str(), sizeof(mEnvironmentCheatText) / sizeof(mEnvironmentCheatText[0]));
     text->SetString(mEnvironmentCheatText);
 
     text = (TLTextInstance*)FEFinder<TLInstance, TLAT_TEXT>::Find<TLSlide>(slide, "Layer", "PREVIEW", "OPTIONS", "OPTION_4");
     id = GetLOCPowerupCheatName(settings.GetCustomPowerups());
     string = Format(WideBasicString(g_pLocalization->GetString("ONLINE_PREVIEW_OPTION_4")),
         g_pLocalization->GetString(id));
-    memcpy(mPowerupCheatText, string.c_str(), sizeof(mPowerupCheatText));
+    nlStrNCpy(mPowerupCheatText, string.c_str(), sizeof(mPowerupCheatText) / sizeof(mPowerupCheatText[0]));
     text->SetString(mPowerupCheatText);
 
     text = (TLTextInstance*)FEFinder<TLInstance, TLAT_TEXT>::Find<TLSlide>(slide, "Layer", "PREVIEW", "OPTIONS", "OPTION_5");
     id = GetLOCPlayerCheatName(settings.GetPlayerCheat());
     string = Format(WideBasicString(g_pLocalization->GetString("ONLINE_PREVIEW_OPTION_5")),
         g_pLocalization->GetString(id));
-    memcpy(mPlayerCheatText, string.c_str(), sizeof(mPlayerCheatText));
+    nlStrNCpy(mPlayerCheatText, string.c_str(), sizeof(mPlayerCheatText) / sizeof(mPlayerCheatText[0]));
     text->SetString(mPlayerCheatText);
 
     FEAudio::PlayAnimAudioEvent(0xBB142B94, 0, 0, 1);

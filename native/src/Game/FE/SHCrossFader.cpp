@@ -32,7 +32,7 @@ CrossFaderScene::~CrossFaderScene()
 {
     if (mImageInstances != 0)
     {
-        delete[] mImageInstances;
+        nlFree(mImageInstances);
         mImageInstances = 0;
     }
 }
@@ -54,7 +54,7 @@ void CrossFaderScene::SceneCreated()
         mNumImages++;
     } while (true);
 
-    mImageInstances = (TLInstance**)nlMalloc(mNumImages * sizeof(TLInstance*), 8, false);
+    mImageInstances = mNumImages > 0 ? (TLInstance**)nlMalloc(mNumImages * sizeof(TLInstance*), 8, false) : 0;
 
     for (int i = 0; i < mNumImages; i++)
     {
@@ -64,17 +64,23 @@ void CrossFaderScene::SceneCreated()
             nlColourSet(colour, 0, 0, 0, 255);
         else
             nlColourSet(colour, 255, 255, 255, 0);
-        mImageInstances[i]->SetAssetColour(colour);
+        if (mImageInstances[i] != 0)
+            mImageInstances[i]->SetAssetColour(colour);
     }
 
     mCurrentImageInstance = FEFinder<TLImageInstance, 2>::Find(presentation, "Slide1", "Layer", "whitebackground");
     mFadeState = CROSSFADE_INITIALIZE;
     mCurrentImage = 0;
-    FEFinder<TLImageInstance, 2>::Find(presentation, "Slide1", "Layer", "whitebackground2")->m_bVisible = false;
+    TLImageInstance* whiteBg2 = FEFinder<TLImageInstance, 2>::Find(presentation, "Slide1", "Layer", "whitebackground2");
+    if (whiteBg2 != 0)
+        whiteBg2->m_bVisible = false;
     mHomeMessage = FEFinder<TLComponentInstance, 4>::Find(presentation, "Slide1", "Layer", "no home");
-    mHomeMessage->m_bVisible = false;
-    if (mWidescreen)
-        mHomeMessage->SetActiveSlide("widescreen", true, false);
+    if (mHomeMessage != 0)
+    {
+        mHomeMessage->m_bVisible = false;
+        if (mWidescreen)
+            mHomeMessage->SetActiveSlide("widescreen", true, false);
+    }
 }
 
 void CrossFaderScene::Update(float fDeltaT)
@@ -82,10 +88,10 @@ void CrossFaderScene::Update(float fDeltaT)
     const nlColour colWhite = { { 255, 255, 255, 255 } };
     const nlColour colTransparent = { { 255, 255, 255, 0 } };
     BaseSceneHandler::Update(fDeltaT);
-    if (mFadeState != CROSSFADE_TO_BLACK && g_pFEInput->JustPressed(FE_ALL_PADS, 0x2E, true, 0))
+    if (mFadeState != CROSSFADE_TO_BLACK && mHomeMessage != 0 && g_pFEInput->JustPressed(FE_ALL_PADS, 0x2E, true, 0))
     {
         TLSlide* slide = mHomeMessage->GetActiveSlide();
-        if (!mHomeMessage->m_bVisible || slide->GetCurrentTime() == slide->GetStartTime() + slide->GetDuration())
+        if (!mHomeMessage->m_bVisible || (slide != 0 && slide->GetCurrentTime() == slide->GetStartTime() + slide->GetDuration()))
         {
             mHomeMessage->m_bVisible = true;
             if (mWidescreen)
@@ -191,7 +197,8 @@ void CrossFaderScene::Update(float fDeltaT)
             mAlpha = 255.0f;
         nlColour colour = { { 255, 255, 255, 0 } };
         colour.c[3] = (u8)(int)(255.0f - mAlpha);
-        mImageInstances[mCurrentImage]->SetAssetColour(colour);
+        if (mCurrentImage >= 0 && mCurrentImage < mNumImages && mImageInstances != 0 && mImageInstances[mCurrentImage] != 0)
+            mImageInstances[mCurrentImage]->SetAssetColour(colour);
         if (mAlpha >= 255.0f)
         {
             mFadeToBlackTimer += fDeltaT;

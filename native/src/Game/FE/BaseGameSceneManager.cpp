@@ -648,9 +648,12 @@ BaseSceneHandler* BaseGameSceneManager::GetScene(SceneList scene)
 
 void BaseGameSceneManager::Pop()
 {
-    FESceneManager::Instance()->QueueScenePop();
+    if (mCurrentStackDepth <= 0)
+        return;
+    --mCurrentStackDepth;
     mBaseSceneHandlerStack[mCurrentStackDepth] = 0;
-    mCurrentStackDepth = (mCurrentStackDepth - 1);
+    m_sceneStack[mCurrentStackDepth] = SCENE_INVALID;
+    FESceneManager::Instance()->QueueScenePop();
 }
 
 void BaseGameSceneManager::PopEntireStack()

@@ -69,13 +69,19 @@ void FEPageControls::Update(FEPointerEvent event, float fDeltaT)
         InitializeButtons();
         mInitialized = true;
     }
+    if (g_pFEInput->m_InputLockDepth != 0)
+    {
+        mPointerPressed[0] = mPointerPressed[1] = false;
+        mPadPressed[0] = mPadPressed[1] = false;
+        return;
+    }
     for (int i = 0; i < 2; ++i)
     {
         mPointerPressed[i] = false;
         mPadPressed[i] = false;
         mButtons[i].HandlePointerEvent(&event);
     }
-    if (mPointerInside[mHeldButton] && mPointerHeld)
+    if (mPointerHeld && mHeldButton >= 0 && mHeldButton < 2 && mPointerInside[mHeldButton])
     {
         mRepeatTime += fDeltaT;
         if (mRepeatTime >= 0.5f)
@@ -100,18 +106,21 @@ void FEPageControls::Update(FEPointerEvent event, float fDeltaT)
     {
         mPointerHeld = false;
         mRepeatTime = 0.0f;
-        if (!mPadHeld[0] && !mPadHeld[1] && mPointerInside[mHeldButton])
+        if (mHeldButton >= 0 && mHeldButton < 2)
         {
-            mButtonInstances[mHeldButton]->SetActiveSlide("over", true, false);
+            if (!mPadHeld[0] && !mPadHeld[1] && mPointerInside[mHeldButton])
+            {
+                mButtonInstances[mHeldButton]->SetActiveSlide("over", true, false);
+            }
+            else if (!mPadHeld[0] && !mPadHeld[1])
+            {
+                mButtonInstances[mHeldButton]->SetActiveSlide("off", true, false);
+                UpdateButton(mHeldButton);
+            }
         }
-        // The retail condition tests the array address, not either element.
-        else if (!mPadHeld)
-        {
-            mButtonInstances[mHeldButton]->SetActiveSlide("off", true, false);
-            UpdateButton(mHeldButton);
-        }
+        mHeldButton = -1;
     }
-    if (!g_pFEInput->IsPressed((eFEINPUT_PAD)event.mIndex, 48, true, 0) && mPadHeld[0])
+    if (!g_pFEInput->IsPressed((eFEINPUT_PAD)gFEControllerIndex, 48, true, 0) && mPadHeld[0])
     {
         mPadHeld[0] = false;
         mRepeatTime = 0.0f;
@@ -125,7 +134,7 @@ void FEPageControls::Update(FEPointerEvent event, float fDeltaT)
             UpdateButton(0);
         }
     }
-    if (!g_pFEInput->IsPressed((eFEINPUT_PAD)event.mIndex, 49, true, 0) && mPadHeld[1])
+    if (!g_pFEInput->IsPressed((eFEINPUT_PAD)gFEControllerIndex, 49, true, 0) && mPadHeld[1])
     {
         mPadHeld[1] = false;
         mRepeatTime = 0.0f;

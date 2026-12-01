@@ -23,7 +23,9 @@ static int g_fail = 0;
 static NpRawPad fake;
 static int fake_present = 1;
 static int fake_present2 = 0;
+static int src_calls[4] = {};
 static int src(int pad, NpRawPad* out) {
+    if (pad >= 0 && pad < 4) src_calls[pad]++;
     if (pad == 0 && fake_present) { *out = fake; return 1; }
     if (pad == 1 && fake_present2) { *out = fake; return 1; }
     return 0;
@@ -159,11 +161,30 @@ int main() {
     CHECK(connected[1] == 2);
     fake_present2 = 0;
 
-    // unplugged
+    // WPADProbe + WPADControlDpd + WPADSetDataFormat + WPADRead + KPADRead in the same epoch polls hardware once (never swallows LatchTaps)
+    fake_present = 1;
+    fake.buttons = NP_BTN_CROSS;
+    settle();
+    const int calls_before = src_calls[0];
+    CHECK(WPADProbe(0, &dev) == WPAD_ERR_OK && dev == WPAD_DEV_FREESTYLE);
+    CHECK(WPADControlDpd(0, WPAD_DPD_STANDARD, 0) == WPAD_ERR_OK);
+    CHECK(WPADSetDataFormat(0, WPAD_FMT_FS_BTN_ACC_DPD) == WPAD_ERR_OK);
+    WPADRead(0, (WPADStatus*)&fs);
+    CHECK((fs.button & 0x0800) != 0);
+    CHECK(KPADRead(0, k, 1) == 1 && (k[0].hold & 0x0800) != 0);
+    CHECK(src_calls[0] == calls_before + 1);
+    fake.buttons = 0;
+
+    // unplugged -> reconnect on chan 0 via sync_hotplug fires connect_cb(0) strictly once
+    const int c0_before = connected[0];
     fake_present = 0;
     settle();
     CHECK(WPADProbe(0, &dev) == WPAD_ERR_NO_CONTROLLER);
     CHECK(KPADRead(0, k, 1) == 0 && k[0].wpad_err == WPAD_ERR_NO_CONTROLLER);
+    fake_present = 1;
+    settle();
+    CHECK(WPADProbe(0, &dev) == WPAD_ERR_OK);
+    CHECK(connected[0] == c0_before + 1);
 
     if (g_fail) { printf("%d check(s) FAILED\n", g_fail); return 1; }
     printf("test_input: ok\n");

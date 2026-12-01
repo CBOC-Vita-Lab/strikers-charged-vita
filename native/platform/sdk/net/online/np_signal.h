@@ -89,6 +89,7 @@ public:
     virtual Status GetStatus() const = 0;
     virtual const SigRoom& Room() const = 0;                              // valid while IN_ROOM
     virtual const char* Error() const = 0;                                // when FAILED
+    virtual const char* ClosedReason() const { return ""; }               // raw server closedReason when CLOSED (e.g. "ack_timeout")
     // Optional (defaults do nothing): the transport's clock, so a server time can be turned into "when to start punching"; the link is confirmed
     // both ways and the match is about to start (a room's TTL and match record); the STUN servers the service recommends ("host:port,host:port").
     virtual void SetClock(uint64_t (*now)(void*), void* ctx) { (void)now; (void)ctx; }

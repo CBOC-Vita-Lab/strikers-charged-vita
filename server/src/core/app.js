@@ -23,6 +23,7 @@ import { createUsageReader } from './turn_usage.js';
 import * as guess from './guess.js';
 import * as admin from './admin.js';
 import * as reports from './reports.js';
+import { liveStats } from './live.js';
 import { archiveSeasons } from './archive.js';
 import { createBudget, classify, refusedAt, overBudget } from './budget.js';
 import { createHolds } from './hold.js';
@@ -57,7 +58,11 @@ export function createApp(deps) {
   const holdingQueue = new Set(); // pids with a held queue poll open
   const ROOM_SQL = /^\s*(?:UPDATE|INSERT(?: OR \w+)? INTO|DELETE FROM)\s+rooms\b/i;
   const QUEUE_PAIR_SQL = /^\s*UPDATE\s+queue\s+SET\s+status\s*=\s*'matched'/i;
+  const LIVE_TOUCH_SQL = /^\s*(?:UPDATE|INSERT(?: OR \w+)? INTO|DELETE FROM)\s+(?:rooms|queue|matches)\b/i;
+  let liveSnap = null;
+  const liveCache = { get: () => liveSnap, set: (v) => { liveSnap = v; } };
   function noteWrite(q, b) {
+    if (LIVE_TOUCH_SQL.test(q)) liveSnap = null;
     if (ROOM_SQL.test(q)) {
       const code = /^\s*INSERT/i.test(q) ? b[0] : b[b.length - 1];
       if (typeof code === 'string' && code.length === 6) dirty.rooms.add(code); else dirty.roomsAll = true;
@@ -119,7 +124,7 @@ export function createApp(deps) {
       refuseNew: () => refusedAt(budget.level(now), 'new'),
       overBudget: () => overBudget(budget.level(now), now),
       log: deps.log || ((line) => console.log(line)),
-      db, tx, now, cfg, turn: turnProvider, turnUsage, presence, seen, powUsed, regSeen, holding, holdingQueue, fill, pruneState: state,
+      db, tx, now, cfg, turn: turnProvider, turnUsage, presence, seen, powUsed, regSeen, holding, holdingQueue, fill, pruneState: state, liveCache,
       limit: (key, cap, sec) => limit(null, key, cap, sec, now),
       friendTouch: (...pids) => { for (const pid of pids) dirty.friends.add(pid); },
       budgetSummary: () => ({ ...budget.summary(now), holdsOpen: holds.parked() }),
@@ -149,7 +154,7 @@ export function createApp(deps) {
   // [method, pattern, options, handler]. options: auth, kill (switch name), rl: [name, cap, windowSec, scope]
   const R = (method, pattern, opts, handler) => ({ method, pattern, re: compilePattern(pattern), opts, handler });
   const routes = [
-    R('GET', '/v1/info', { rl: ['info', 120, 60, 'ip'], open: true }, (c) => info(c)),
+    R('GET', '/v1/info', { rl: ['info', 120, 60, 'ip'], open: true }, (c, r) => info(c, r)),
     R('GET', '/v1/servers', { rl: ['servers', 60, 60, 'ip'], open: true }, (c) => serverList(c)),
     R('GET', '/v1/time', { rl: ['time', 120, 60, 'ip'], open: true }, (c) => timeInfo(c.now)),
 
@@ -238,7 +243,7 @@ export function createApp(deps) {
     R('GET', '/v1/admin/diag', { admin: true }, (c, r) => reports.diag(c, r.query)),
   ];
 
-  function info(c) {
+  function info(c, r) {
     const s = loadSettings();
     return {
       proto: PROTO,
@@ -254,6 +259,7 @@ export function createApp(deps) {
       resultWindowSec: cfg.matches.resultWindowMs / 1000,
       app: { min: cfg.minApp || null, latest: cfg.latestApp || null },
       link: { pingAfterSec: cfg.rooms.quietMs / 1000, lostAfterSec: cfg.rooms.lostMs / 1000, queueDropSec: cfg.queue.staleMs / 1000, joinAckSec: cfg.rooms.ackMs / 1000, natLifeSec: cfg.rooms.natLifeMs / 1000 },
+      live: liveStats(c, { build: r && r.build ? r.build : '' }),
       servers: cfg.serverList,
     };
   }
@@ -564,10 +570,15 @@ export function createApp(deps) {
         // the entry is written (last poll time) at most every 8 s while held: the matchmaker counts a held entry as present anyway
         const c2 = ctxFor(t2);
         c2.skipQueueTouch = t2 - touched < 8000;
+        c2.skipLive = true;
         if (!c2.skipQueueTouch) touched = t2;
         res = route.handler(c2, rq);
         flushDirty();
         if (res.status !== 'queued') break;
+      }
+      if (res && res.status === 'queued' && !res.live) {
+        const qRow = db.get(`SELECT build FROM queue WHERE pid = ?`, pid);
+        res = { ...res, live: liveStats(ctxFor(clock()), { build: qRow?.build || '', includeOtherBuild: true }) };
       }
       return finish(res);
     } finally {

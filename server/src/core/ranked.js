@@ -6,6 +6,7 @@ import { ApiError, b64url, randomBytes, sha256hex, strict } from './util.js';
 import { blockedPids } from './friends.js';
 import { createPairedRoom, roomView, loadRoom, touch } from './rooms.js';
 import { atDailyCap, dailyCapError, getDaily, pairRatedToday } from './limits.js';
+import { liveStats } from './live.js';
 
 /** Allowed rating difference after waiting `waitMs`. */
 export function windowFor(cfg, waitMs) {
@@ -28,6 +29,7 @@ function queueView(c, row, extra = {}) {
     link: silent >= c.cfg.rooms.lostMs ? 'lost' : silent >= c.cfg.rooms.quietMs ? 'quiet' : 'ok',
     ticketId: row.ticket_id,
     roomCode: row.room_code || null,
+    ...(c.skipLive && row.status === 'queued' ? {} : { live: liveStats(c, { build: row.build || '', includeOtherBuild: true }) }),
     ...extra,
   };
   return v;
@@ -77,7 +79,7 @@ function tryPair(c, me) {
     const diff = quick ? 0 : Math.abs(o.rating - me.rating);
     if (!quick && diff > Math.min(myWin, windowFor(c.cfg, oWait))) continue; // both players must accept the gap (quick match: anyone)
     const same = o.region === me.region;
-    if (!same && Math.min(myWait, oWait) < q.regionStrictMs) continue; // same region only for the first seconds
+    if (!quick && !same && Math.max(myWait, oWait) < q.regionStrictMs) continue; // same region only for the first seconds in ranked (quick pairs across regions at once; once either waiter has passed regionStrictMs, cross-region pairs immediately)
     // After that any region may pair, but the same region wins a tie: a quick match takes the oldest waiter of my region before the oldest of
     // another; a ranked match counts a rating gap in another region `regionSlack` points larger, so a same-region opponent wins unless the
     // other-region one is closer by more than that. The region is the one the profile already holds (no location data). The first of equal keys

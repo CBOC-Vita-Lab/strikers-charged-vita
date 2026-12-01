@@ -13,6 +13,7 @@
 #include "NL/nlLocalization.inl"
 #include "NL/nlLocalizationLookup.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include <string.h>
 #include "Game/FE/feFinder.h"
 #include "Game/FE/feInlineHasher.h"
@@ -331,10 +332,10 @@ void MatchLoadingScene::DisplayCupInfo()
         nlSNPrintf(awayRankString, 4, (const unsigned short*)L"%d", awayRank + 1);
         const unsigned short* unformatted = g_pLocalization->GetString("LOADING_SCREEN_RANK");
         WideString homeRankText = Format(WideString(unformatted), homeRankString);
-        memcpy(mTextBuffers[1], homeRankText.c_str(), sizeof(mTextBuffers[1]));
+        nlStrNCpy(mTextBuffers[1], homeRankText.c_str(), sizeof(mTextBuffers[1]) / sizeof(mTextBuffers[1][0]));
         mTextInstances[2]->SetString(mTextBuffers[1]);
         WideString awayRankText = Format(WideString(unformatted), awayRankString);
-        memcpy(mTextBuffers[3], awayRankText.c_str(), sizeof(mTextBuffers[3]));
+        nlStrNCpy(mTextBuffers[3], awayRankText.c_str(), sizeof(mTextBuffers[3]) / sizeof(mTextBuffers[3][0]));
         mTextInstances[4]->SetString(mTextBuffers[3]);
 
         unformatted = g_pLocalization->GetString("ROAD_HUB_TEAM_RECORD_STATS");
@@ -350,9 +351,9 @@ void MatchLoadingScene::DisplayCupInfo()
         nlSNPrintf(suddenDeathLosses[1], 4, (const unsigned short*)L"%d", awayStats.mNumOTLosses);
         homeRecord = Format(WideString(unformatted), wins[0], losses[0], suddenDeathLosses[0]);
         awayRecord = Format(WideString(unformatted), wins[1], losses[1], suddenDeathLosses[1]);
-        memcpy(mTextBuffers[2], homeRecord.c_str(), sizeof(mTextBuffers[2]));
+        nlStrNCpy(mTextBuffers[2], homeRecord.c_str(), sizeof(mTextBuffers[2]) / sizeof(mTextBuffers[2][0]));
         mTextInstances[3]->SetString(mTextBuffers[2]);
-        memcpy(mTextBuffers[4], awayRecord.c_str(), sizeof(mTextBuffers[4]));
+        nlStrNCpy(mTextBuffers[4], awayRecord.c_str(), sizeof(mTextBuffers[4]) / sizeof(mTextBuffers[4][0]));
         mTextInstances[5]->SetString(mTextBuffers[4]);
     }
 
@@ -398,7 +399,7 @@ void MatchLoadingScene::DisplayCupInfo()
         nlSNPrintf(game, 4, (const unsigned short*)L"%d", CupManager::Instance()->GetCurrentRoundNumber() + 1);
         formatted = Format(WideString(g_pLocalization->GetString("CUP_LOADING_CHAMPIONSHIP")), cupName, game);
     }
-    memcpy(mTextBuffers[0], formatted.c_str(), 128);
+    nlStrNCpy(mTextBuffers[0], formatted.c_str(), sizeof(mTextBuffers[0]) / sizeof(mTextBuffers[0][0]));
     mTextInstances[0]->SetString(mTextBuffers[0]);
 }
 
@@ -410,7 +411,7 @@ static void DisplayBestOfText(MatchLoadingScene* scene, TLTextInstance* text, in
     {
         typedef BasicString<unsigned short, Detail::TempStringAllocator> WideString;
         WideString formatted = Format(WideString(unformatted), games);
-        memcpy(scene->mTextBuffers[0], formatted.c_str(), 128);
+        nlStrNCpy(scene->mTextBuffers[0], formatted.c_str(), sizeof(scene->mTextBuffers[0]) / sizeof(scene->mTextBuffers[0][0]));
         text->SetString(scene->mTextBuffers[0]);
     }
     scene->DisplayStadiumName(scene->mTextInstances[1]);

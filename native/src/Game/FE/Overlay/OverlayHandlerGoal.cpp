@@ -21,6 +21,7 @@
 #include "Game/Team.h"
 #include "Game/Render/RLViewLayers.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlFunction.inl"
 #include "NL/nlLocalizationLookup.h"
 #include "NL/nlPrint.h"
@@ -240,7 +241,7 @@ void GoalOverlay::UpdateGoalInfo(int homeAway, int playerIndex, bool isCaptainS2
     }
     formatted = Format(BasicString<unsigned short, Detail::TempStringAllocator>(g_pLocalization->GetString("CLOCK")),
         minutesWideString, secondsWideString);
-    memcpy(mClockBuffer, formatted.c_str(), sizeof(mClockBuffer));
+    nlStrNCpy(mClockBuffer, formatted.c_str(), sizeof(mClockBuffer) / sizeof(mClockBuffer[0]));
     pText = FEFinder<TLTextInstance, 3>::Find<TLSlide>(slide, "Layer", "Time");
     pText->SetString(mClockBuffer);
     if (GameInfoManager::Instance()->GetCurrentSettings()->GameLimitType == GAME_LIMIT_TIME
@@ -324,7 +325,7 @@ void GoalOverlay::UpdateGoalInfo(int homeAway, int playerIndex, bool isCaptainS2
         nlStrToWcs(numGoalsString, goalsWideString, 32);
         formatted = Format(BasicString<unsigned short, Detail::TempStringAllocator>(unformatted), goalsWideString, captain);
     }
-    memcpy(mDescriptionBuffer, formatted.c_str(), sizeof(mDescriptionBuffer));
+    nlStrNCpy(mDescriptionBuffer, formatted.c_str(), sizeof(mDescriptionBuffer) / sizeof(mDescriptionBuffer[0]));
     pText = FEFinder<TLTextInstance, 3>::Find<TLSlide>(slide, "Layer", "Description");
     MakeTextBoxReallyWide(*pText);
     pText->SetString(mDescriptionBuffer);
@@ -348,7 +349,7 @@ void GoalOverlay::SetHighlightNumber(int highlight)
     unsigned short highlightWideString[32];
     nlStrToWcs(highlightString, highlightWideString, 16);
     BasicString<unsigned short, Detail::TempStringAllocator> formatted(Format(unformatted, highlightWideString));
-    memcpy(mDescriptionBuffer, formatted.c_str(), sizeof(mDescriptionBuffer));
+    nlStrNCpy(mDescriptionBuffer, formatted.c_str(), sizeof(mDescriptionBuffer) / sizeof(mDescriptionBuffer[0]));
     pText->SetString(mDescriptionBuffer);
 }
 
@@ -410,7 +411,7 @@ void GoalOverlay::DoMatchEndOverlay()
     TLSlide* slide = mPresentation->GetActiveSlide();
     TLTextInstance* pText = FEFinder<TLTextInstance, 3>::Find<TLSlide>(slide, "Layer", "Description");
     MakeTextBoxReallyWide(*pText);
-    memcpy(mDescriptionBuffer, formatted.c_str(), sizeof(mDescriptionBuffer));
+    nlStrNCpy(mDescriptionBuffer, formatted.c_str(), sizeof(mDescriptionBuffer) / sizeof(mDescriptionBuffer[0]));
     mDescriptionBuffer[127] = 0;
     pText->SetString(mDescriptionBuffer);
 }
@@ -473,7 +474,7 @@ void GoalOverlay::SetWinnerTitle(int homeAway, bool isMatchEnd, int numGoals)
         formatted = Format(BasicString<unsigned short, Detail::TempStringAllocator>(unformatted),
             g_pLocalization->GetString(GetLOCTeamName(winningTeam)), scoreRightWideString, scoreLeftWideString);
     }
-    memcpy(mScoresBuffer, formatted.c_str(), sizeof(mScoresBuffer));
+    nlStrNCpy(mScoresBuffer, formatted.c_str(), sizeof(mScoresBuffer) / sizeof(mScoresBuffer[0]));
     TLSlide* slide = mPresentation->GetActiveSlide();
     TLTextInstance* pText = FEFinder<TLTextInstance, 3>::Find<TLSlide>(slide, "Layer", "Name");
     pText->SetString(mScoresBuffer);
@@ -517,13 +518,13 @@ void GoalOverlay::DoCupWinOverlay(int cup)
     BasicString<unsigned short, Detail::TempStringAllocator> formatted(
         Format(BasicString<unsigned short, Detail::TempStringAllocator>(g_pLocalization->GetString("CUP_WIN_TITLE")),
             g_pLocalization->GetString(cupName)));
-    memcpy(mScoresBuffer, formatted.c_str(), sizeof(mScoresBuffer));
+    nlStrNCpy(mScoresBuffer, formatted.c_str(), sizeof(mScoresBuffer) / sizeof(mScoresBuffer[0]));
     TLSlide* slide = mPresentation->GetActiveSlide();
     TLTextInstance* pText = FEFinder<TLTextInstance, 3>::Find<TLSlide>(slide, "Layer", "Name");
     pText->SetString(mScoresBuffer);
     formatted = Format(BasicString<unsigned short, Detail::TempStringAllocator>(g_pLocalization->GetString("CUP_WIN_TEXT")),
         g_pLocalization->GetString(GetLOCCharacterName(winners)));
-    memcpy(mDescriptionBuffer, formatted.c_str(), sizeof(mDescriptionBuffer));
+    nlStrNCpy(mDescriptionBuffer, formatted.c_str(), sizeof(mDescriptionBuffer) / sizeof(mDescriptionBuffer[0]));
     pText = FEFinder<TLTextInstance, 3>::Find<TLSlide>(slide, "Layer", "Description");
     MakeTextBoxReallyWide(*pText);
     pText->SetString(mDescriptionBuffer);

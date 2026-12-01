@@ -15,6 +15,7 @@
 #include "Game/FriendManager.h"
 #include "NL/nlBind.h"
 #include "NL/nlFormat.h"
+#include "NL/nlstring_tmpl.h"
 #include "NL/nlLocalizationLookup.h"
 #include "NL/nlPrint.h"
 #include "NL/globalpad.h"
@@ -31,7 +32,8 @@ static const int sGameTimeOptions[4] = { 120, 180, 240, 300 };
 typedef BasicString<unsigned short, Detail::TempStringAllocator> WideString;
 
 SHGameplayOptions::SHGameplayOptions()
-    : mViewIndex(1)
+    : mPageControls(0)
+    , mViewIndex(1)
     , mInitialized(false)
     , mGoalLimitSelected(true)
     , mFlowState(GAMEPLAY_OPTIONS_ENTERING)
@@ -209,19 +211,18 @@ void SHGameplayOptions::Update(float dt)
     for (int i = 0; i < 4; ++i)
     {
         TLComponentInstance* cursor = GetPointerInstance(i);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if ((unsigned int)i != gFEControllerIndex)
         {
-            if ((unsigned int)i != gFEControllerIndex)
-            {
-                cursor->SetActiveSlide("waiting", true, false);
-                continue;
-            }
-            if (mPointerInsideCounts[i] > 0 || mNavigation.mPointerInside[i]
-                || mPageControls->mPointerInside[1] || mPageControls->mPointerInside[0])
-                cursor->SetActiveSlide("A", true, false);
-            else
-                cursor->SetActiveSlide("cursor", true, false);
+            cursor->SetActiveSlide("waiting", true, false);
+            continue;
         }
+        if (mPointerInsideCounts[i] > 0 || mNavigation.mPointerInside[i]
+            || (mPageControls != 0 && (mPageControls->mPointerInside[1] || mPageControls->mPointerInside[0])))
+            cursor->SetActiveSlide("A", true, false);
+        else
+            cursor->SetActiveSlide("cursor", true, false);
         u8 valid = true;
         FEPointerEvent event;
         event.mIndex = i;
@@ -232,23 +233,26 @@ void SHGameplayOptions::Update(float dt)
             mOptionButtons[j].HandlePointerEvent(&event);
         for (int j = 0; j < 3; ++j)
             mCheatButtons[j].HandlePointerEvent(&event);
-        mPageControls->Update(event, dt);
-        if (mPageControls->IsButtonPressed(0) || mPageControls->IsButtonPressed(1))
+        if (mPageControls != 0)
         {
-            FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
-            FEAudio::PlayAnimAudioEvent(0xEA7AD449, 0, 0, 1);
-            mFlowState = GAMEPLAY_OPTIONS_REENTERING;
-            mPresentation->SetActiveSlide("OPTIONS_OUT", true);
-            mPresentation->Update(0.0f);
-            SHNavigation* scene = GetNavigationScene();
-            if (scene != 0)
+            mPageControls->Update(event, dt);
+            if (mPageControls->IsButtonPressed(0) || mPageControls->IsButtonPressed(1))
             {
-                if (mPageControls->IsButtonPressed(0))
-                    scene->SetButtons(NAVIGATION_BUTTON_PLUS | NAVIGATION_BUTTON_BREADCRUMBS, false);
-                else
-                    scene->SetButtons(NAVIGATION_BUTTON_MINUS | NAVIGATION_BUTTON_BREADCRUMBS, false);
+                FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
+                FEAudio::PlayAnimAudioEvent(0xEA7AD449, 0, 0, 1);
+                mFlowState = GAMEPLAY_OPTIONS_REENTERING;
+                mPresentation->SetActiveSlide("OPTIONS_OUT", true);
+                mPresentation->Update(0.0f);
+                SHNavigation* scene = GetNavigationScene();
+                if (scene != 0)
+                {
+                    if (mPageControls->IsButtonPressed(0))
+                        scene->SetButtons(NAVIGATION_BUTTON_PLUS | NAVIGATION_BUTTON_BREADCRUMBS, false);
+                    else
+                        scene->SetButtons(NAVIGATION_BUTTON_MINUS | NAVIGATION_BUTTON_BREADCRUMBS, false);
+                }
+                return;
             }
-            return;
         }
         if (mNavigation.UpdateBackButton(event, dt))
         {
@@ -372,7 +376,7 @@ static inline void UpdateSeriesSetting(SHGameplayOptions* scene, int series)
     unsigned short number[4];
     nlSNPrintf(number, 4, (const unsigned short*)L"%d", series);
     WideString string = Format(WideString(LookupLocString("OPTIONS_BEST_OF")), number);
-    memcpy(scene->mSeriesText, string.c_str(), sizeof(scene->mSeriesText));
+    nlStrNCpy(scene->mSeriesText, string.c_str(), sizeof(scene->mSeriesText) / sizeof(scene->mSeriesText[0]));
     text->SetString(scene->mSeriesText);
 }
 
@@ -491,7 +495,7 @@ void SHGameplayOptions::UpdateLimitText(int type, int value)
     if (type == GAME_LIMIT_TIME)
         id = "X_MINUTES";
     WideString string = Format(WideString(LookupLocString(id)), number);
-    memcpy(mLimitText, string.c_str(), sizeof(mLimitText));
+    nlStrNCpy(mLimitText, string.c_str(), sizeof(mLimitText) / sizeof(mLimitText[0]));
     text->SetString(mLimitText);
 }
 

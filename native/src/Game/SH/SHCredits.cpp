@@ -58,7 +58,8 @@ CreditScene::~CreditScene()
 {
     SetPointerEnabled(1);
     BasicStadium* pStadium = BasicStadium::GetCurrentStadium();
-    pStadium->m_bRenderingEnabled = true;
+    if (pStadium != 0)
+        pStadium->m_bRenderingEnabled = true;
 }
 
 void CreditScene::SceneCreated()
@@ -123,23 +124,27 @@ void CreditScene::SetupForPhase()
         }
         {
             BasicStadium* pStadium = BasicStadium::GetCurrentStadium();
-            pStadium->m_bRenderingEnabled = false;
+            if (pStadium != 0)
+                pStadium->m_bRenderingEnabled = false;
         }
         break;
     case CREDITS_NINTENDO_LOGO:
         mPresentation->SetActiveSlide("NINTENDO", true);
         mPresentation->m_currentSlide->Update(0.0f);
         FEAudio::PlayAnimAudioEvent(0xF394C076, 0, 0, 1);
-        BasicStadium::GetCurrentStadium()->m_bRenderingEnabled = false;
+        if (BasicStadium* pStadium = BasicStadium::GetCurrentStadium())
+            pStadium->m_bRenderingEnabled = false;
         break;
     case CREDITS_SCROLL:
         SetupForCredits();
-        BasicStadium::GetCurrentStadium()->m_bRenderingEnabled = false;
+        if (BasicStadium* pStadium = BasicStadium::GetCurrentStadium())
+            pStadium->m_bRenderingEnabled = false;
         break;
     case CREDITS_COPYRIGHT:
         mPresentation->SetActiveSlide("COPYRIGHTS", true);
         mPresentation->m_currentSlide->Update(0.0f);
-        BasicStadium::GetCurrentStadium()->m_bRenderingEnabled = false;
+        if (BasicStadium* pStadium = BasicStadium::GetCurrentStadium())
+            pStadium->m_bRenderingEnabled = false;
         break;
     case CREDITS_FINISHED:
         FEAudio::PlayAnimAudioEvent(0xBB142B94, 0, 0, 1);
@@ -155,16 +160,32 @@ void CreditScene::SetupForPhase()
         mNextScene = SCENE_OPTIONS;
         {
             BasicStadium* pStadium = BasicStadium::GetCurrentStadium();
-            pStadium->m_bRenderingEnabled = true;
+            if (pStadium != 0)
+            {
+                pStadium->m_bRenderingEnabled = true;
+            }
         }
         break;
     default:
         {
             BasicStadium* pStadium = BasicStadium::GetCurrentStadium();
-            pStadium->m_bRenderingEnabled = true;
+            if (pStadium != 0)
+            {
+                pStadium->m_bRenderingEnabled = true;
+            }
         }
         break;
     }
+}
+
+bool CreditScene::CheckMoviePlayerAbort()
+{
+    // During scrolling credits, Cross/Start triggers the white fade in UpdateForCredits instead of instant abort.
+    if (mPhase == CREDITS_SCROLL)
+    {
+        return false;
+    }
+    return MoviePlayerScene::CheckMoviePlayerAbort();
 }
 
 void CreditScene::OnMoviePlaybackEnded()
@@ -267,6 +288,10 @@ void CreditScene::SetupForCredits()
 void CreditScene::UpdateForCredits(float fDeltaT)
 {
     MoviePlayerScene::Update(fDeltaT);
+    if (mPhase != CREDITS_SCROLL)
+    {
+        return;
+    }
 
     float fraction = fDeltaT / 8.5f;
     float movement = 500.0f * fraction;
@@ -380,14 +405,21 @@ void CreditScene::UpdateForCredits(float fDeltaT)
     else
     {
         TLComponentInstance* pWhiteFade = GetWhiteFadeComponent();
+        TLSlide* fadeSlide = pWhiteFade != 0 ? pWhiteFade->GetActiveSlide() : 0;
+        if (fadeSlide != 0 && fadeSlide->m_uPlayMode != TLPM_LOOPING
+            && fadeSlide->GetCurrentTime() < fadeSlide->GetStartTime() + fadeSlide->GetDuration())
+        {
+            return;
+        }
         if (mCreditParser.mFileData != 0)
         {
             nlFree(mCreditParser.mFileData);
             mCreditParser.mFileData = 0;
         }
+        MovieStop();
+        mMovieStarted = false;
         ++mPhase;
         SetupForPhase();
-        MovieStop();
     }
 }
 

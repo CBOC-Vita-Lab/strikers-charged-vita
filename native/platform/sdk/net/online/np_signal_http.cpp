@@ -16,6 +16,7 @@
 #include "platform/sdk/net/online/np_service_busy.h"
 
 extern "C" size_t NpMpDiagSessionHeader(char* out, size_t cap) __attribute__((weak));   // np_mpdiag.cpp: the newest session's numbers as the X-Msc-Stats text (absent in the small tests)
+extern "C" void NpOnlineNoteLiveCounts(int online, int searchingRanked, int searchingQuick, int otherBuild, int inMatch, int openRooms, int matchesToday, int64_t lastMatchMs) __attribute__((weak));
 
 namespace NpNet {
 namespace {
@@ -45,6 +46,7 @@ std::string Sentence(const std::string& code, const std::string& message, int st
 
 std::string ClosedSentence(const std::string& reason, bool expired) {
     if (expired) return "The room timed out.";
+    if (reason == "ack_timeout") return "The other player did not connect in time.";
     if (reason == "host_left") return "The host left the room.";
     if (reason == "guest_left") return "Your friend left the room.";
     if (reason == "replaced") return "The host opened another room.";
@@ -86,6 +88,7 @@ public:
             p = e + 1;
         }
         error_[0] = 0;
+        closedReason_[0] = 0;
         name_[0] = 0;
         code_[0] = 0;
         memset(nonce_, 0, sizeof nonce_);
@@ -250,6 +253,7 @@ public:
     Status GetStatus() const override { return status_; }
     const SigRoom& Room() const override { return room_; }
     const char* Error() const override { return error_; }
+    const char* ClosedReason() const override { return closedReason_; }
     const char* StunList() const override { return stunList_.c_str(); }
 
 private:
@@ -266,6 +270,7 @@ private:
         host_ = invite == 0;
         CopyStr(name_, sizeof name_, name ? name : "");
         error_[0] = 0;
+        closedReason_[0] = 0;
         queue_.clear();
         if (bases_.empty() || !cfg_.token[0]) {
             Fail(bases_.empty() ? "The online service address is not set." : "You are not signed in to the online service.");
@@ -427,6 +432,10 @@ private:
             Fail("Daily limit reached. Try again tomorrow.");
             return;
         }
+        if (r.status == 503 && code == "service_disabled") {
+            Fail(Sentence(code, message, r.status, latest));
+            return;
+        }
         // (reason "too_early" on a result is an ordinary 429: waited out by the retry below / the result queue)
         const bool transient = r.error || r.status >= 500 || r.status == 429;
         if (transient) {
@@ -502,6 +511,18 @@ private:
                 // the server clock against ours, with half the round trip taken off (the answer is that old)
                 offsetMs_ = int64_t(serverMs) - int64_t(now - (now - curAt_) / 2);
                 haveOffset_ = true;
+            }
+            const int live = doc.Get(root, "live");
+            if (live >= 0 && NpOnlineNoteLiveCounts) {
+                NpOnlineNoteLiveCounts(
+                    int(doc.GetNum(live, "online", 0)),
+                    int(doc.GetNum(live, "searchingRanked", 0)),
+                    int(doc.GetNum(live, "searchingQuick", 0)),
+                    int(doc.GetNum(live, "otherBuild", 0)),
+                    int(doc.GetNum(live, "inMatch", 0)),
+                    int(doc.GetNum(live, "openRooms", 0)),
+                    int(doc.GetNum(live, "matchesToday", 0)),
+                    int64_t(doc.GetNum(live, "lastMatchMs", 0)));
             }
             const int stun = doc.Get(root, "stun");
             stunList_.clear();
@@ -718,6 +739,7 @@ private:
 
     void CloseWith(bool expired, const std::string& reason) {
         if (status_ == CLOSED || status_ == FAILED) return;
+        CopyStr(closedReason_, sizeof closedReason_, expired ? "expired" : reason);
         CopyStr(error_, sizeof error_, ClosedSentence(reason, expired));
         NPN_LOG("room closed: %s\n", error_);
         status_ = CLOSED;
@@ -751,7 +773,7 @@ private:
     uint32_t curTimeoutMs_;
     TurnInfo turn_;
     char turnError_[200];
-    char error_[96], name_[16], code_[16];
+    char error_[96], closedReason_[32], name_[16], code_[16];
 };
 
 }  // namespace

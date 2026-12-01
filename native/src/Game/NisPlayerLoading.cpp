@@ -491,7 +491,7 @@ void NisPlayer::QueueNisLoad(NisHeader& nisHeader, NisTarget target, NisUseStadi
         nisHeader.stadiumOffset.y = offset;
         nisHeader.stadiumOffset.z = 0.0f;
     }
-    for (int i = 0; i < nisHeader.numAnimations; i++)
+    for (int i = 0; i < nisHeader.numAnimations && i < 4; i++)
     {
         mBeginPositions[i] = nisHeader.beginPositions[i];
         if (nisHeader.mirrored)

@@ -90,6 +90,7 @@ struct OnlineInfo {
     int connectedCount;
     PeerInfo peers[kMaxSlots];
     char error[96];
+    char closedReason[32];      // raw server closedReason when room closed (e.g. "ack_timeout")
     char warning[96];           // the session goes on but degraded (e.g. no STUN: same-network paths only)
     char endReason[96];         // why the last link ended, as a sentence for the toast on return to the lobby ("" if none)
     int relayState;             // 0 not used, 1 being set up, 2 allocated, 3 failed (relayText says why)
@@ -195,7 +196,7 @@ private:
     uint32_t myVip_;
     uint32_t gen_;
     bool host_, started_, published_, stunStarted_, rebuild_;
-    char invite_[16], name_[16], error_[96], warning_[96], endReason_[96];
+    char invite_[16], name_[16], error_[96], closedReason_[32], warning_[96], endReason_[96];
     bool reportedOk_[kMaxSlots], reportedFail_[kMaxSlots];
     bool refreshing_, startedSent_, closedHandled_;
     bool signalLost_;                   // the signaling service failed while a link was up: no more polling, the match goes on

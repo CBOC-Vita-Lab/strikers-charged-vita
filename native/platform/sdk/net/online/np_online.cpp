@@ -92,7 +92,7 @@ OnlineNet::OnlineNet()
     memset(wasConnected_, 0, sizeof wasConnected_);
     memset(lostReported_, 0, sizeof lostReported_);
     memset(partnerLostSince_, 0, sizeof partnerLostSince_);
-    invite_[0] = name_[0] = error_[0] = 0;
+    invite_[0] = name_[0] = error_[0] = closedReason_[0] = 0;
 }
 
 OnlineNet::~OnlineNet() { Stop(); }
@@ -141,7 +141,7 @@ bool OnlineNet::Start(const OnlineConfig& config, const char* invite, const char
     refreshing_ = startedSent_ = closedHandled_ = signalLost_ = false;
     keyWaitSince_ = 0;
     memset(memberSeen_, 0, sizeof memberSeen_);
-    error_[0] = warning_[0] = endReason_[0] = 0;
+    error_[0] = closedReason_[0] = warning_[0] = endReason_[0] = 0;
     memset(reportedOk_, 0, sizeof reportedOk_);
     memset(reportedFail_, 0, sizeof reportedFail_);
     stagePhase_ = OFF;
@@ -630,6 +630,7 @@ void OnlineNet::Tick() {
     }
     if (signal_ && !closedHandled_ && signal_->GetStatus() == Signal::CLOSED) {
         closedHandled_ = true;   // the room is gone (the host left, it timed out): a link that was never made cannot be made any more
+        CopyStr(closedReason_, sizeof closedReason_, signal_->ClosedReason());
         bool anyUp = false;
         for (int s = 0; s < kMaxSlots; ++s)
             if (peerBegun_[s] && peers_[s].GetState() == Peer::CONNECTED) anyUp = true;
@@ -1214,6 +1215,7 @@ void OnlineNet::GetInfo(OnlineInfo* info) const {
     info->publicAddr = mine_.pub;
     info->localAddr = mine_.local;
     CopyStr(info->error, sizeof info->error, error_);
+    CopyStr(info->closedReason, sizeof info->closedReason, closedReason_);
     CopyStr(info->warning, sizeof info->warning, warning_);
     CopyStr(info->endReason, sizeof info->endReason, endReason_);
     if (!RoomUsable()) return;

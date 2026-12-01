@@ -456,7 +456,8 @@ void OptionsAudioMenuV2::UpdateVolumeLevelText(int setting)
         BasicString<unsigned short, Detail::TempStringAllocator> formatted = Format(
             BasicString<unsigned short, Detail::TempStringAllocator>(
                 g_pLocalization->GetString("OPTIONS_AUDIO_MUSIC_LEVEL")), number);
-        memcpy(mFormattedSettings[0], formatted.c_str(), 0x20);
+        nlStrNCpy(mFormattedSettings[0], formatted.c_str(), 16);
+        mFormattedSettings[0][15] = 0;
         text->SetString(mFormattedSettings[0]);
     }
     else if (setting == 1)
@@ -467,7 +468,8 @@ void OptionsAudioMenuV2::UpdateVolumeLevelText(int setting)
         BasicString<unsigned short, Detail::TempStringAllocator> formatted = Format(
             BasicString<unsigned short, Detail::TempStringAllocator>(
                 g_pLocalization->GetString("OPTIONS_AUDIO_SFX_LEVEL")), number);
-        memcpy(mFormattedSettings[1], formatted.c_str(), 0x20);
+        nlStrNCpy(mFormattedSettings[1], formatted.c_str(), 16);
+        mFormattedSettings[1][15] = 0;
         text->SetString(mFormattedSettings[1]);
     }
     else
@@ -478,7 +480,8 @@ void OptionsAudioMenuV2::UpdateVolumeLevelText(int setting)
         BasicString<unsigned short, Detail::TempStringAllocator> formatted = Format(
             BasicString<unsigned short, Detail::TempStringAllocator>(
                 g_pLocalization->GetString("OPTIONS_AUDIO_VOX_LEVEL")), number);
-        memcpy(mFormattedSettings[2], formatted.c_str(), 0x20);
+        nlStrNCpy(mFormattedSettings[2], formatted.c_str(), 16);
+        mFormattedSettings[2][15] = 0;
         text->SetString(mFormattedSettings[2]);
     }
 }
@@ -608,7 +611,8 @@ inline void OptionsVisualMenuV2::UpdateZoomLevelText(TLTextInstance* text, const
 {
     BasicString<unsigned short, Detail::TempStringAllocator> formatted = Format(
         BasicString<unsigned short, Detail::TempStringAllocator>(localized), number);
-    memcpy(mFormattedZoomLevel, formatted.c_str(), 0x20);
+    nlStrNCpy(mFormattedZoomLevel, formatted.c_str(), 16);
+    mFormattedZoomLevel[15] = 0;
     text->SetString(mFormattedZoomLevel);
 }
 

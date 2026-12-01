@@ -4,7 +4,8 @@
 // Cloudflare's free plan gives the whole ACCOUNT 100,000 Worker requests and 100,000 Durable Object requests a day, and the Galaxy service
 // shares them with this one. Every client request that reaches the object spends one of each. `DAILY_REQUEST_BUDGET` is THIS service's share
 // (one number; the other service has its own). The object counts what reaches it (alarms included), keeps the count in memory and writes it
-// to `settings` every FLUSH_EVERY requests (a restarted object adds a margin for what was not written), and answers by class:
+// to `settings` on the first counted request after a start or a new day and then every FLUSH_EVERY requests (a restarted object may have
+// lost up to FLUSH_EVERY - 1 requests; no margin is added, see load), and answers by class:
 //
 //   share used     what happens
 //   < pace%  (50)  nothing
@@ -42,8 +43,8 @@
 import { ApiError } from './util.js';
 import { dayIndex, secondsToMidnight } from './limits.js';
 
-export const FLUSH_EVERY = 200;
-export const ROWS_FLUSH_EVERY = 400; // rows written between two writes of the counters (a restarted object adds this as margin)
+export const FLUSH_EVERY = 20; // F1 (28 Nov 2026, VitAdhoc's rule): was 200; with the first-request save below a restart forgets at most this many
+export const ROWS_FLUSH_EVERY = 400; // rows written between two writes of the counters (also the one-time margin of a guessed rows counter)
 export const BLOCK_MAX_MS = 15 * 60 * 1000;
 const MAP_CAP = 20000;
 
@@ -97,7 +98,7 @@ const tierOf = (pct) => TIERS.filter((t) => pct >= t).length;
 
 export function createBudget({ cfg, db, clock, log = (line) => console.log(line) }) {
   const b = cfg.budget;
-  const st = { day: -1, used: 0, flushed: 0, refused: 0, ceilingRefused: 0, alarms: 0, rows: 0, rowsFlushed: 0, rowsGuessed: false, tierReq: 0, tierRows: 0 };
+  const st = { day: -1, used: 0, flushed: 0, force: false, refused: 0, ceilingRefused: 0, alarms: 0, rows: 0, rowsFlushed: 0, rowsGuessed: false, tierReq: 0, tierRows: 0 };
   let addrOpen = new Map();
   let addrAll = new Map();
   let accts = new Map();
@@ -111,18 +112,22 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
     st.flushed = 0;
     st.rows = 0;
     st.rowsFlushed = 0;
+    st.force = true; // the first counted request after a start saves at once, so a restart never loses more than FLUSH_EVERY - 1
     try {
       const row = db.get(`SELECT value FROM settings WHERE key = ?`, KEY);
       const m = row && /^(\d+):(\d+)$/.exec(row.value);
       const rr = db.get(`SELECT value FROM settings WHERE key = ?`, KEY_ROWS);
       const mr = rr && /^(\d+):(\d+)$/.exec(rr.value);
-      // a restarted object does not know how many requests came after the last write: add the most there could have been
+      // F1 (VitAdhoc's rule): every life saves on its first counted request and then every FLUSH_EVERY, so the row is at most FLUSH_EVERY - 1
+      // behind and no margin is added (a margin per restart compounded: hundreds of short lives a day would count requests and rows that never
+      // happened and could shut the service for the rest of the day). The bounded loss is the price.
       if (m && Number(m[1]) === st.day) {
-        st.used = Number(m[2]) + FLUSH_EVERY;
+        st.used = Number(m[2]);
         st.flushed = st.used;
-        // no rows counter of today (a deploy in the middle of a day): guess one row per request already counted (a mixed hour is about 2 to 3)
+        // no rows counter of today (a deploy in the middle of a day): guess one row per request already counted (a mixed hour is about 2 to 3),
+        // plus ROWS_FLUSH_EVERY once; this build writes budget_rows on the first request, so the guess happens at most once a day
         const known = mr && Number(mr[1]) === st.day;
-        st.rows = (known ? Number(mr[2]) : Number(m[2])) + ROWS_FLUSH_EVERY;
+        st.rows = known ? Number(mr[2]) : Number(m[2]) + ROWS_FLUSH_EVERY;
         st.rowsFlushed = st.rows;
         st.rowsGuessed = !known;
       }
@@ -134,13 +139,14 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
       db.run(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, KEY_ROWS, `${dayIndex(now)}:${st.rows}`);
       st.flushed = st.used;
       st.rowsFlushed = st.rows;
-    } catch { /* never let bookkeeping fail a request */ }
+      st.force = false; // the second upsert's own rowsWritten lands after its value was written: a save is one or two rows behind (harmless)
+    } catch { /* never let bookkeeping fail a request: `force` stays set and the next request tries again */ }
   }
   function rollover(now) {
     if (st.day !== dayIndex(now)) {
       const first = st.day === -1;
       if (first) load(now);
-      else { st.day = dayIndex(now); st.used = 0; st.flushed = 0; st.refused = 0; st.ceilingRefused = 0; st.alarms = 0; st.rows = 0; st.rowsFlushed = 0; st.rowsGuessed = false; st.tierReq = 0; st.tierRows = 0; }
+      else { st.day = dayIndex(now); st.used = 0; st.flushed = 0; st.refused = 0; st.ceilingRefused = 0; st.alarms = 0; st.rows = 0; st.rowsFlushed = 0; st.rowsGuessed = false; st.tierReq = 0; st.tierRows = 0; st.force = true; }
       addrOpen = new Map();
       addrAll = new Map();
       accts = new Map();
@@ -186,7 +192,7 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
   function bump(now, n = 1) {
     rollover(now);
     st.used += n;
-    if (st.used - st.flushed >= FLUSH_EVERY || st.rows - st.rowsFlushed >= ROWS_FLUSH_EVERY) flush(now);
+    if (st.force || st.used - st.flushed >= FLUSH_EVERY || st.rows - st.rowsFlushed >= ROWS_FLUSH_EVERY) flush(now);
     logTiers(now);
   }
 
@@ -227,8 +233,16 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
       if (!b.accountDay) return;
       if (touchMap(accts, pid) > b.accountDay) { st.ceilingRefused++; throw dailyCapped(now, 'requests', 'acct'); }
     },
-    /** the 60 s housekeeping alarm is a Durable Object request too */
-    alarm(now) { st.alarms++; bump(now); },
+    /** the 60 s housekeeping alarm is a Durable Object request too. F1: it is also the trailing save: every request arms the alarm (do.js), so a
+     *  short burst (a few requests, then idle) is written about a minute later, before the idle object is evicted, instead of being lost.
+     *  The alarm's own count is saved too (a one-request life would otherwise lose it). Cost: one two-row save per alarm at most, and the alarm
+     *  only re-arms while there is work: under 1,440 a day, about 2,900 rows at worst (under 6 % of DAILY_ROWS_BUDGET's 50,000). */
+    alarm(now) {
+      rollover(now);
+      st.alarms++;
+      bump(now);
+      if (st.used > st.flushed || st.rows > st.rowsFlushed) flush(now);
+    },
     /** for /v1/admin/stats */
     summary(now) {
       return {

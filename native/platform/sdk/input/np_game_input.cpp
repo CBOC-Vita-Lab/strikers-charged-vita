@@ -282,7 +282,7 @@ extern "C" void NpPadAdjust(NpPadSample* s) {
 
 // ---- capture ---------------------------------------------------------------------------------------------------------
 namespace {
-int g_shakeHoldFrames;   // the touch shakedown swipe is held as Z for two captures
+int g_shakeHoldFrames[4];   // the touch shakedown swipe is held as Z for two captures
 
 // W5 CTL: does this channel control the ball carrier (the MODERN context buttons)?
 bool local_has_ball(NetworkPeerChannel* channel) {
@@ -533,11 +533,12 @@ extern "C" void NpInputAfterCapture(NetworkPeerChannel* channel) {
     in.m_v3RevFreeStyleAccel.x = in.m_v3RevFreeStyleAccel.y = in.m_v3RevFreeStyleAccel.z = 0.0f;
     in.m_nRevDPDNumTargets = 0;
     in.m_v2RevDPDCoord.x = in.m_v2RevDPDCoord.y = 0.0f;
-    // The shakedown swipe of the touch panel is the item toggle (Z) for two captures
-    if (NpTouch::ConsumeShake(&channel->mInput)) g_shakeHoldFrames = 2;
-    if (g_shakeHoldFrames > 0) {
+    // The shakedown swipe of the touch panel (Player 1 handheld) is the item toggle (Z) for two captures;
+    // keep per-channel state so Player 1's touch swipe never leaks PAD_TRIGGER_Z into Players 2-4.
+    if (physical == 0 && NpTouch::ConsumeShake(&channel->mInput)) g_shakeHoldFrames[0] = 2;
+    if (physical >= 0 && physical < 4 && g_shakeHoldFrames[physical] > 0) {
         in.m_ButtonBitfield |= PAD_TRIGGER_Z;
-        --g_shakeHoldFrames;
+        --g_shakeHoldFrames[physical];
     }
     if (ctl_counting()) ctl_observe(channel, physical, vita, in.m_ButtonBitfield);
 }

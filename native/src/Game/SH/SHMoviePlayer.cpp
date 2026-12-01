@@ -101,8 +101,11 @@ void MoviePlayerScene::Update(float fDeltaT)
         float volume = (float)GetConfigInt(gMovieConfig, configKey, 100) / 100.0f;
         nlSNPrintf(configKey, 64, "%s/FadeIn", streamName);
         int fadeIn = GetConfigInt(gMovieConfig, configKey, 500);
-        THPSimpleSetVolume(0, 0);
-        THPSimpleSetVolume((int)(127.0f * volume), fadeIn);
+        if (mMovieStarted)
+        {
+            THPSimpleSetVolume(0, 0);
+            THPSimpleSetVolume((int)(127.0f * volume), fadeIn);
+        }
         if (GameInfoManager::Instance()->mIsInStrikers101Mode)
         {
             g_bRenderWorld = false;
@@ -129,6 +132,8 @@ void MoviePlayerScene::Update(float fDeltaT)
     {
         MovieStop();
         OnMoviePlaybackEnded();
+        mMovieStarted = false;
+        return;
     }
 }
 
@@ -228,7 +233,8 @@ void IntroMovieScene::ResetMoviePlayer()
         mMovieStarted = false;
     }
     BasicStadium* pStadium = BasicStadium::GetCurrentStadium();
-    pStadium->m_bRenderingEnabled = false;
+    if (pStadium != 0)
+        pStadium->m_bRenderingEnabled = false;
     m_padB4 = 0.0f;
     mMovieFinished = false;
     mTransitionPending = false;
@@ -238,7 +244,8 @@ void IntroMovieScene::OnMoviePlaybackEnded()
 {
     GameSceneManager::s_pInstance->Push(mNextScene, SCREEN_NOTHING, true);
     BasicStadium* pStadium = BasicStadium::GetCurrentStadium();
-    pStadium->m_bRenderingEnabled = true;
+    if (pStadium != 0)
+        pStadium->m_bRenderingEnabled = true;
     SetSyncedDecode(false);
 }
 
@@ -263,7 +270,8 @@ void IntroMovieScene::Update(float fDeltaT)
                 mMovieFinished = true;
                 FrontEndPresentation::GetInstance()->Call("TransitionFromMovieToTitleScreen");
                 mTransitionPending = true;
-                BasicStadium::GetCurrentStadium()->m_bRenderingEnabled = true;
+                if (BasicStadium* pStadium = BasicStadium::GetCurrentStadium())
+                    pStadium->m_bRenderingEnabled = true;
                 SetSyncedDecode(false);
             }
         }
@@ -278,6 +286,7 @@ void IntroMovieScene::Update(float fDeltaT)
             {
                 mPresentation->SetActiveSlide("transition", true);
             }
+            return;
         }
     }
     MoviePlayerScene::Update(fDeltaT);

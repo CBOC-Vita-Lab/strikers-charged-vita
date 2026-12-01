@@ -50,6 +50,7 @@ StrikerCupStandingsScene::StrikerCupStandingsScene()
     , mBracketButtonInstance(0)
     , mTransitionState(CUP_STANDINGS_ENTERING)
 {
+    mPageControls = 0;
     mBracketButton.mContext = (void*)CUP_STANDINGS_BUTTON_BRACKET;
     mHelpButton.mContext = (void*)CUP_STANDINGS_BUTTON_HELP;
 
@@ -214,20 +215,19 @@ void StrikerCupStandingsScene::Update(float fDeltaT)
     for (int i = 0; i < 4; ++i)
     {
         TLComponentInstance* pointer = GetPointerInstance(i);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if ((unsigned int)i != gFEControllerIndex)
         {
-            if ((unsigned int)i != gFEControllerIndex)
-            {
-                pointer->SetActiveSlide("waiting", true, false);
-                continue;
-            }
-            if (mPointerHoverCounts[i] > 0 || mBackButton.mPointerInside[i]
-                || mPageControls->mPointerInside[0]
-                || mPageControls->mPointerInside[1])
-                pointer->SetActiveSlide("A", true, false);
-            else
-                pointer->SetActiveSlide("cursor", true, false);
+            pointer->SetActiveSlide("waiting", true, false);
+            continue;
         }
+        if (mPointerHoverCounts[i] > 0 || mBackButton.mPointerInside[i]
+            || (mPageControls != 0 && (mPageControls->mPointerInside[0]
+            || mPageControls->mPointerInside[1])))
+            pointer->SetActiveSlide("A", true, false);
+        else
+            pointer->SetActiveSlide("cursor", true, false);
 
         u8 valid = 1;
         FEPointerEvent event;
@@ -238,7 +238,8 @@ void StrikerCupStandingsScene::Update(float fDeltaT)
         for (int j = 0; j < 5; ++j)
             mTeamButtons[j].HandlePointerEvent(&event);
         mHelpButton.HandlePointerEvent(&event);
-        mPageControls->Update(event, fDeltaT);
+        if (mPageControls != 0)
+            mPageControls->Update(event, fDeltaT);
         mBracketButton.HandlePointerEvent(&event);
         mScrollBar.Update(event, fDeltaT);
 
@@ -253,22 +254,19 @@ void StrikerCupStandingsScene::Update(float fDeltaT)
             return;
         }
 
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (mPageControls != 0 && (mPageControls->IsButtonPressed(1)
+            || mPageControls->IsButtonPressed(0)))
         {
-            if (mPageControls->IsButtonPressed(1)
-                || mPageControls->IsButtonPressed(0))
-            {
-                FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, 1);
-                FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
-                mTransitionState = CUP_STANDINGS_TRANSITIONING;
-                mPresentation->SetActiveSlide("out", true);
-                mPresentation->Update(0.0f);
-                if (mPageControls->IsButtonPressed(1))
-                    mPreviousPagePressed = true;
-                else if (mPageControls->IsButtonPressed(0))
-                    mNextPagePressed = true;
-                return;
-            }
+            FEAudio::PlayAnimAudioEvent(0x304FDD1E, 0, 0, 1);
+            FEAudio::PlayAnimAudioEvent(0x375C885A, 0, 0, 1);
+            mTransitionState = CUP_STANDINGS_TRANSITIONING;
+            mPresentation->SetActiveSlide("out", true);
+            mPresentation->Update(0.0f);
+            if (mPageControls->IsButtonPressed(1))
+                mPreviousPagePressed = true;
+            else if (mPageControls->IsButtonPressed(0))
+                mNextPagePressed = true;
+            return;
         }
     }
 

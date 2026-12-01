@@ -527,8 +527,11 @@ void MoviePlayerControl::Start(const char* filename)
         float volume = (float)GetConfigInt(gMovieConfig, key, 100) / 100.0f;
         nlSNPrintf(key, sizeof(key), "%s/FadeIn", streamName);
         int fadeIn = GetConfigInt(gMovieConfig, key, 500);
-        THPSimpleSetVolume(0, 0);
-        THPSimpleSetVolume((int)(127.0f * volume), fadeIn);
+        if (mMovieStarted)
+        {
+            THPSimpleSetVolume(0, 0);
+            THPSimpleSetVolume((int)(127.0f * volume), fadeIn);
+        }
         if (mMovieInstance)
         {
             mMovieInstance->m_bVisible = true;

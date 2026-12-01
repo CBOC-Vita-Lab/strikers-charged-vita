@@ -345,21 +345,26 @@ void default_adjust(NpPadSample* s) {
     }
 }
 
-// Checks for hot-plugged controllers (e.g. turning on a 2nd-4th DualShock on PS TV after boot) at most once per
-// sample epoch so PlatPadManager::PadConnectChanged fires without restarting the game.
+bool emu_sample(int chan, Emu* out);
+
+// Checks for hot-plugged controllers (e.g. turning on a 2nd-4th DualShock on PS TV after boot, or reconnecting P1)
+// at most once per sample epoch so PlatPadManager::PadConnectChanged fires without restarting the game.
 void sync_hotplug(uint64_t epoch) {
     static uint64_t last_epoch = 0;
-    if (epoch == last_epoch) return;
+    static bool in_hotplug = false;
+    if (in_hotplug || epoch == last_epoch) return;
+    in_hotplug = true;
     last_epoch = epoch;
     for (int i = 0; i < WPAD_MAX_CONTROLLERS; ++i) {
         Chan& c = g_chan[i];
         if (!c.connect_cb || c.connected_reported) continue;
-        NpRawPad raw;
-        if (read_raw(i, &raw)) {
+        Emu e;
+        if (emu_sample(i, &e) && c.connect_cb && !c.connected_reported) {
             c.connected_reported = true;
             c.connect_cb(i, WPAD_ERR_OK);
         }
     }
+    in_hotplug = false;
 }
 
 // Builds the emulated state of `chan` (one sample per retrace and channel, see sample_epoch).
@@ -369,7 +374,7 @@ bool emu_sample(int chan, Emu* out) {
     Chan& c = g_chan[chan];
     uint64_t now = np_time_ns();
     const uint64_t epoch = sample_epoch(now);
-    if (chan == 0) sync_hotplug(epoch);
+    sync_hotplug(epoch);
     const bool diag=NpDiagActive&&NpDiagActive()&&chan==0;
     if (c.cache_valid && c.cache_epoch == epoch) {
         if(diag){NpDiagUsePoll(c.diag_poll);const uint64_t f=NpDiagFrame();
@@ -449,6 +454,10 @@ bool emu_sample(int chan, Emu* out) {
     e.nacc[1] = -1.0f;
     c.cache_have = true;
     c.cache = e;
+    if (chan == 0 && c.connect_cb && !c.connected_reported) {
+        c.connected_reported = true;
+        c.connect_cb(0, WPAD_ERR_OK);
+    }
     if(diag)NpDiagEvent(NPD_SAMPLE,0,NpDiagFrame(),epoch,c.diag_poll,NpDiagInts(e.hold,raw.source),NpDiagFloats(e.pointer[0],e.pointer[1]),now);
     *out = e;
     return true;
@@ -605,9 +614,10 @@ s32 WPADReadFaceData(s32 chan, void* dst, u32 size, u32 src, WPADCallback cb) {
 
 WPADResult WPADProbe(WPADChannel chan, WPADDeviceType* devType) {
     load_env();
-    if (chan == 0) sync_hotplug(sample_epoch(np_time_ns()));
-    NpRawPad raw;
-    if (chan < 0 || chan >= WPAD_MAX_CONTROLLERS || !read_raw(chan, &raw)) {
+    Emu e;
+    // Reuse emu_sample's per-epoch cache so PlatPadManager's WPADProbe + WPADRead/KPADRead sequence
+    // polls each Vita controller once per frame instead of twice (which swallowed buffered LatchTaps).
+    if (chan < 0 || chan >= WPAD_MAX_CONTROLLERS || !emu_sample(chan, &e)) {
         if (chan >= 0 && chan < WPAD_MAX_CONTROLLERS) g_chan[chan].connected_reported = false;
         if (devType) *devType = WPAD_DEV_NOT_FOUND;
         return WPAD_ERR_NO_CONTROLLER;
@@ -616,14 +626,26 @@ WPADResult WPADProbe(WPADChannel chan, WPADDeviceType* devType) {
     return WPAD_ERR_OK;
 }
 
+// Presence check reusing the per-epoch cache so WPAD* helpers never double-poll hardware or swallow LatchTaps.
+static bool pad_present(int chan) {
+    if (chan < 0 || chan >= WPAD_MAX_CONTROLLERS) return false;
+    load_env();
+    const uint64_t epoch = sample_epoch(np_time_ns());
+    Chan& c = g_chan[chan];
+    if (c.cache_valid && c.cache_epoch == epoch) return c.cache_have;
+    Emu e;
+    return emu_sample(chan, &e);
+}
+
 WPADConnectCallback* WPADSetConnectCallback(s32 chan, WPADConnectCallback* cb) {
     if (chan < 0 || chan >= WPAD_MAX_CONTROLLERS) return 0;
     Chan& c = g_chan[chan];
     WPADConnectCallback* old = c.connect_cb;
+    c.connect_cb = 0;   // prevent sync_hotplug inside pad_present from invoking cb twice
+    const bool present = cb ? pad_present(chan) : false;
     c.connect_cb = cb;
     // a controller that is already connected reports itself to the new callback
-    NpRawPad raw;
-    if (cb && read_raw(chan, &raw)) {
+    if (cb && present) {
         c.connected_reported = true;
         cb(chan, WPAD_ERR_OK);
     } else {
@@ -642,9 +664,8 @@ u32 WPADGetDataFormat(s32 chan) {
     return (chan >= 0 && chan < WPAD_MAX_CONTROLLERS) ? g_chan[chan].data_format : 0;
 }
 s32 WPADSetDataFormat(s32 chan, u32 format) {
-    NpRawPad raw;
     if (chan < 0 || chan >= WPAD_MAX_CONTROLLERS) return WPAD_ERR_INVALID;
-    if (!read_raw(chan, &raw)) return WPAD_ERR_NO_CONTROLLER;
+    if (!pad_present(chan)) return WPAD_ERR_NO_CONTROLLER;
     g_chan[chan].data_format = format;
     return WPAD_ERR_OK;
 }
@@ -659,8 +680,7 @@ static void fill_info(WPADInfo* info) {
 }
 WPADResult WPADGetInfo(WPADChannel chan, WPADInfo* info) {
     load_env();
-    NpRawPad raw;
-    if (chan < 0 || chan >= WPAD_MAX_CONTROLLERS || !read_raw(chan, &raw)) return WPAD_ERR_NO_CONTROLLER;
+    if (chan < 0 || chan >= WPAD_MAX_CONTROLLERS || !pad_present(chan)) return WPAD_ERR_NO_CONTROLLER;
     fill_info(info);
     return WPAD_ERR_OK;
 }
@@ -679,8 +699,7 @@ void WPADEnableMotor(BOOL enable) { SCSetWpadMotorMode(enable ? SC_MOTOR_ON : SC
 BOOL WPADIsMotorEnabled(void) { return TRUE; }
 s32 WPADControlLed(s32 chan, u8 flags, WPADCallback cb) {
     (void)flags;
-    NpRawPad raw;
-    WPADResult r = (chan >= 0 && chan < WPAD_MAX_CONTROLLERS && read_raw(chan, &raw)) ? WPAD_ERR_OK : WPAD_ERR_NO_CONTROLLER;
+    WPADResult r = (chan >= 0 && chan < WPAD_MAX_CONTROLLERS && pad_present(chan)) ? WPAD_ERR_OK : WPAD_ERR_NO_CONTROLLER;
     if (cb) cb(chan, r);
     return r;
 }
@@ -696,10 +715,9 @@ BOOL WPADCanSendStreamData(s32 chan) { (void)chan; return FALSE; }
 s32 WPADSendStreamData(s32 chan, void* data, u16 len) { (void)chan; (void)data; (void)len; return WPAD_ERR_NO_CONTROLLER; }
 BOOL WPADIsDpdEnabled(s32 chan) { return (chan >= 0 && chan < WPAD_MAX_CONTROLLERS) ? g_chan[chan].dpd_on : FALSE; }
 s32 WPADControlDpd(s32 chan, u32 command, WPADCallback cb) {
-    NpRawPad raw;
     WPADResult r;
     if (chan < 0 || chan >= WPAD_MAX_CONTROLLERS) r = WPAD_ERR_INVALID;
-    else if (!read_raw(chan, &raw)) r = WPAD_ERR_NO_CONTROLLER;
+    else if (!pad_present(chan)) r = WPAD_ERR_NO_CONTROLLER;
     else {
         g_chan[chan].dpd_on = command != WPAD_DPD_DISABLE;
         if (command != 0) { g_chan[chan].cursor[0] = g_chan[chan].cursor[1] = 0.0f; }   // centred when switched on

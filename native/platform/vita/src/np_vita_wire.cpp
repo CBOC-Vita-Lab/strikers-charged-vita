@@ -221,7 +221,9 @@ int InputSource(int pad, NpRawPad* out) {
             return 1;                                              // a script owns the pad: untouched controller between its commands
         }
     }
-    if (pad > 0 && !MultiPadAllowedNow()) return 0;
+    const bool allowMulti = MultiPadAllowedNow();
+    NpVitaSetMultiPadAllowed(allowMulti ? 1 : 0);
+    if (pad > 0 && !allowMulti) return 0;
     NpVitaInput in;
     if (!NpVitaReadPad(pad, &in)) {
         if (pad == 0) { out->source = 3; return 1; }               // NP_RAW_BLOCKED: Player 1 stays present neutral

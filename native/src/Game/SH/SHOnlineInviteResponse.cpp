@@ -111,15 +111,14 @@ void SHOnlineInviteResponse::Update(float fDeltaT)
     for (int pad = 0; pad < 4; ++pad)
     {
         TLComponentInstance* controller = GetPointerInstance(pad);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if ((unsigned int)pad != gFEControllerIndex)
         {
-            if ((unsigned int)pad != gFEControllerIndex)
-            {
-                controller->SetActiveSlide("waiting", true, false);
-                continue;
-            }
-            controller->SetActiveSlide("cursor", true, false);
+            controller->SetActiveSlide("waiting", true, false);
+            continue;
         }
+        controller->SetActiveSlide("cursor", true, false);
         u8 valid = true;
         FEPointerEvent event;
         event.mIndex = pad;

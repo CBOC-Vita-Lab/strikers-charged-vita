@@ -21,6 +21,12 @@ body::before{content:"";position:fixed;inset:0;pointer-events:none;opacity:.35;
 .hub{position:relative;max-width:780px;margin:0 auto 10px;text-align:center;text-transform:uppercase;line-height:1.25}
 .hub h1{margin:0;font-size:clamp(22px,calc(6.2*var(--u)),34px);font-style:italic;font-weight:900;letter-spacing:.02em;color:#fff;text-shadow:${OUTLINE(2)},0 4px 0 #000,0 0 14px rgba(0,0,0,.8)}
 .hub p{margin:2px 0 0;font-size:clamp(13px,calc(3.6*var(--u)),17px);letter-spacing:.02em;text-shadow:${OUTLINE(1)},0 2px 3px rgba(0,0,0,.9)}
+.live{display:inline-flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:4px 8px;margin:7px auto 0;padding:4px 12px;border-radius:999px;border:1px solid rgba(255,255,255,.22);background:rgba(12,16,20,.82);font-size:clamp(11px,calc(3*var(--u)),14px);letter-spacing:.03em;color:#e6f2f8;text-shadow:${OUTLINE(1)}}
+.live[hidden]{display:none}
+.live .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#6e7780;box-shadow:0 0 0 1px #000}
+.live.on .dot{background:#3be870;box-shadow:0 0 0 1px #000,0 0 8px rgba(59,232,112,.8)}
+.live .sep{opacity:.45}
+.live .hi{color:var(--orange)}
 .dots{display:flex;justify-content:center;gap:16px;margin:0 0 8px;padding:0;list-style:none}
 .dots button{display:block;width:11px;height:11px;padding:0;border:0;border-radius:50%;background:#8b9096;box-shadow:0 0 0 1px #000;cursor:pointer}
 .dots button[aria-current="true"]{border-radius:2px;background:#fff;box-shadow:0 0 0 1px #000,0 0 6px rgba(255,255,255,.6)}
@@ -103,9 +109,64 @@ const JS = String.raw`
     return { d: Math.floor(m / 1440), h: Math.floor(m / 60) % 24, m: m % 60 };
   }
 
+  function ago(ms) {
+    if (typeof ms !== 'number' || !isFinite(ms) || ms <= 0) return '';
+    var m = Math.max(0, Math.floor((Date.now() - ms) / 60000));
+    if (m < 1) return 'JUST NOW';
+    if (m < 60) return m + 'M AGO';
+    var h = Math.floor(m / 60);
+    if (h < 48) return h + 'H AGO';
+    return Math.floor(h / 24) + 'D AGO';
+  }
+
+  function renderLive() {
+    var data = cache[tab] || cache[0] || cache[1] || cache[2];
+    var box = $('live');
+    if (!box) return;
+    if (!data || !data.live || typeof data.live !== 'object') { box.hidden = true; return; }
+    var lv = data.live;
+    var active = Math.max(0, Number(lv.online) || 0);
+    var sr = Math.max(0, Number(lv.searchingRanked) || 0);
+    var sq = Math.max(0, Number(lv.searchingQuick) || 0);
+    var searching = sr + sq;
+    var inMatch = Math.max(0, Number(lv.inMatch) || 0);
+    var openRooms = Math.max(0, Number(lv.openRooms) || 0);
+    var today = Math.max(0, Number(lv.matchesToday) || 0);
+    box.hidden = false;
+    box.className = (active > 0 || searching > 0 || inMatch > 0) ? 'live on' : 'live';
+    box.replaceChildren();
+    box.appendChild(el('span', 'dot'));
+    box.appendChild(el('span', active > 0 ? 'hi' : '', active + ' ONLINE'));
+    box.appendChild(el('span', 'sep', '\u00b7'));
+    if (searching > 0) {
+      var parts = [];
+      if (sq > 0) parts.push(sq + ' QUICK');
+      if (sr > 0) parts.push(sr + ' RANKED');
+      box.appendChild(el('span', 'hi', searching + ' SEARCHING (' + parts.join(' / ') + ')'));
+    } else {
+      box.appendChild(el('span', '', '0 SEARCHING'));
+    }
+    if (inMatch > 0) {
+      box.appendChild(el('span', 'sep', '\u00b7'));
+      box.appendChild(el('span', 'hi', inMatch + ' IN MATCH'));
+    }
+    if (openRooms > 0) {
+      box.appendChild(el('span', 'sep', '\u00b7'));
+      box.appendChild(el('span', '', openRooms + (openRooms === 1 ? ' OPEN ROOM' : ' OPEN ROOMS')));
+    }
+    box.appendChild(el('span', 'sep', '\u00b7'));
+    if (today > 0) {
+      box.appendChild(el('span', '', today + (today === 1 ? ' MATCH TODAY' : ' MATCHES TODAY')));
+    } else {
+      var last = ago(lv.lastMatchMs);
+      box.appendChild(el('span', '', last ? 'LAST MATCH ' + last : '0 MATCHES TODAY'));
+    }
+  }
+
   function clock() {
     var data = cache[tab] || cache[1 - tab];
     var line = $('time');
+    renderLive();
     if (!data || !data.season) { line.textContent = ''; return; }
     var now = Date.now();
     var s = span(data.season.endMs - now);
@@ -217,7 +278,7 @@ const JS = String.raw`
 `;
 
 export const PAGE_BODY = `<main>
-<header class="hub"><h1>Online Leaderboard</h1><p id="time" aria-live="off"></p></header>
+<header class="hub"><h1>Online Leaderboard</h1><p id="time" aria-live="off"></p><p class="live" id="live" hidden></p></header>
 <ul class="dots" aria-label="Boards"><li><button type="button" aria-label="Season leaders" aria-current="true"></button></li><li><button type="button" aria-label="Daily leaders" aria-current="false"></button></li><li><button type="button" aria-label="All-time leaders" aria-current="false"></button></li><li><button type="button" aria-label="Past seasons" aria-current="false"></button></li></ul>
 <div class="stage">
 <button type="button" id="prev" class="arrow prev" aria-label="Previous board">Previous</button>

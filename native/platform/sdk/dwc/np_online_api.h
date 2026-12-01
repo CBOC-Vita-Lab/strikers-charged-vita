@@ -276,6 +276,26 @@ bool RulesAllowRanked();
 void SetStatusMessage(const char* text);
 void GetStatusMessage(char* out, size_t size);
 
+// Anonymous live activity snapshot piggybacked on /v1/info and /v1/ranked/queue responses (zero extra HTTP calls). Thread safe.
+struct LiveStats {
+    bool valid;
+    int online;
+    int searchingRanked;
+    int searchingQuick;
+    int otherBuild;
+    int inMatch;
+    int openRooms;
+    int matchesToday;
+    int64_t lastMatchMs;
+    uint64_t updatedMs;
+    LiveStats()
+        : valid(false), online(0), searchingRanked(0), searchingQuick(0), otherBuild(0),
+          inMatch(0), openRooms(0), matchesToday(0), lastMatchMs(0), updatedMs(0) {}
+};
+void SetLiveStats(const LiveStats& stats);
+bool GetLiveStats(LiveStats* out);
+void ClearLiveStatsForTest();
+
 // Plain reason the service refused the chosen online name (taken, reserved, not allowed, format); "" when none. Thread safe.
 void SetNameRejectMessage(const char* text);
 void GetNameRejectMessage(char* out, size_t size);

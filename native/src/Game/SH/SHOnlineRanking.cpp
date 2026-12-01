@@ -266,23 +266,22 @@ void SHOnlineRanking::Update(float fDeltaT)
     for (int i = 0; i < 4; ++i)
     {
         TLComponentInstance* pointer = GetPointerInstance(i);
-        if (g_pFEInput->m_InputLockDepth == 0)
+        if (g_pFEInput->m_InputLockDepth != 0)
+            continue;
+        if ((unsigned int)i != gFEControllerIndex)
         {
-            if ((unsigned int)i != gFEControllerIndex)
-            {
-                pointer->SetActiveSlide("waiting", true, false);
-                continue;
-            }
-            if (mPointerHoverCounts[i] > 0 || mBackButton.mPointerInside[i]
-                || mPageControls->mPointerInside[0]
-                || mPageControls->mPointerInside[1])
-            {
-                pointer->SetActiveSlide("A", true, false);
-            }
-            else
-            {
-                pointer->SetActiveSlide("cursor", true, false);
-            }
+            pointer->SetActiveSlide("waiting", true, false);
+            continue;
+        }
+        if (mPointerHoverCounts[i] > 0 || mBackButton.mPointerInside[i]
+            || (mPageControls != 0 && (mPageControls->mPointerInside[0]
+            || mPageControls->mPointerInside[1])))
+        {
+            pointer->SetActiveSlide("A", true, false);
+        }
+        else
+        {
+            pointer->SetActiveSlide("cursor", true, false);
         }
 
         u8 valid = true;
@@ -295,7 +294,8 @@ void SHOnlineRanking::Update(float fDeltaT)
             = g_pFEInput->JustReleased((eFEINPUT_PAD)i, 30, true, 0);
         for (int row = 0; row < 10; ++row)
             mRowButtons[row].HandlePointerEvent(&event);
-        mPageControls->Update(event, fDeltaT);
+        if (mPageControls != 0)
+            mPageControls->Update(event, fDeltaT);
         mScrollBar.Update(event, fDeltaT);
 
         if (mBackButton.UpdateBackButton(event, fDeltaT))
@@ -309,7 +309,7 @@ void SHOnlineRanking::Update(float fDeltaT)
             return;
         }
 
-        if (mPageControls->IsButtonPressed(1))
+        if (mPageControls != 0 && mPageControls->IsButtonPressed(1))
         {
             --mLeaderboardSelection;
             if (mLeaderboardSelection < 0)
@@ -321,7 +321,7 @@ void SHOnlineRanking::Update(float fDeltaT)
             UpdateScrollBar(this,
                 GetLeaderboardCategoryRef((int)mLeaderboardCategory)->mCount);
         }
-        else if (mPageControls->IsButtonPressed(0))
+        else if (mPageControls != 0 && mPageControls->IsButtonPressed(0))
         {
             ++mLeaderboardSelection;
             if (mLeaderboardSelection >= 5)
