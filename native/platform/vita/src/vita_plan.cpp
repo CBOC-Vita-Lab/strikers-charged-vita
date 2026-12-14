@@ -1,7 +1,7 @@
 // vita_plan.cpp (Vita only): the core plan of the player build and its safety net (PIPE, wave 5).
 //
 // The plans (np/docs/wave4-VRS.md section 4, wave5-PIPE.md):
-//   C  frame send on a worker (core 1) + the record player on its own thread (core 2) + GL back end (core 1) + the two-stage pipeline   the best plan, the player's default
+//   C  frame send on a worker (core 2; core 1 under MSC_SIMT=2) + the record player on its own thread (core 2) + GL back end (core 1) + the two-stage pipeline   the best plan, the player's default
 //   Cn the same without the pipeline (MSC_FS_PIPE not set: the join of the send is at the task boundary)                                  what C was before the pipeline
 //   A  frame send on a worker (core 2), the player and the GL back end on one thread (core 1)                                              what the model calls the default plan
 //   S  no worker at all: the frame is sent on the game thread (the build's old default)                                                    the way out
@@ -691,16 +691,17 @@ int Apply(const char** names, int maxNames) {
                                                   // - VITA_QUEUE_FIXED60=2 stops LimitGpuQueue from collapsing 2->1 at 13.0 ms (still drops to 1 above 105% = 17.5 ms).
                                                   // - HOLD60_WALLSIM=1 (wallsim25_unit + 6454): prices 2-step simulation wall time at 30 fps in the frame clock so Vita runClocks lag (~5.4 ms) does not trap Vice at 30 fps.
                                                   // - VITA_STREAM_CACHED=1 (vitaGL 0060: 1.0 write-back/pic at scene submit, 0 spills, -2 ms Core 1 BE) + VGX_BEPREFETCH=2 (pure pld hint).
-                                                  // - SKIN_POSE_PAR=1 + SKIN_POSE_PAR_AVOID=12 (6446/6447: exact Core 0+3 parallel skin-mesh posing avoiding Core 1/2, 0 mismatches, -1.6 to -2.1 ms Core 0).
+                                                  // - SKIN_POSE_PAR=1 + SKIN_POSE_PAR_AVOID=1 (v2.1 Wave 3: avoid Core 1 BE, allow Core 2 + Core 3 on 4-core Vitas and Core 2 on 3-core stock Vitas).
                                                   // - VGX_LA88=2 (6447: exact 1-byte I8 / 2-byte IA8 self-test passed, saves 1.4-5 MiB CDRAM) + VGX_HSR_PROVEN=1 + VGX_ZERODRAW=1 (exact alpha=1 HSR & no-op draw skip).
                                                   ,{"MSC_VITA_QUEUE_FIXED60", "2"}, {"MSC_HOLD60_WALLSIM", "1"}, {"MSC_VITA_STREAM_CACHED", "1"}, {"MSC_VGX_BEPREFETCH", "2"}
                                                   ,{"MSC_VITA_QUEUE_WAIT", "event"}   // The watcher signals completion; missing events fall back to polling.
-                                                  ,{"MSC_SKIN_POSE_PAR", "1"}, {"MSC_SKIN_POSE_PAR_AVOID", "12"}
+                                                  ,{"MSC_SKIN_POSE_PAR", "1"}, {"MSC_SKIN_POSE_PAR_AVOID", "1"}
                                                   ,{"MSC_VGX_LA88", "3"}, {"MSC_VGX_HSR_PROVEN", "1"}, {"MSC_VGX_HSR_FACTS", "1"}, {"MSC_VGX_ZERODRAW", "1"}
                                                   // v2.1 Wave 1 (zero-shader-rebuild GPU/CPU/CDRAM wins; paired with HW S8 stencil svol + Direct Display + tiled offscreen depth):
                                                   ,{"MSC_VGX_MASKFULL", "1"}, {"MSC_VGX_TILED_RT", "1"}, {"MSC_VGX_NODEPTH_PASS", "1"}, {"MSC_VGX_LADDER_ALIAS", "1"}
                                                   ,{"MSC_VGX_CMPRA", "2"}, {"MSC_VGX_TEX16", "2"}, {"MSC_FX_TIGHT", "8"}, {"MSC_FX_TIGHT_DROP", "1"}
                                                   ,{"MSC_VGX_LAZYCLEAR", "1"}, {"MSC_VGX_VGL_UNIHIST_CAP", "64"}
+                                                  ,{"MSC_VITA_VGL_RING_MEM", "cdram"}, {"MSC_VITA_USSE_CDRAM", "1"}
                                                   ,{"MSC_RENDER_NEON", "1"}};
         char line[4096];   // r16: was 1024, which cut the list after ~MSC_HDTEX_FADE (the later defaults were set but never printed)
         size_t n = 0;
@@ -1031,7 +1032,9 @@ int Apply(const char** names, int maxNames) {
     //  kPipeInPlanC is the one switch that puts it in the player's default. True since the proof runs are in (docs/wave5-PIPE.md 1.4-1.6: no hang, equal pictures and digests
     //  with NOASLR on match60 / survey / movie / full match in serial and thread mode, race check clean); the guard's first step down (Cn) takes it away again.)
     static const bool kPipeInPlanC = true;
-    static const Setting kC[] = {{"MSC_FRAMESEND", "thread"}, {"MSC_VGX_BACKEND_THREAD", "1"}, {"MSC_VITA_CORE_FRAMESEND", "1"}, {"NP_VITA_CORE_THP", "12"}, {"MSC_FS_PIPE", "1"}};
+    const char* simtEnv = std::getenv("MSC_SIMT");
+    const char* frameSendCore = (simtEnv && *simtEnv == '2') ? "1" : "2";
+    const Setting kC[] = {{"MSC_FRAMESEND", "thread"}, {"MSC_VGX_BACKEND_THREAD", "1"}, {"MSC_VITA_CORE_FRAMESEND", frameSendCore}, {"NP_VITA_CORE_THP", "12"}, {"MSC_FS_PIPE", "1"}};
     static const Setting kA[] = {{"MSC_FRAMESEND", "thread"}, {"NP_VITA_CORE_THP", "12"}};
     static const Setting kS[] = {{"MSC_FRAMESEND", "off"}};
     const Setting* list = level <= 1 ? kC : level == 2 ? kA : kS;

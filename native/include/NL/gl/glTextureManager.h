@@ -80,6 +80,8 @@ extern glTextureManager* gTextureManager;
 
 // 1.3 (glTextureMemo.h): the answer of GetTextureIndex for some handle may have changed
 void glTextureLookupChanged();
+void glTexturePretouchDirty();
+unsigned long glTexturePretouchGeneration();
 
 glTextureManager* glGetTextureManager();
 

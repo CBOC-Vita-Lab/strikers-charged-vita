@@ -248,8 +248,9 @@ OBJS     := $(patsubst %,$(OUT)/obj/%.o,$(SRCS))
 # NP_MTX_LTO=1 (Vita, opt-in, default off; armcpu9 item 3): the SDK's leaf maths (platform/sdk/src/mtx_native.c: PSQUAT*, PSMTX*, PSVEC*)
 # compiled by the game's compiler with its flags (ThinLTO bitcode) so the game can inline them; libnpsdk.a keeps its own copy, which the
 # link then does not pull (every symbol it defines is already defined). The SDK on the Vita is built by GCC, which cannot join clang's LTO.
-ifeq ($(TARGET)$(NP_MTX_LTO),vita1)
+ifeq ($(TARGET)$(WITH_SDK)$(NP_MTX_LTO)$(if $(LTOFLAG),1,),vita111)
 OBJS     += $(OUT)/obj/platform/sdk/src/mtx_native.c.o
+$(OUT)/obj/platform/sdk/src/mtx_native.c.o: CFLAGS := $(filter-out $(NP_CLANG_PGO_FLAGS),$(CFLAGS)) -Iplatform/sdk/shim -Iplatform/sdk/include
 endif
 SYNS     := $(patsubst %,$(OUT)/syn/%.ok,$(SRCS))
 STUBS    := platform/stubs/sdk_stubs.c
@@ -371,7 +372,7 @@ vpk: $(OBJS) $(PLATOBJ) $(STUBLIB) $(EXTRALIBS)
 	env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL $(MAKE) -f platform/vita/Makefile.vpk vpk NP_VBUILD=$(abspath $(VPK_OUT)) \
 	  NP_GAME_OBJS='$(OBJS) $(PLATOBJ)' NP_GAME_LIBS='$(EXTRALIBS) $(STUBLIB) $(GX_LDLIBS)' NP_EXTRA_WRAPS='$(VPK_WRAPS)' \
 	  $(if $(NP_RELEASE),NP_RELEASE=$(NP_RELEASE)) $(if $(NP_PLAYER),NP_PLAYER=$(NP_PLAYER)) $(if $(NP_LOGGING),NP_LOGGING=$(NP_LOGGING)) $(if $(LAB),LAB=$(LAB)) $(if $(NP_TITLE_ID),NP_TITLE_ID=$(NP_TITLE_ID)) \
-	  $(if $(NP_SEED_DIR),NP_SEED_DIR=$(abspath $(NP_SEED_DIR))) $(if $(NP_SHADER_SEED),NP_SHADER_SEED=$(abspath $(NP_SHADER_SEED))) $(if $(NP_LTO),NP_LTO=$(NP_LTO)) $(if $(NP_COMPILER),NP_COMPILER=$(NP_COMPILER)) $(if $(LTOFLAG),NP_CLANG_LTO=$(LTO)) $(if $(NP_LTO_OLEVEL),NP_LTO_OLEVEL=$(NP_LTO_OLEVEL))
+	  $(if $(NP_SEED_DIR),NP_SEED_DIR=$(abspath $(NP_SEED_DIR))) $(if $(NP_SHADER_SEED),NP_SHADER_SEED=$(abspath $(NP_SHADER_SEED))) $(if $(NP_LTO),NP_LTO=$(NP_LTO)) $(if $(NP_COMPILER),NP_COMPILER=$(NP_COMPILER)) $(if $(LTOFLAG),NP_CLANG_LTO=$(LTO)) $(if $(NP_LTO_OLEVEL),NP_LTO_OLEVEL=$(NP_LTO_OLEVEL)) $(if $(NP_ORDER),NP_ORDER=$(abspath $(NP_ORDER))) $(if $(NP_APP_VER),NP_APP_VER=$(NP_APP_VER)) $(if $(NP_ONLINE_APP_VERSION),NP_ONLINE_APP_VERSION=$(NP_ONLINE_APP_VERSION))
 endif
 
 -include $(OBJS:.o=.d) $(PLATOBJ:.o=.d) $(STUBOBJ:.o=.d)

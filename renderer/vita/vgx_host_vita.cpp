@@ -910,9 +910,9 @@ void LimitGpuQueue() {
             if (q.fixed30 && interval != 1) {   // a 30 cap (or no policy yet, which the 30 budget stands for)
                 if (q.fixed30 == 2 && mean >= 1.0f * budget) limit = 1;
                 else if (q.fixed30 == 1 || mean <= 0.92f * budget) limit = 2;
-            } else if (q.fixed60 && interval == 1) {   // plan24 X5: the 60 rule of the same shape (the 78 % line is 13.0 ms at 60, which live play's GPU time reaches: one frame in flight leaves no overlap for the CPU's next build)
-                if (q.fixed60 == 2 && mean >= 1.05f * budget) limit = 1;
-                else if (q.fixed60 == 1 || mean <= 0.92f * budget) limit = 2;
+            } else if (q.fixed60 && interval == 1) {   // plan24 X5 / v2.1 Wave 3: relax 1.05 -> 1.12 (18.7 ms) so transient Dump rain frames keep 2-frame overlap
+                if (q.fixed60 == 2 && mean >= 1.12f * budget) limit = 1;
+                else if (q.fixed60 == 1 || mean <= 0.98f * budget) limit = 2;
             } else if (mean >= 0.78f * budget) limit = 1;
             else if (mean <= 0.60f * budget) limit = 2;
             if (limit != q.limit) {

@@ -2,6 +2,9 @@
 #include "vgx_dumpmat25.h"
 #include "vgx_shadertab.h"   // nxvis25 MSC_DM_COMPACT   // wave 25 MSC_STADIUM_CUT bits 256..4096: The Dump 4-texture material
 #include "vgx_perf_diag.h"
+#if defined(__VGX_VITA__)
+extern "C" unsigned long long sceKernelGetProcessTimeWide(void);
+#endif
 // OpenGL ES 2.0 back end. Executes CmdBufs; knows nothing about GX registers
 // or guest memory. Only ES 2.0 core calls are used (plus OES_depth24 /
 // OES_depth_texture / EXT_texture_compression_s3tc when the driver offers
@@ -1041,7 +1044,11 @@ uint32_t g_clockCalls = 0;   // be25: clock reads of this back end (render threa
 uint32_t MicroNow() {
     ++g_clockCalls;
     if (g_microClock) return g_microClock();
+#if defined(__VGX_VITA__)
+    return static_cast<uint32_t>(sceKernelGetProcessTimeWide());
+#else
     return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
 }
 int RtMode() {
     if (g_rt.mode < 0) {
@@ -1342,7 +1349,13 @@ struct Stats { uint32_t pictures = 0, scenes = 0, flushedScenes = 0, flushes = 0
 Stats g_st;
 double g_t0 = 0;
 void Flush(int reason) {
-    auto nowMs = [] { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
+    auto nowMs = [] {
+#if defined(__VGX_VITA__)
+        return static_cast<double>(sceKernelGetProcessTimeWide()) * 0.001;
+#else
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+    };
     const double t0 = nowMs();
     const int rc = VgxHostMidSceneFlush ? VgxHostMidSceneFlush() : -1;
     if (rc < 0) {
@@ -1730,7 +1743,14 @@ void CenFrameEnd(uint64_t frame) {
 }
 
 // ---- shader work of the command buffer being executed (see SetProgressDisplay in vgx_cmd.h)
-inline double NowMs() { ++g_clockCalls; return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+inline double NowMs() {
+    ++g_clockCalls;
+#if defined(__VGX_VITA__)
+    return static_cast<double>(sceKernelGetProcessTimeWide()) * 0.001;
+#else
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+}
 struct ShaderWork {
     uint32_t total = 0, done = 0;       // weighted units: shader 10, program 2, variant 1
     uint32_t compiles = 0, simHits = 0, links = 0, variants = 0, shown = 0;
@@ -14302,7 +14322,14 @@ uint32_t g_profFrames = 0;
 double g_profTotal = 0, g_profStream = 0;
 uint64_t g_profSum[160] = {}; // the call census (VGX_GL_COUNTERS) summed over the same frames
 static_assert(sizeof(Counts) / sizeof(uint32_t) <= 160, "g_profSum too small");
-inline double Now() { ++g_clockCalls; return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+inline double Now() {
+    ++g_clockCalls;
+#if defined(__VGX_VITA__)
+    return static_cast<double>(sceKernelGetProcessTimeWide()) * 0.001;
+#else
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
+}
 float g_resizeCpuMs = 0, g_resizeCreateMs = 0;
 bool g_resizeReused = false;
 int g_resizeWatch = 0;

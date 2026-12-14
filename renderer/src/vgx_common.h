@@ -14,9 +14,18 @@
 
 namespace vgx {
 
-// The common one-to-four vec4 writes can be inlined on Cortex-A9 without
-// assuming any alignment beyond what the source buffer actually provides.
+// Forward declaration so CopyUniform can route word-aligned uniform uploads directly to NEON CopyWords.
+inline void CopyWords(void* pd, const void* ps, uint32_t n);
+
+// The common one-to-four vec4 writes (and larger matrix/TEV arrays) can be inlined on Cortex-A9
+// via NEON CopyWords without assuming alignment beyond what the source buffer actually provides.
 inline void CopyUniform(void* dst, const void* src, size_t bytes) {
+#if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(VGX_NO_NEON)
+    if ((bytes & 3u) == 0) {
+        CopyWords(dst, src, static_cast<uint32_t>(bytes >> 2));
+        return;
+    }
+#endif
     switch (bytes) {
     case 16: std::memcpy(dst, src, 16); break;
     case 32: std::memcpy(dst, src, 32); break;

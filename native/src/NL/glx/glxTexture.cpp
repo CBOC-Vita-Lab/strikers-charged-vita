@@ -466,6 +466,10 @@ PlatTexture* glplatTextureAdd(unsigned long handle,
     return glx_MakeTexture((GXTextureHeader*)textureData, allocator, handle);
 }
 
+#ifdef NP_NATIVE
+static void NpTexPretouchInvalidate(PlatTexture* pTex);
+#endif
+
 void glplatTextureReplace(PlatTexture* pTex, const void* textureData,
     unsigned long size)
 {
@@ -503,6 +507,10 @@ void glplatTextureReplace(PlatTexture* pTex, const void* textureData,
     }
 
     pTex->Prepare();
+    glTexturePretouchDirty();
+#ifdef NP_NATIVE
+    NpTexPretouchInvalidate(pTex);
+#endif
 }
 
 void glxInitTex()
@@ -637,15 +645,33 @@ extern "C" int NpTexPretouchHold(void)
     }
     return 1;
 }
+static PlatTexture** sPretouchTouched = 0;
+static PlatTexture** sPretouchRemainder = 0;
+static unsigned sPretouchCap = 0;
+
+static void NpTexPretouchInvalidate(PlatTexture* pTex)
+{
+    if (pTex == 0 || sPretouchTouched == 0) return;
+    const unsigned idx = pTex->GetTextureIndex();
+    if (idx < sPretouchCap)
+    {
+        sPretouchTouched[idx] = 0;
+        if (sPretouchRemainder != 0) sPretouchRemainder[idx] = 0;
+    }
+}
+
 // scene: 0 front end, 1 the match's loading scene, 2 live play, 3 a held scene (cut-scene, replay, pause)
 extern "C" void NpTexPretouchStep(int scene, unsigned state)
 {
     sPretouchState = state;
     static int mode = -1, perFrame = 4, kibPerFrame = 1024, maxMib = 0, logOn = 0;
-    static PlatTexture** touched = 0;
-    static PlatTexture** remainder = 0;
-    static unsigned cap = 0, cursor = 0;
+    PlatTexture**& touched = sPretouchTouched;
+    PlatTexture**& remainder = sPretouchRemainder;
+    unsigned& cap = sPretouchCap;
+    static unsigned cursor = 0;
     static bool inMatch = false, wasLoading = false;
+    static unsigned long cleanGen = ~0ul;
+    static int cleanScene = -1;
     static unsigned long long totalKib = 0, touchedN = 0, lastMs = 0;
     static unsigned loadN = 16, tiny = 0;
     if (mode < 0)
@@ -690,18 +716,29 @@ extern "C" void NpTexPretouchStep(int scene, unsigned state)
             sPretouchHeldMs = 0;
             sPretouchLoadStartMs = 0;
             wasLoading = false;
+            cleanGen = ~0ul;
+            cleanScene = -1;
             loadN = 16;
         }
         return;
     }
     inMatch = true;
     const unsigned n = gTextureManager->mCapacity;
+    // v2.1 Wave 3: O(1) generation fast-path — when an earlier full scan for this scene found nothing left to upload
+    // and no texture/anim was registered, released, or replaced since, skip the 1,000+ slot scan and clock_gettime syscall.
+    const unsigned long curGen = glTexturePretouchGeneration();
+    if (scene >= 2 && !wasLoading && cleanScene == scene && cleanGen == curGen && touched != 0 && cap == n)
+    {
+        return;
+    }
     if (touched == 0 || cap != n)
     {
         touched = (PlatTexture**)calloc(n, sizeof(PlatTexture*));
         remainder = (PlatTexture**)calloc(n, sizeof(PlatTexture*));
         cap = n;
         cursor = 0;
+        cleanGen = ~0ul;
+        cleanScene = -1;
         if (touched == 0 || remainder == 0) { cap = 0; return; }
     }
     const unsigned long long nowMs = NpPretouchMs();
@@ -749,7 +786,8 @@ extern "C" void NpTexPretouchStep(int scene, unsigned state)
         PlatTexture* t = gTextureManager->mTextures[cursor];
         const unsigned at = cursor;
         cursor = (cursor + 1 == n) ? 0 : cursor + 1;
-        if (t == 0 || touched[at] == t) continue;
+        if (t == 0) { touched[at] = 0; remainder[at] = 0; continue; }
+        if (touched[at] == t) continue;
         if (t->m_NpNoTouch || t->m_bMissingTexture || t->m_SwizzledData == 0 || t->m_Width == 0 || t->m_Height == 0 || t->m_nPaletteEntries != 0) { touched[at] = t; continue; }
         if (scene == 2 && remainder[at] == t) continue;   // (the loading scene's remainder waits for a held scene)
         const unsigned size = ((unsigned)t->m_Width * t->m_Height * 4u) >> 10;
@@ -767,5 +805,6 @@ extern "C" void NpTexPretouchStep(int scene, unsigned state)
         ++done;
     }
     if (scene == 1) sPretouchPending = (scanned >= n && done < budget) ? 0 : 1;   // (the whole list was seen with nothing left to show: the scene may end)
+    else if (scene >= 2 && scanned >= n && done == 0) { cleanGen = curGen; cleanScene = scene; }
 }
 #endif

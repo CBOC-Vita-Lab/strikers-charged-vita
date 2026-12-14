@@ -720,6 +720,7 @@ int main(int argc, char** argv) {
         if (shown == NpSettingsScreen::Result::kExit) {
             VitaPlan::CancelPendingStart();
             VitaPlan::LaunchClean("the settings screen's exit");   // stab13 MSC_LAUNCH_GUARD
+            if (VitaThreads::ClearCore3MarkerOnExit) VitaThreads::ClearCore3MarkerOnExit();
             std::fprintf(stderr, "[vita] settings screen done: quitting\n");
             VitaLog::Flush();
             sceKernelExitProcess(0);
@@ -803,7 +804,10 @@ int main(int argc, char** argv) {
     NpNetCensus::Log("game exit");   // MSC_NET_CENSUS=1: "[net] sockets open N ..." (np_net_census.h): a leak, or the plug-in's FTP wedge?
     if (VgxQuiesceForExit) VgxQuiesceForExit(200);   // (the back end finishes its picture before the process goes)
     VitaLab::EndReason("the game's main returned %d", result);
-    if (result == 0) VitaPlan::LaunchClean("the game's main returned 0");   // stab13 MSC_LAUNCH_GUARD
+    if (result == 0) {
+        VitaPlan::LaunchClean("the game's main returned 0");   // stab13 MSC_LAUNCH_GUARD
+        if (VitaThreads::ClearCore3MarkerOnExit) VitaThreads::ClearCore3MarkerOnExit();
+    }
     VitaLog::FlushBlocking();   // (exit17: not Flush(), which skips the write while the writer thread is inside its own)
     sceKernelExitProcess(result);
     return result;

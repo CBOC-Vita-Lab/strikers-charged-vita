@@ -109,6 +109,7 @@ bool SweepInBackground();   // 1.3 MSC_VITA_SWEEP_BG: the 600-frame thread sweep
 void Core3Register(int uid, int retreatPrio = 0);
 void Core3Unregister(int uid);   // (core3x15)
 void Core3OnlineStep(bool online);
+void ClearCore3MarkerOnExit() __attribute__((weak));
 bool g_core3LostNow();
 bool g_core3HeldNow();
 NpVitaCore3::Rules CurrentRulesNow();

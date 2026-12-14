@@ -21,6 +21,9 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#if defined(__VGX_VITA__)
+extern "C" unsigned long long sceKernelGetProcessTimeWide(void);
+#endif
 
 namespace vgx::async {
 
@@ -87,7 +90,13 @@ struct Stats {
 class Queue {
 public:
     using Clock = std::chrono::steady_clock;
-    static double NowMs() { return std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count(); }
+    static double NowMs() {
+#if defined(__VGX_VITA__)
+        return static_cast<double>(sceKernelGetProcessTimeWide()) * 0.001;
+#else
+        return std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();
+#endif
+    }
 
     // Render thread: queue a shader (once; a key already known is left as it is). Returns false when it was not queued (known already).
     bool Submit(uint32_t key, const std::string& text) {

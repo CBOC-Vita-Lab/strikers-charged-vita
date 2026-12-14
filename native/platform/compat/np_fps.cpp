@@ -2150,6 +2150,7 @@ void NpFpsBeginFrame(float realSeconds, unsigned taskState)
             { NP_GS(NPGS_BF_PROBE); sampled = g.probe(&o) != 0; }   // gt27 (MSC_GSPLIT)
             const int window = g.probeEvery > 1 ? (g.probeAge > 1 ? g.probeAge : 1) : 1;   // pictures this read covers (1 = today)
             const bool regular = g.probeEvery > 1 && g.probeAge >= g.probeEvery;
+            const bool hadCache = g.probeCacheOk;
             if (g.probeEvery > 1) { g.probeAge = 0; g.probeCacheOk = false; ++g.probeReads; }
             if (sampled && g.haveProbe)
             {
@@ -2167,7 +2168,7 @@ void NpFpsBeginFrame(float realSeconds, unsigned taskState)
                         // picture just finished as what the window holds beyond the cached mean of the pictures before it (so a spike is not diluted by the skipped ones)
                         const double meanC = dc / window, meanT = dt / window;
                         double useC = meanC, useT = meanT;
-                        if (!regular && g.probeCacheOk)
+                        if (!regular && hadCache)
                         {
                             useC = dc - g.probeAvgCpu[c] * (window - 1);
                             useT = dt - g.probeAvgTime[c] * (window - 1);

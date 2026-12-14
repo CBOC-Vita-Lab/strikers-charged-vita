@@ -173,7 +173,7 @@ void ImpostorModel::PoseForJob(bool evaluate)
         mPoseAccumulator->InitAccumulators();
         mPoseTree->Evaluate(1.0f, mPoseAccumulator);
     }
-    mPoseAccumulator->BuildNodeMatrices(mWorldMatrix);
+    mPoseAccumulator->BuildNodeMatricesRender(mWorldMatrix);
     if (mVisible && mSkinMesh != 0)   // (RenderPose: a hidden model or one with no skin mesh is not posed)
     {
         mSkinMesh->Pose(const_cast<cPoseAccumulator*>(mPoseAccumulator));
@@ -190,7 +190,7 @@ void ImpostorModel::RenderSamePose(GLView* opaqueView)
 void ImpostorModel::Render(
     GLView* opaqueView, GLView* translucentView)
 {
-    mPoseAccumulator->BuildNodeMatrices(mWorldMatrix);
+    mPoseAccumulator->BuildNodeMatricesRender(mWorldMatrix);
     RenderPose(
         opaqueView, translucentView, *mPoseAccumulator, &mWorldMatrix);
 }

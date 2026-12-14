@@ -349,6 +349,7 @@ extern "C" int NpVitaCpuMHz(void) { return scePowerGetArmClockFrequency(); }
 extern "C" void NpVitaKeepAwake(void) { sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT); }
 extern "C" int VgxQuiesceForExit(unsigned ms) __attribute__((weak));   // renderer/src/vgx_play.cpp
 extern "C" void NpPlatformExit(int code) {
+    if (code == 0 && VitaThreads::ClearCore3MarkerOnExit) VitaThreads::ClearCore3MarkerOnExit();
     if (VgxQuiesceForExit) VgxQuiesceForExit(200);   // (the back end finishes its picture before the process goes)
     VitaLab::EndReason("the game left through NpPlatformExit(%d)", code);
     VitaLog::FlushBlocking();   // (exit17: Flush() gives up when the writer thread is inside its own write, and the last lines are lost; this waits, bounded)

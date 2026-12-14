@@ -15,6 +15,9 @@
 #include <mutex>
 #include <random>
 #include <thread>
+#if defined(__VGX_VITA__)
+extern "C" unsigned long long sceKernelGetProcessTimeWide(void);
+#endif
 
 extern "C" int NpFpsPresentSyncMode(void) __attribute__((weak));                      // MSC_PRESENT_SYNC: np_fps.cpp
 extern "C" int NpFpsPictureStamp(uint64_t tag, uint16_t* vcount) __attribute__((weak));
@@ -202,7 +205,11 @@ bool Wall() {
     return g_p.hz > 0 && g_p.wall;
 }
 double NowMs() {
+#if defined(__VGX_VITA__)
+    return static_cast<double>(sceKernelGetProcessTimeWide()) * 0.001;
+#else
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
 }
 void SetRepeatHook(RepeatHook hook) { g_repeat = hook; }
 double DelayMs() { return g_sched && !g_sched->bypass() ? g_sched->delayMs() : 0.0; }

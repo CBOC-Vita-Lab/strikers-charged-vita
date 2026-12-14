@@ -16,9 +16,22 @@
 static unsigned long sTextureLookupGen = 0;
 static glTextureMemoTable sTextureMemo[2];   // [0] the game thread, [1] the frame-send worker: each table has one thread
 
+static unsigned long sTexturePretouchGen = 0;
+
 void glTextureLookupChanged()
 {
     __atomic_add_fetch(&sTextureLookupGen, 1, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&sTexturePretouchGen, 1, __ATOMIC_RELEASE);
+}
+
+void glTexturePretouchDirty()
+{
+    __atomic_add_fetch(&sTexturePretouchGen, 1, __ATOMIC_RELEASE);
+}
+
+unsigned long glTexturePretouchGeneration()
+{
+    return __atomic_load_n(&sTexturePretouchGen, __ATOMIC_ACQUIRE);
 }
 
 static inline int glTextureMemoMode()

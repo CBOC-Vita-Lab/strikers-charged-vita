@@ -166,6 +166,11 @@ void MarkerWrite() {
     sceIoClose(fd);
 }
 volatile int g_markerSet = 0;
+// Even = watch idle, odd = 3 ms spin active (single-counter seqlock avoids Busy/Seq TOCTOU; Carbon #4 HIGH #3).
+volatile uint32_t g_core3WatchSeq = 0;
+
+extern "C" uint32_t NpVitaCore3WatchSeq(void) { return __atomic_load_n(&g_core3WatchSeq, __ATOMIC_ACQUIRE); }
+extern "C" int NpVitaCore3WatchBusy(void) { return (NpVitaCore3WatchSeq() & 1u) != 0 ? 1 : 0; }
 
 uint64_t SelfRunClocks() {
     SceKernelThreadInfo info;
@@ -196,12 +201,16 @@ int Core3WatchMain(SceSize, void*) {
         }
         // int26b (real-Vita 6402/6404 logs): sceKernelGetThreadInfo().runClocks is only flushed for the current
         // thread on a context switch; an uninterrupted 3 ms spin read r1 - r0 == 0 ("0 %") and falsely evicted core 3.
+        // v2.1 Wave 3 (Carbon #4 HIGH #3): even/odd seqlock around the 3 ms spin so np_jobs skips lane 3 during the spell
+        // and never blames lane 3 for a watch-induced preemption.
+        __atomic_add_fetch(&g_core3WatchSeq, 1u, __ATOMIC_ACQ_REL);   // becomes odd (active)
         sceKernelDelayThread(1);
         const uint64_t r0 = SelfRunClocks(), w0 = sceKernelGetSystemTimeWide();
         while (sceKernelGetSystemTimeWide() - w0 < 3000) {}
         const uint64_t w1 = sceKernelGetSystemTimeWide();
         sceKernelDelayThread(1);
         const uint64_t r1 = SelfRunClocks();
+        __atomic_add_fetch(&g_core3WatchSeq, 1u, __ATOMIC_RELEASE);   // becomes even (idle)
         const uint64_t wallUs = w1 > w0 ? (w1 - w0) : 0;
         if (r1 < r0 || (r1 == r0 && wallUs >= 2000 && ++zeroStreak <= 2)) {
             static bool zeroWarned = false;
@@ -587,6 +596,15 @@ int PinCurrentThread(Role role, bool log) {
                      result >= 0 ? "ok" : "REFUSED", static_cast<unsigned>(result));
     }
     return result;
+}
+
+void ClearCore3MarkerOnExit() {
+#if defined(__vita__)
+    if (__atomic_exchange_n(&g_markerSet, 0, __ATOMIC_ACQ_REL)) {
+        sceIoRemove(kCore3Marker);
+        std::fprintf(stderr, "[vita] fourth core: launch marker removed on clean exit\n");
+    }
+#endif
 }
 
 void LogPlan() {

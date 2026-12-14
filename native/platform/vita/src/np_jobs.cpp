@@ -63,6 +63,9 @@ struct alignas(64) Worker {
     std::atomic<bool> withdrawn{false};    // (core3x15) the lane left at start (core 3 refused or not open): the pool does not count on it
 };
 
+extern "C" int NpVitaCore3WatchBusy(void) __attribute__((weak));   // vita_threads.cpp (v2.1 Wave 3)
+extern "C" uint32_t NpVitaCore3WatchSeq(void) __attribute__((weak));
+
 struct Pool {
     bool started = false;
     uint32_t lanes = 1;
@@ -282,9 +285,15 @@ void* WorkerMain(void* arg) {
         const uint64_t t0 = NowUs();
         w.startedUs.store(t0, std::memory_order_relaxed);
         ApplyFpscr(g_jobFpscr);
-        if (w.core == 3) g_core3InJob.store(1, std::memory_order_relaxed);
+        if (w.core == 3) {
+            g_core3InJob.store(1, std::memory_order_release);
+            std::atomic_signal_fence(std::memory_order_acq_rel);
+        }
         const uint64_t items = RunChunks(p, w.lane);
-        if (w.core == 3) g_core3InJob.store(0, std::memory_order_relaxed);
+        if (w.core == 3) {
+            std::atomic_signal_fence(std::memory_order_acq_rel);
+            g_core3InJob.store(0, std::memory_order_release);
+        }
         const uint64_t tEnd = NowUs();
         w.endUs.store(tEnd, std::memory_order_relaxed);   // (before finished: the caller reads it after the join)
         w.busyUs.fetch_add(tEnd - t0, std::memory_order_relaxed);
@@ -469,7 +478,7 @@ void NpJobsShutdown(void) {
 }
 
 uint32_t NpJobsLanes(void) { return g_pool.started ? g_pool.lanes : 1; }
-int NpJobsCore3Busy(void) { return g_core3InJob.load(std::memory_order_relaxed); }   // lane24 FIX-09: the lane on core 3 is inside a job
+int NpJobsCore3Busy(void) { return g_core3InJob.load(std::memory_order_acquire); }   // lane24 FIX-09: the lane on core 3 is inside a job
 int NpInJob(void) { return t_inJob; }
 
 static uint32_t ParallelForImpl(size_t count, size_t minPerLane, NpRangeFn fn, void* ctx, uint32_t avoidCores);
@@ -497,6 +506,9 @@ static uint32_t ParallelForImpl(size_t count, size_t minPerLane, NpRangeFn fn, v
     uint32_t nsel = 0;
     for (uint32_t i = 0; i + 1 < p.lanes && i < kMaxWorkers; ++i)
         if (avoidCores == 0 || !((avoidCores >> p.workers[i].core) & 1u)) sel[nsel++] = i;
+    // Carbon #4 HIGH #3: single seqlock snapshot before worker selection (odd = watch spin active; any change at join = overlapped).
+    const uint32_t watchSeq0 = NpVitaCore3WatchSeq ? NpVitaCore3WatchSeq() : 0u;
+    const bool watchBusy = (watchSeq0 & 1u) != 0;
     // (nxcpu25, MSC_JOBS_ORDER=core3first) the lane on the system core goes to the front of the call's workers while it is open; when it is given up, withdrawn, held or the core is lost it is left out (as the default
     // order drops it); a call that avoids core 3 does not have it in `sel` at all. Same worker, same rules; only which workers a call with work for fewer than every lane wakes changes.
     bool lane3Front = false;
@@ -514,7 +526,7 @@ static uint32_t ParallelForImpl(size_t count, size_t minPerLane, NpRangeFn fn, v
 #endif
         lane3Pos = pos;
         if (at < nsel) {
-            bool closed = p.lane3Off.load(std::memory_order_relaxed) || p.workers[p.lanes - 2].withdrawn.load(std::memory_order_relaxed) || !Core3Open();
+            bool closed = p.lane3Off.load(std::memory_order_relaxed) || p.workers[p.lanes - 2].withdrawn.load(std::memory_order_relaxed) || !Core3Open() || watchBusy;
 #if defined(NP_JOBS_C3FIRST_BREAK) && NP_JOBS_C3FIRST_BREAK == 2
             closed = false;
 #endif
@@ -534,7 +546,7 @@ static uint32_t ParallelForImpl(size_t count, size_t minPerLane, NpRangeFn fn, v
     if (byWork < use) use = byWork ? static_cast<uint32_t>(byWork) : 1;
     // (core3x15) the lane on the system core is the last one: a call that has work for every lane uses it while it is open, a smaller call never does; given up, withdrawn, lost or held: one lane fewer
     const bool useLane3 = !lane3Front && p.lane3 && use == nsel + 1 && nsel > 0 && sel[nsel - 1] == p.lanes - 2;
-    if (useLane3 && (p.lane3Off.load(std::memory_order_relaxed) || p.workers[p.lanes - 2].withdrawn.load(std::memory_order_relaxed) || !Core3Open())) use = nsel;
+    if (useLane3 && (p.lane3Off.load(std::memory_order_relaxed) || p.workers[p.lanes - 2].withdrawn.load(std::memory_order_relaxed) || !Core3Open() || watchBusy)) use = nsel;
     const bool lane3Called = (useLane3 && use == nsel + 1) || (lane3Front && use >= lane3Pos + 2);
     if (use <= 1) { p.serialFallbacks.fetch_add(1, std::memory_order_relaxed); t_inJob = 1; fn(ctx, 0, count, 0); t_inJob = 0; return 1; }
     // One producer, not re-entrant: a call from inside a job, or while another thread's call is
@@ -646,13 +658,16 @@ static uint32_t ParallelForImpl(size_t count, size_t minPerLane, NpRangeFn fn, v
             const uint64_t e = w3.endUs.load(std::memory_order_relaxed);
             const unsigned late = e > t1 ? static_cast<unsigned>(e - t1) : 0u;
             ++p.lane3Calls;
-            if (late > p.lane3LateUsMax) p.lane3LateUsMax = late;
-            const NpVitaCore3::LaneGuard::Result gr = p.lane3Guard.Report(late);
-            if (gr != NpVitaCore3::LaneGuard::kOk) ++p.lane3Late;
-            if (gr == NpVitaCore3::LaneGuard::kRetire) {
-                p.lane3Off.store(true, std::memory_order_relaxed);
-                std::fprintf(stderr, "[jobs] core 3 lane given up: the caller waited for it more than %u us on %d calls in a window of %d (latest %u us, longest %llu us): jobs go on with %u lane(s) for the rest of the session\n",
-                             p.lane3Guard.SlowUs(), NpVitaCore3::kSlowLimit, NpVitaCore3::kWindow, late, static_cast<unsigned long long>(p.lane3LateUsMax), p.lanes - 1);
+            const bool watchTicked = NpVitaCore3WatchSeq && NpVitaCore3WatchSeq() != watchSeq0;
+            if (!watchTicked) {
+                if (late > p.lane3LateUsMax) p.lane3LateUsMax = late;
+                const NpVitaCore3::LaneGuard::Result gr = p.lane3Guard.Report(late);
+                if (gr != NpVitaCore3::LaneGuard::kOk) ++p.lane3Late;
+                if (gr == NpVitaCore3::LaneGuard::kRetire) {
+                    p.lane3Off.store(true, std::memory_order_relaxed);
+                    std::fprintf(stderr, "[jobs] core 3 lane given up: the caller waited for it more than %u us on %d calls in a window of %d (latest %u us, longest %llu us): jobs go on with %u lane(s) for the rest of the session\n",
+                                 p.lane3Guard.SlowUs(), NpVitaCore3::kSlowLimit, NpVitaCore3::kWindow, late, static_cast<unsigned long long>(p.lane3LateUsMax), p.lanes - 1);
+                }
             }
         }
     }
