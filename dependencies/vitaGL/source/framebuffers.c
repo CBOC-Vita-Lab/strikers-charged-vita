@@ -911,6 +911,10 @@ void glBlitNamedFramebuffer(GLuint readFramebuffer, GLuint drawFramebuffer, GLin
 	
 	// Set fragment texture to read framebuffer bound color attachment
 	SceGxmTexture *tex = readFramebuffer ? &read_fb->tex->gxm_tex : &gxm_color_surfaces[display_read_mode == GL_BACK ? gxm_back_buffer_index : gxm_front_buffer_index].backgroundTex;
+#ifndef TEXTURES_SPEEDHACK
+	if (readFramebuffer && read_fb->tex)
+		read_fb->tex->last_frame = vgl_framecount;
+#endif
 	if (filter == GL_LINEAR) {
 		vglSetTexMagFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
 		vglSetTexMinFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);

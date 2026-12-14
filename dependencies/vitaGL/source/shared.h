@@ -895,6 +895,7 @@ typedef struct {
 	uint16_t slot;
 	GLboolean dirty;
 	GLboolean is_glsl;
+	GLboolean force_fp32;
 	binds_map semantics;
 #ifdef HAVE_GLSL_TEXTURE_SIZE
 	glsl_samplers_info sized_samplers[SCE_GXM_MAX_TEXTURE_UNITS];
@@ -1108,6 +1109,8 @@ extern uint8_t ffp_vertex_num_params;
 // Internal runtime shader compiler settings
 extern int32_t compiler_fastmath;
 extern int32_t compiler_fastprecision;
+extern int32_t compiler_frag_fastprecision;
+extern int32_t compiler_frag_fastint;
 extern int32_t compiler_fastint;
 extern shark_opt compiler_opts;
 

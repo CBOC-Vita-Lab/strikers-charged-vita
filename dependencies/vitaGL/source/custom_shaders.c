@@ -24,6 +24,9 @@
 #define _GNU_SOURCE
 #include <string.h>
 #include "shared.h"
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#endif
 #include "utils/glsl_utils.h"
 #include "utils/geom_fix.h" // 0059
 #include "utils/shacccg_paramquery.h"
@@ -385,6 +388,8 @@ typedef union {
 int32_t compiler_fastmath = GL_TRUE;
 int32_t compiler_fastprecision = GL_FALSE;
 int32_t compiler_fastint = GL_TRUE;
+int32_t compiler_frag_fastprecision = 0; // v2.1 (Galaxy 0047): fragment-only fastprecision
+int32_t compiler_frag_fastint = 0; // v2.1 (Galaxy 0047): fragment-only fastint
 shark_opt compiler_opts = SHARK_OPT_FAST;
 
 GLuint cur_program = 0; // Current in use custom program (0 = No custom program)
@@ -426,6 +431,10 @@ typedef struct {
 	void *vptr;
 	uint8_t *changed; // 1.3: the program's unif_changed[2] (vertex, fragment): set by every write of a value
 	uniform_type type;
+	SceGxmParameterType param_type;
+	SceGxmParameterType frag_param_type;
+	uint8_t param_comps;
+	uint8_t frag_param_comps;
 	uint8_t sampler_index;
 } uniform;
 
@@ -511,6 +520,7 @@ typedef struct {
 	// be26 (vglSetDrawCaches uni_reuse 2): the last VGL_UNI_HIST copies of each default uniform buffer: their ring addresses, generations (0: empty), and the bytes they held (hdata, VGL_UNI_HIST slots of the buffer size, made at the first copy)
 	void *unif_hptr[2][VGL_UNI_HIST];
 	uint32_t unif_hgen[2][VGL_UNI_HIST];
+	uint32_t unif_htag[2][VGL_UNI_HIST];
 	uint8_t *unif_hdata[2];
 	uint32_t unif_hsize[2];
 	uint8_t unif_hnext[2];
@@ -536,10 +546,32 @@ static inline __attribute__((always_inline)) void frag_memo_add(program *p, SceG
 	p->memo_fprog[p->memo_next] = f;
 	p->memo_next = (p->memo_next + 1) % VGL_FRAG_MEMO;
 }
-// be26: are the n bytes at a and b equal? 32 bytes a step (words, one branch a step; newlib's memcmp spends ten instructions on four bytes). n is a multiple of 4 (sizes of uniform buffers).
+// be26 + v2.1 (Galaxy 0052): NEON 64-byte/16-byte bitwise uniform-history compare.
 static inline __attribute__((always_inline)) int uni_hist_eq(const void *a, const void *b, uint32_t n) {
 	const uint32_t *x = (const uint32_t *)a, *y = (const uint32_t *)b;
 	uint32_t w = n >> 2;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+	while (w >= 16) {
+		const uint32x4_t d0 = veorq_u32(vld1q_u32(x), vld1q_u32(y)), d1 = veorq_u32(vld1q_u32(x + 4), vld1q_u32(y + 4));
+		const uint32x4_t d2 = veorq_u32(vld1q_u32(x + 8), vld1q_u32(y + 8)), d3 = veorq_u32(vld1q_u32(x + 12), vld1q_u32(y + 12));
+		const uint32x4_t d = vorrq_u32(vorrq_u32(d0, d1), vorrq_u32(d2, d3));
+		const uint32x2_t m = vorr_u32(vget_low_u32(d), vget_high_u32(d));
+		if (vget_lane_u32(m, 0) | vget_lane_u32(m, 1))
+			return 0;
+		x += 16;
+		y += 16;
+		w -= 16;
+	}
+	while (w >= 4) {
+		const uint32x4_t d = veorq_u32(vld1q_u32(x), vld1q_u32(y));
+		const uint32x2_t m = vorr_u32(vget_low_u32(d), vget_high_u32(d));
+		if (vget_lane_u32(m, 0) | vget_lane_u32(m, 1))
+			return 0;
+		x += 4;
+		y += 4;
+		w -= 4;
+	}
+#else
 	while (w >= 8) {
 		if ((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3]) | (x[4] ^ y[4]) | (x[5] ^ y[5]) | (x[6] ^ y[6]) | (x[7] ^ y[7]))
 			return 0;
@@ -547,18 +579,35 @@ static inline __attribute__((always_inline)) int uni_hist_eq(const void *a, cons
 		y += 8;
 		w -= 8;
 	}
+#endif
 	while (w--) {
 		if (*x++ != *y++)
 			return 0;
 	}
+	const uint32_t rem = n & 3u;
+	if (rem) {
+		const uint8_t *xb = (const uint8_t *)x, *yb = (const uint8_t *)y;
+		for (uint32_t i = 0; i < rem; i++) {
+			if (xb[i] != yb[i])
+				return 0;
+		}
+	}
 	return 1;
+}
+static inline __attribute__((always_inline)) uint32_t uni_hist_tag(const void *buf, uint32_t n) {
+	const uint32_t *w = (const uint32_t *)buf;
+	const uint32_t nwords = n >> 2;
+	if (!nwords)
+		return 0;
+	return w[0] ^ (w[nwords >> 1] * 2654435761u) ^ (w[nwords - 1] * 2246822519u);
 }
 // be26 (uni_reuse 2): the ring address of a copy of this program's stage `st` (0 vertex, 1 fragment) made in this generation that holds exactly the n bytes at buf, or NULL.
 static inline __attribute__((always_inline)) void *uni_hist_find(program *p, int st, const void *buf, uint32_t n) {
 	if (!p->unif_hdata[st] || p->unif_hsize[st] != n || (vgl_uni_hist_cap && n > vgl_uni_hist_cap))
 		return NULL;
+	const uint32_t tag = uni_hist_tag(buf, n);
 	for (int i = 0; i < VGL_UNI_HIST; i++) {
-		if (p->unif_hgen[st][i] == vgl_unif_gen && uni_hist_eq(p->unif_hdata[st] + (size_t)i * n, buf, n))
+		if (p->unif_hgen[st][i] == vgl_unif_gen && p->unif_htag[st][i] == tag && uni_hist_eq(p->unif_hdata[st] + (size_t)i * n, buf, n))
 			return p->unif_hptr[st][i];
 	}
 	return NULL;
@@ -576,6 +625,7 @@ static inline __attribute__((always_inline)) void uni_hist_add(program *p, int s
 		p->unif_hsize[st] = n;
 		vgl_uni_hist_bytes += n * VGL_UNI_HIST;
 		vgl_memset(p->unif_hgen[st], 0, sizeof(p->unif_hgen[st]));
+		vgl_memset(p->unif_htag[st], 0, sizeof(p->unif_htag[st]));
 		p->unif_hnext[st] = 0;
 	}
 	if (p->unif_hsize[st] != n)
@@ -584,6 +634,7 @@ static inline __attribute__((always_inline)) void uni_hist_add(program *p, int s
 	vgl_fast_memcpy(p->unif_hdata[st] + (size_t)i * n, buf, n);
 	p->unif_hptr[st][i] = ring;
 	p->unif_hgen[st][i] = vgl_unif_gen;
+	p->unif_htag[st][i] = uni_hist_tag(buf, n);
 	p->unif_hnext[st] = (uint8_t)((i + 1) % VGL_UNI_HIST);
 }
 static inline __attribute__((always_inline)) void uni_hist_free(program *p) {
@@ -596,6 +647,7 @@ static inline __attribute__((always_inline)) void uni_hist_free(program *p) {
 		p->unif_hsize[st] = 0;
 		p->unif_hnext[st] = 0;
 		vgl_memset(p->unif_hgen[st], 0, sizeof(p->unif_hgen[st]));
+		vgl_memset(p->unif_htag[st], 0, sizeof(p->unif_htag[st]));
 	}
 }
 static inline __attribute__((always_inline)) void program_caches_reset(program *p) {
@@ -764,7 +816,8 @@ GLboolean vglGetUniformShadow(GLuint prog, GLint location, void **vptr, void **f
 	uniform *u = (uniform *)get_uniform_from_ptr(location, &offs);
 	if (offs != 0 || !u || u->type != UNIFORM_DATA || !u->ptr)
 		return GL_FALSE;
-	if (sceGxmProgramParameterGetType(u->ptr) != SCE_GXM_PARAMETER_TYPE_F32 || sceGxmProgramParameterGetComponentCount(u->ptr) != 4)
+	if ((u->vptr && (u->param_type != SCE_GXM_PARAMETER_TYPE_F32 || u->param_comps != 4)) ||
+		(u->fptr && (u->frag_param_type != SCE_GXM_PARAMETER_TYPE_F32 || u->frag_param_comps != 4)))
 		return GL_FALSE;
 	uint32_t room = sceGxmProgramParameterGetArraySize(u->ptr) * 16;
 	if (!room)
@@ -1098,7 +1151,227 @@ static GLboolean load_shader_cache(SceUID f, shader *s, GLboolean bindings) {
 	vgl_free(buf);
 	return ok;
 }
+
+// Strictly read-only cache lookup (tries fname, then fname.bak without mutating the filesystem; safe outside vgl_compiler_lock).
+static GLboolean load_shader_cache_ro(const char *fname, shader *s, GLboolean bindings) {
+	if (!fname || !fname[0])
+		return GL_FALSE;
+	if (load_shader_cache(sceIoOpen(fname, SCE_O_RDONLY, 0777), s, bindings))
+		return GL_TRUE;
+	char backup[260];
+	int n = snprintf(backup, sizeof(backup), "%s.bak", fname);
+	if (n > 0 && (size_t)n < sizeof(backup)) {
+		if (load_shader_cache(sceIoOpen(backup, SCE_O_RDONLY, 0777), s, bindings))
+			return GL_TRUE;
+	}
+	return GL_FALSE;
+}
+
+// v2.1: 2-strike SceShaccCg crash sentinel (called only under vgl_compiler_enter() on uncached compiles).
+// Strike 1 marks the key suspect and retries with SHARK_OPT_SAFE + FP32; Strike 2 permanently blacklists it.
+#define VGL_SENTINEL_BAD_MAX 64
+static GLboolean vgl_sentinel_ready = GL_FALSE;
+static char vgl_sentinel_bad[VGL_SENTINEL_BAD_MAX][17];
+static int vgl_sentinel_bad_n = 0;
+static char vgl_sentinel_suspect[17] = {0};
+
+static GLboolean vgl_is_hex16(const char *p) {
+	for (int i = 0; i < 16; i++) {
+		char c = p[i];
+		if (!((c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f')))
+			return GL_FALSE;
+	}
+	return GL_TRUE;
+}
+
+static int vgl_sentinel_read_key(const char *path, char out[17]) {
+	SceUID f = sceIoOpen(path, SCE_O_RDONLY, 0777);
+	if (f < 0)
+		return 0;
+	char buf[32];
+	int n = sceIoRead(f, buf, sizeof(buf) - 1);
+	sceIoClose(f);
+	if (n < 16 || !vgl_is_hex16(buf))
+		return 0;
+	memcpy(out, buf, 16);
+	out[16] = 0;
+	return 1;
+}
+
+static void vgl_sentinel_write_key(const char *path, const char key[17]) {
+	SceUID f = sceIoOpen(path, SCE_O_CREAT | SCE_O_WRONLY | SCE_O_TRUNC, 0777);
+	if (f < 0 && vgl_shader_cache_path[0]) {
+		sceIoMkdir(vgl_shader_cache_path, 0777);
+		f = sceIoOpen(path, SCE_O_CREAT | SCE_O_WRONLY | SCE_O_TRUNC, 0777);
+	}
+	if (f >= 0) {
+		sceIoWrite(f, key, 16);
+		(void)sceIoSyncByFd(f, 0);
+		sceIoClose(f);
+	}
+}
+
+static void vgl_sentinel_init_locked(void) {
+	if (vgl_sentinel_ready || !vgl_shader_cache_path[0])
+		return;
+	vgl_sentinel_ready = GL_TRUE;
+	char p_bad[280], p_comp[280], p_susp[280];
+	snprintf(p_bad, sizeof(p_bad), "%s/GXM_BAD", vgl_shader_cache_path);
+	snprintf(p_comp, sizeof(p_comp), "%s/GXM_COMPILING", vgl_shader_cache_path);
+	snprintf(p_susp, sizeof(p_susp), "%s/GXM_SUSPECT", vgl_shader_cache_path);
+	SceUID fb = sceIoOpen(p_bad, SCE_O_RDONLY, 0777);
+	if (fb >= 0) {
+		char buf[1200];
+		int n = sceIoRead(fb, buf, sizeof(buf) - 1);
+		sceIoClose(fb);
+		if (n > 0) {
+			buf[n] = 0;
+			char *q = buf;
+			while (*q && vgl_sentinel_bad_n < VGL_SENTINEL_BAD_MAX) {
+				while (*q == '\n' || *q == '\r' || *q == ' ') q++;
+				if (!*q) break;
+				char *eol = q;
+				while (*eol && *eol != '\n' && *eol != '\r') eol++;
+				if ((eol - q) >= 16 && vgl_is_hex16(q)) {
+					memcpy(vgl_sentinel_bad[vgl_sentinel_bad_n], q, 16);
+					vgl_sentinel_bad[vgl_sentinel_bad_n][16] = 0;
+					vgl_sentinel_bad_n++;
+				}
+				q = eol;
+			}
+		}
+	}
+	vgl_sentinel_read_key(p_susp, vgl_sentinel_suspect);
+	char crashed[17];
+	if (vgl_sentinel_read_key(p_comp, crashed)) {
+		sceIoRemove(p_comp);
+		if (vgl_sentinel_suspect[0] && memcmp(vgl_sentinel_suspect, crashed, 16) == 0) {
+			sceIoRemove(p_susp);
+			vgl_sentinel_suspect[0] = 0;
+			if (vgl_sentinel_bad_n < VGL_SENTINEL_BAD_MAX) {
+				memcpy(vgl_sentinel_bad[vgl_sentinel_bad_n++], crashed, 17);
+				SceUID fa = sceIoOpen(p_bad, SCE_O_CREAT | SCE_O_WRONLY | SCE_O_APPEND, 0777);
+				if (fa >= 0) {
+					char line[18];
+					memcpy(line, crashed, 16);
+					line[16] = '\n';
+					sceIoWrite(fa, line, 17);
+					(void)sceIoSyncByFd(fa, 0);
+					sceIoClose(fa);
+				}
+			}
+			vgl_log("[vitaGL] 2-strike shader blacklist: %s (skipped on future boots)\n", crashed);
+		} else {
+			memcpy(vgl_sentinel_suspect, crashed, 17);
+			vgl_sentinel_write_key(p_susp, crashed);
+			vgl_log("[vitaGL] 1-strike shader suspect: %s (retrying once with SAFE+FP32)\n", crashed);
+		}
+	}
+}
+
+static GLboolean vgl_sentinel_key_from_fname(const char *fname, char out[17]) {
+	if (!fname)
+		return GL_FALSE;
+	const char *slash = strrchr(fname, '/');
+	const char *base = slash ? slash + 1 : fname;
+	if (strlen(base) < 16 || !vgl_is_hex16(base))
+		return GL_FALSE;
+	memcpy(out, base, 16);
+	out[16] = 0;
+	return GL_TRUE;
+}
+
+static GLboolean vgl_sentinel_is_bad_locked(const char key[17]) {
+	for (int i = 0; i < vgl_sentinel_bad_n; i++) {
+		if (memcmp(vgl_sentinel_bad[i], key, 16) == 0)
+			return GL_TRUE;
+	}
+	return GL_FALSE;
+}
+
+static GLboolean vgl_sentinel_is_suspect_locked(const char key[17]) {
+	return (vgl_sentinel_suspect[0] && memcmp(vgl_sentinel_suspect, key, 16) == 0) ? GL_TRUE : GL_FALSE;
+}
+
+static void vgl_sentinel_begin_locked(const char key[17]) {
+	if (!vgl_shader_cache_path[0])
+		return;
+	char p_comp[280];
+	snprintf(p_comp, sizeof(p_comp), "%s/GXM_COMPILING", vgl_shader_cache_path);
+	vgl_sentinel_write_key(p_comp, key);
+}
+
+static void vgl_sentinel_end_locked(const char key[17], GLboolean succeeded) {
+	if (!vgl_shader_cache_path[0])
+		return;
+	char p_comp[280];
+	snprintf(p_comp, sizeof(p_comp), "%s/GXM_COMPILING", vgl_shader_cache_path);
+	sceIoRemove(p_comp);
+	if (succeeded && vgl_sentinel_suspect[0] && memcmp(vgl_sentinel_suspect, key, 16) == 0) {
+		char p_susp[280];
+		snprintf(p_susp, sizeof(p_susp), "%s/GXM_SUSPECT", vgl_shader_cache_path);
+		sceIoRemove(p_susp);
+		vgl_sentinel_suspect[0] = 0;
+	}
+}
 #endif
+
+// v2.1 (Galaxy 0047): retry SceShaccCg on 7203 spill warning, then fall back to SHARK_OPT_SAFE + FP32 (fastmath=0, fastprec=0, fastint=0).
+static const SceGxmProgram *vgl_shark_compile_with_retry(const char *src, uint32_t *out_size, shark_type stype, int32_t use_fp, int32_t use_fi, GLboolean safe_only) {
+	if (!src || !out_size)
+		return NULL;
+	const uint32_t src_len = (uint32_t)strlen(src);
+	const SceGxmProgram *output = NULL;
+	if (!safe_only) {
+		*out_size = src_len;
+		output = shark_compile_shader_extended(src, out_size, stype, compiler_opts, compiler_fastmath, use_fp, use_fi);
+		if (output && *out_size)
+			return output;
+	}
+
+	static const char kDisable7203[] = "#pragma warning (disable:7203)\n";
+	const GLboolean has_pragma = strncmp(src, kDisable7203, sizeof(kDisable7203) - 1) == 0;
+	const char *retry_src = src;
+	uint32_t retry_len = src_len;
+	char *prefixed = NULL;
+	if (!has_pragma) {
+		retry_len = src_len + (uint32_t)(sizeof(kDisable7203) - 1);
+		prefixed = (char *)vglMalloc(retry_len + 1);
+		if (prefixed) {
+			vgl_fast_memcpy(prefixed, kDisable7203, sizeof(kDisable7203) - 1);
+			vgl_fast_memcpy(prefixed + sizeof(kDisable7203) - 1, src, src_len + 1);
+			retry_src = prefixed;
+		} else {
+			retry_len = src_len;
+		}
+	}
+
+	if (!safe_only && prefixed && compiler_opts != SHARK_OPT_SAFE) {
+#ifdef HAVE_SHARK_LOG
+		if (shark_log) {
+			vgl_free(shark_log);
+			shark_log = NULL;
+		}
+#endif
+		shark_clear_output();
+		*out_size = retry_len;
+		output = shark_compile_shader_extended(retry_src, out_size, stype, compiler_opts, compiler_fastmath, use_fp, use_fi);
+	}
+	if ((!output || !*out_size) && (safe_only || compiler_opts != SHARK_OPT_SAFE || compiler_fastmath || use_fp || use_fi || prefixed)) {
+#ifdef HAVE_SHARK_LOG
+		if (shark_log) {
+			vgl_free(shark_log);
+			shark_log = NULL;
+		}
+#endif
+		shark_clear_output();
+		*out_size = retry_len;
+		output = shark_compile_shader_extended(retry_src, out_size, stype, SHARK_OPT_SAFE, 0, 0, 0);
+	}
+	if (prefixed)
+		vgl_free(prefixed);
+	return (output && *out_size) ? output : NULL;
+}
 
 #ifdef HAVE_SHADER_CACHE
 #define vgl_compile_shader(shd, sv) compile_shader(shd, sv, fname, fname_len)
@@ -1119,11 +1392,28 @@ static inline __attribute__((always_inline)) void compile_shader(shader *s, GLbo
 	if (s->prog || !s->source)
 		return;
 	shader candidate = {0};
-	// vitaShaRK reads *size as the length of the source text and writes the program's size back into it: it must go in as the
-	// source length (a zero here gave the compiler an empty file, "fatal internal error on line -1", for every fresh compile).
-	candidate.size = (uint32_t)strlen((const char *)s->source);
+	const GLboolean is_frag = (s->type == GL_FRAGMENT_SHADER || s->type == GL_CG_FRAGMENT_SHADER_EXT);
+	const GLboolean force_fp32 = s->force_fp32;
+	const int32_t use_fp = (is_frag && !force_fp32) ? (compiler_fastprecision || compiler_frag_fastprecision) : 0;
+	const int32_t use_fi = force_fp32 ? 0 : (is_frag ? (compiler_fastint || compiler_frag_fastint) : compiler_fastint);
+	GLboolean safe_only = GL_FALSE;
+#ifdef HAVE_SHADER_CACHE
+	char sent_key[17];
+	const GLboolean have_sent = vgl_sentinel_key_from_fname(cache_fname, sent_key);
+	if (have_sent) {
+		vgl_sentinel_init_locked();
+		if (vgl_sentinel_is_bad_locked(sent_key))
+			goto done;
+		safe_only = vgl_sentinel_is_suspect_locked(sent_key);
+		vgl_sentinel_begin_locked(sent_key);
+	}
+#endif
 	// The compiler owns its output. Do not publish it or clobber the source length.
-	const SceGxmProgram *output = shark_compile_shader_extended((const char *)s->source, &candidate.size, s->type == GL_FRAGMENT_SHADER ? SHARK_FRAGMENT_SHADER : SHARK_VERTEX_SHADER, compiler_opts, compiler_fastmath, compiler_fastprecision, compiler_fastint);
+	const SceGxmProgram *output = vgl_shark_compile_with_retry((const char *)s->source, &candidate.size, is_frag ? SHARK_FRAGMENT_SHADER : SHARK_VERTEX_SHADER, use_fp, use_fi, safe_only);
+#ifdef HAVE_SHADER_CACHE
+	if (have_sent)
+		vgl_sentinel_end_locked(sent_key, (output && candidate.size) ? GL_TRUE : GL_FALSE);
+#endif
 	if (output && candidate.size) {
 		SceGxmProgram *res = (SceGxmProgram *)vglMalloc(candidate.size);
 		if (!res)
@@ -1244,6 +1534,12 @@ static int vgl_async_cached(GLenum type, uint64_t hash, const char *fname) {
 	}
 	if (sceIoGetstat(fname, &st) >= 0 && st.st_size > 0)
 		return 1;
+	{
+		char backup[260];
+		int nb = snprintf(backup, sizeof(backup), "%s.bak", fname);
+		if (nb > 0 && (size_t)nb < sizeof(backup) && sceIoGetstat(backup, &st) >= 0 && st.st_size > 0)
+			return 1;
+	}
 	SceUID f = vgl_open_seed(type == GL_VERTEX_SHADER ? "v" : "f", (uint8_t)(hash >> 56), hash);
 	if (f >= 0) {
 		sceIoClose(f);
@@ -1287,6 +1583,7 @@ int vglCompileShaderToCache(GLenum type, const char *const *parts, int count) {
 	if (!s.source)
 		return 0;
 	s.size = size;
+	s.force_fp32 = (strstr(s.source, "VGL_FP32") != NULL) ? GL_TRUE : GL_FALSE;
 	if (vgl_async_cached(type, hash, fname)) {
 		vgl_free(s.source);
 		return 2;
@@ -1298,11 +1595,29 @@ int vglCompileShaderToCache(GLenum type, const char *const *parts, int count) {
 		vgl_free(s.source);
 		return -2;
 	}
+	char sent_key[17];
+	const GLboolean have_sent = vgl_sentinel_key_from_fname(fname, sent_key);
+	GLboolean safe_only = GL_FALSE;
+	if (have_sent) {
+		vgl_sentinel_init_locked();
+		if (vgl_sentinel_is_bad_locked(sent_key)) {
+			vgl_compiler_leave();
+			vgl_free(s.source);
+			return 0;
+		}
+		safe_only = vgl_sentinel_is_suspect_locked(sent_key);
+	}
 	glsl_translator_process(&s);
 	shader candidate = {0};
 	candidate.type = type;
-	candidate.size = (uint32_t)strlen((const char *)s.source);
-	const SceGxmProgram *output = shark_compile_shader_extended((const char *)s.source, &candidate.size, type == GL_FRAGMENT_SHADER ? SHARK_FRAGMENT_SHADER : SHARK_VERTEX_SHADER, compiler_opts, compiler_fastmath, compiler_fastprecision, compiler_fastint);
+	const GLboolean is_frag = (type == GL_FRAGMENT_SHADER || type == GL_CG_FRAGMENT_SHADER_EXT);
+	const int32_t use_fp = (is_frag && !s.force_fp32) ? (compiler_fastprecision || compiler_frag_fastprecision) : 0;
+	const int32_t use_fi = s.force_fp32 ? 0 : (is_frag ? (compiler_fastint || compiler_frag_fastint) : compiler_fastint);
+	if (have_sent)
+		vgl_sentinel_begin_locked(sent_key);
+	const SceGxmProgram *output = vgl_shark_compile_with_retry((const char *)s.source, &candidate.size, is_frag ? SHARK_FRAGMENT_SHADER : SHARK_VERTEX_SHADER, use_fp, use_fi, safe_only);
+	if (have_sent)
+		vgl_sentinel_end_locked(sent_key, (output && candidate.size) ? GL_TRUE : GL_FALSE);
 	if (output && candidate.size) {
 		SceGxmProgram *res = (SceGxmProgram *)vglMalloc(candidate.size);
 		if (res) {
@@ -2557,10 +2872,14 @@ void shark_log_cb(const char *msg, shark_log_level msg_level, int line) {
 }
 #endif
 
-static inline __attribute__((always_inline)) float *get_uniform_alias_data_ptr(uniform *src, uint32_t cnt, const char *name) {
+static inline __attribute__((always_inline)) float *get_uniform_alias_data_ptr(uniform *src, uint32_t cnt, const char *name, SceGxmParameterType *frag_type, uint8_t *frag_comps) {
 	for (int i = 0; i < cnt; i++) {
 		uniform *u = &src[i];
 		if (!strcmp(name, sceGxmProgramParameterGetName(u->ptr))) {
+			if (frag_type)
+				*frag_type = u->param_type;
+			if (frag_comps)
+				*frag_comps = u->param_comps;
 			return u->fptr;
 		}
 	}
@@ -2596,6 +2915,13 @@ void vglSetupRuntimeShaderCompiler(shark_opt opt_level, int32_t use_fastmath, in
 	compiler_fastmath = use_fastmath;
 	compiler_fastprecision = use_fastprecision;
 	compiler_fastint = use_fastint;
+}
+
+void vglSetupRuntimeShaderCompilerFrag(shark_opt opt_level, int32_t use_fastmath, int32_t frag_fastprecision, int32_t frag_fastint) {
+	compiler_opts = opt_level;
+	compiler_fastmath = use_fastmath;
+	compiler_frag_fastprecision = frag_fastprecision ? 1 : 0;
+	compiler_frag_fastint = frag_fastint ? 1 : 0;
 }
 
 GLuint glCreateShader(GLenum shaderType) {
@@ -2765,6 +3091,7 @@ void glShaderSource(GLuint handle, GLsizei count, const GLchar *const *string, c
 	vgl_free(s->source);
 	s->source = source;
 	s->size = size;
+	s->force_fp32 = (strstr(source, "VGL_FP32") != NULL) ? GL_TRUE : GL_FALSE;
 }
 
 void glShaderBinary(GLsizei count, const GLuint *handles, GLenum binaryFormat, const void *binary, GLsizei length) {
@@ -2812,7 +3139,7 @@ void glCompileShader(GLuint handle) {
 			return;
 		}
 	}
-	if (load_shader_cache(sceIoOpen(fname, SCE_O_RDONLY, 0777), s, GL_FALSE) ||
+	if (load_shader_cache_ro(fname, s, GL_FALSE) ||
 		load_shader_cache(vgl_open_seed(s->type == GL_VERTEX_SHADER ? "v" : "f", subdir_hash, hash), s, GL_FALSE)) {
 		vgl_free(s->source);
 		s->source = NULL;
@@ -2821,6 +3148,18 @@ void glCompileShader(GLuint handle) {
 #endif
 
 	vgl_compiler_enter(); // 1.3 ASYNC_SHADERS (0027): the translator's and the compiler's state are global
+#ifdef HAVE_SHADER_CACHE
+	{
+		char sent_key[17];
+		if (vgl_sentinel_key_from_fname(fname, sent_key)) {
+			vgl_sentinel_init_locked();
+			if (vgl_sentinel_is_bad_locked(sent_key)) {
+				vgl_compiler_leave();
+				return;
+			}
+		}
+	}
+#endif
 	if (s->is_glsl) {
 		glsl_translator_process(s);
 	}
@@ -3234,7 +3573,7 @@ static void link_program_untimed(GLuint progr) {
 			const void *pb = vgl_shader_pack_lookup ? vgl_shader_pack_lookup(0, hash, &psz) : NULL;
 			if (pb)
 				unserialize_shader((void *)pb, psz, p->vshader, GL_TRUE);
-			if (!p->vshader->prog && !load_shader_cache(sceIoOpen(vert_fname, SCE_O_RDONLY, 0777), p->vshader, GL_TRUE))
+			if (!p->vshader->prog && !load_shader_cache_ro(vert_fname, p->vshader, GL_TRUE))
 				load_shader_cache(vgl_open_seed("v", subdir_hash, hash), p->vshader, GL_TRUE);
 		}
 		if (!p->fshader->prog) {
@@ -3245,11 +3584,12 @@ static void link_program_untimed(GLuint progr) {
 			const void *pb = vgl_shader_pack_lookup ? vgl_shader_pack_lookup(1, hash, &psz) : NULL;
 			if (pb)
 				unserialize_shader((void *)pb, psz, p->fshader, GL_TRUE);
-			if (!p->fshader->prog && !load_shader_cache(sceIoOpen(frag_fname, SCE_O_RDONLY, 0777), p->fshader, GL_TRUE))
+			if (!p->fshader->prog && !load_shader_cache_ro(frag_fname, p->fshader, GL_TRUE))
 				load_shader_cache(vgl_open_seed("f", subdir_hash, hash), p->fshader, GL_TRUE);
 		}
 #endif
 		if (!p->vshader->prog || !p->fshader->prog) {
+			vgl_compiler_enter();
 			if (p->vshader->is_glsl || p->fshader->is_glsl) {
 				glsl_translator_set_process(p->vshader, p->fshader);
 			}
@@ -3265,6 +3605,7 @@ static void link_program_untimed(GLuint progr) {
 #endif
 				vgl_compile_shader(p->fshader, GL_TRUE);
 			}
+			vgl_compiler_leave();
 		}
 
 		if (!p->vshader->prog || !p->fshader->prog) {
@@ -3350,6 +3691,10 @@ static void link_program_untimed(GLuint progr) {
 				uniform *u = &p->frag_uniforms[j++];
 				u->ptr = param;
 				u->type = sceGxmProgramParameterIsSamplerCube(param) ? UNIFORM_CUBE_SAMPLER : UNIFORM_SAMPLER;
+				u->param_type = sceGxmProgramParameterGetType(param);
+				u->frag_param_type = u->param_type;
+				u->param_comps = (uint8_t)sceGxmProgramParameterGetComponentCount(param);
+				u->frag_param_comps = u->param_comps;
 				u->sampler_index = 0;
 				p->frag_texunits[texunit_idx - 1] = u;
 #ifdef HAVE_GLSL_TEXTURE_SIZE
@@ -3375,6 +3720,10 @@ static void link_program_untimed(GLuint progr) {
 				u->changed = p->unif_changed;
 				u->fptr = (uint8_t *)p->unif_fbuffer + sceGxmProgramParameterGetResourceIndex(param) * 4;
 				u->type = UNIFORM_DATA;
+				u->param_type = sceGxmProgramParameterGetType(param);
+				u->frag_param_type = u->param_type;
+				u->param_comps = (uint8_t)sceGxmProgramParameterGetComponentCount(param);
+				u->frag_param_comps = u->param_comps;
 #ifdef HAVE_GLSL_TEXTURE_SIZE
 				u->sampler = NULL;
 				const char *pname = sceGxmProgramParameterGetName(param);
@@ -3468,6 +3817,10 @@ static void link_program_untimed(GLuint progr) {
 				uniform *u = &p->vert_uniforms[j++];
 				u->ptr = param;
 				u->type = sceGxmProgramParameterIsSamplerCube(param) ? UNIFORM_CUBE_SAMPLER : UNIFORM_SAMPLER;
+				u->param_type = sceGxmProgramParameterGetType(param);
+				u->frag_param_type = u->param_type;
+				u->param_comps = (uint8_t)sceGxmProgramParameterGetComponentCount(param);
+				u->frag_param_comps = u->param_comps;
 				u->sampler_index = 0;
 				p->vert_texunits[texunit_idx - 1] = u;
 			} else if (cat == SCE_GXM_PARAMETER_CATEGORY_UNIFORM && sceGxmProgramParameterGetContainerIndex(param) == UBOS_NUM) {
@@ -3476,9 +3829,13 @@ static void link_program_untimed(GLuint progr) {
 				uniform *u = &p->vert_uniforms[j++];
 				u->ptr = param;
 				u->type = UNIFORM_DATA;
+				u->param_type = sceGxmProgramParameterGetType(param);
+				u->frag_param_type = u->param_type;
+				u->param_comps = (uint8_t)sceGxmProgramParameterGetComponentCount(param);
+				u->frag_param_comps = u->param_comps;
 				u->vptr = (uint8_t *)p->unif_vbuffer + sceGxmProgramParameterGetResourceIndex(param) * 4;
 				u->changed = p->unif_changed;
-				u->fptr = get_uniform_alias_data_ptr(p->frag_uniforms, p->frag_uniforms_num, sceGxmProgramParameterGetName(param));
+				u->fptr = get_uniform_alias_data_ptr(p->frag_uniforms, p->frag_uniforms_num, sceGxmProgramParameterGetName(param), &u->frag_param_type, &u->frag_param_comps);
 			}
 			ptr += 4;
 		}
@@ -3691,39 +4048,52 @@ GLint glGetUniformLocation(GLuint prog, const GLchar *name) {
 }
 
 #define vgl_fill_uniform_data(p, type, size, count) { \
+	const SceGxmParameterType dst_type = u->param_type; \
+	const SceGxmParameterType frag_type = u->frag_param_type; \
 	if (count == 1 && size >= 1 && size <= 4 && offs == 0 && (type == SCE_GXM_PARAMETER_TYPE_F32 || type == SCE_GXM_PARAMETER_TYPE_S32)) { \
-		const SceGxmParameterType dst_type = sceGxmProgramParameterGetType(u->ptr); \
-		if (dst_type == type) { \
-			if (u->vptr) { \
-				__builtin_memcpy(u->vptr, p, size * sizeof(uint32_t)); \
-				u->changed[0] = 1; \
-				dirty_shader_vert_unifs = GL_TRUE; \
-			} \
-			if (u->fptr) { \
-				__builtin_memcpy(u->fptr, p, size * sizeof(uint32_t)); \
-				u->changed[1] = 1; \
-				dirty_shader_frag_unifs = GL_TRUE; \
-			} \
-		} else { \
-			if (u->vptr) { \
-				vglSetUniformData(u->vptr, dst_type, offs, count, size, p, type); \
-				u->changed[0] = 1; \
-				dirty_shader_vert_unifs = GL_TRUE; \
-			} \
-			if (u->fptr) { \
-				vglSetUniformData(u->fptr, dst_type, offs, count, size, p, type); \
-				u->changed[1] = 1; \
-				dirty_shader_frag_unifs = GL_TRUE; \
-			} \
-		} \
-	} else { \
 		if (u->vptr) { \
-			vglSetUniformData(u->vptr, sceGxmProgramParameterGetType(u->ptr), offs, count, size, p, type); \
+			if (dst_type == type && u->param_comps == (uint8_t)(size)) \
+				__builtin_memcpy(u->vptr, p, size * sizeof(uint32_t)); \
+			else \
+				vglSetUniformData(u->vptr, dst_type, offs, count, size, p, type); \
 			u->changed[0] = 1; \
 			dirty_shader_vert_unifs = GL_TRUE; \
 		} \
 		if (u->fptr) { \
-			vglSetUniformData(u->fptr, sceGxmProgramParameterGetType(u->ptr), offs, count, size, p, type); \
+			if (frag_type == type && u->frag_param_comps == (uint8_t)(size)) \
+				__builtin_memcpy(u->fptr, p, size * sizeof(uint32_t)); \
+			else \
+				vglSetUniformData(u->fptr, frag_type, offs, count, size, p, type); \
+			u->changed[1] = 1; \
+			dirty_shader_frag_unifs = GL_TRUE; \
+		} \
+	} else if (type == SCE_GXM_PARAMETER_TYPE_F32 && size == 4 && count > 0 && (dst_type == SCE_GXM_PARAMETER_TYPE_F32 || frag_type == SCE_GXM_PARAMETER_TYPE_F32)) { \
+		const uint32_t bytes = (uint32_t)count * 16u; \
+		const uint32_t byte_offs = (uint32_t)offs * 16u; \
+		if (u->vptr) { \
+			if (dst_type == SCE_GXM_PARAMETER_TYPE_F32 && u->param_comps == 4) \
+				vgl_fast_memcpy((uint8_t *)u->vptr + byte_offs, p, bytes); \
+			else \
+				vglSetUniformData(u->vptr, dst_type, offs, count, size, p, type); \
+			u->changed[0] = 1; \
+			dirty_shader_vert_unifs = GL_TRUE; \
+		} \
+		if (u->fptr) { \
+			if (frag_type == SCE_GXM_PARAMETER_TYPE_F32 && u->frag_param_comps == 4) \
+				vgl_fast_memcpy((uint8_t *)u->fptr + byte_offs, p, bytes); \
+			else \
+				vglSetUniformData(u->fptr, frag_type, offs, count, size, p, type); \
+			u->changed[1] = 1; \
+			dirty_shader_frag_unifs = GL_TRUE; \
+		} \
+	} else { \
+		if (u->vptr) { \
+			vglSetUniformData(u->vptr, dst_type, offs, count, size, p, type); \
+			u->changed[0] = 1; \
+			dirty_shader_vert_unifs = GL_TRUE; \
+		} \
+		if (u->fptr) { \
+			vglSetUniformData(u->fptr, frag_type, offs, count, size, p, type); \
 			u->changed[1] = 1; \
 			dirty_shader_frag_unifs = GL_TRUE; \
 		} \

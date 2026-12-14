@@ -694,8 +694,12 @@ void glDepthMask(GLboolean flag) {
 	}
 #endif
 
+	const GLboolean normalized = flag ? GL_TRUE : GL_FALSE;
+	if (normalized == depth_mask_state)
+		return;
+
 	// Set current in use depth mask and invoking a depth write mode update
-	depth_mask_state = flag;
+	depth_mask_state = normalized;
 	change_depth_write((depth_mask_state && depth_test_state) ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
 }
 

@@ -32,7 +32,7 @@ bool AlphaTrivialOn() {
 }
 
 int FsHalfMode() {
-    const int m = static_cast<int>(VGX_KNOB([] { const long v = EnvInt("MSC_VGX_FS_HALF", 0); return v == 1 || v == 2 ? static_cast<int>(v) : 0; }()));
+    const int m = static_cast<int>(VGX_KNOB([] { const long v = EnvInt("MSC_VGX_FS_HALF", 0); return v >= 1 && v <= 3 ? static_cast<int>(v) : 0; }()));
     return m;
 }
 bool Tex2dOn() {
@@ -596,6 +596,11 @@ bool FsHalfEligible(const FsKey& k) {
     if (usual < 0.0f || usual > 1.0f / 255.0f) return false;
     return FsHalfBound(k, -4.0157f, 4.0118f) <= 4.0f / 255.0f;
 }
+bool FsHalfEligibleBroad(const FsKey& k) {
+    if (k.zfreeze) return false;
+    const float usual = FsHalfBound(k, 0.0f, 1.0f);
+    return usual >= 0.0f && usual <= 8.0f / 255.0f;
+}
 
 namespace {
 struct Rng { float lo, hi; };
@@ -796,7 +801,8 @@ bool HsrProvenOn() {
 FsKey ShaderSwitchKey(const FsKey& k) {
     FsKey r = k;
     const int half = FsHalfMode();
-    if (half && FsHalfEligible(k)) r.prec = static_cast<uint8_t>(r.prec | FSP_HALF | (half == 2 ? FSP_HALFVAR : 0));
+    const bool halfOk = (half == 3) ? FsHalfEligibleBroad(k) : (half && FsHalfEligible(k));
+    if (halfOk) r.prec = static_cast<uint8_t>(r.prec | FSP_HALF | (half == 2 ? FSP_HALFVAR : 0));
     if (Tex2dOn()) r.prec |= FSP_TEX2;
     if (FsTrimOn()) r.prec |= FSP_TRIM;
     const int canon = TevCanonMode();
@@ -826,46 +832,47 @@ std::string CLit(float v) {
 }
 CV CNum(float v) { CV r; r.c = true; r.v = v; return r; }
 CV CVar(const std::string& s) { CV r; r.s = s; return r; }
-std::string CText(const CV& a, bool col) { return a.c ? (col ? "vec3(" + CLit(a.v) + ")" : CLit(a.v)) : a.s; }
-CV CMul(const CV& x, const CV& y, bool col) {
+std::string CLitH(float v, bool hf) { return hf ? ("HF(" + CLit(v) + ")") : CLit(v); }
+std::string CText(const CV& a, bool col, bool hf = false) { return a.c ? (col ? (hf ? "HV3(" : "vec3(") + CLit(a.v) + ")" : CLitH(a.v, hf)) : a.s; }
+CV CMul(const CV& x, const CV& y, bool col, bool hf = false) {
     if ((x.c && x.v == 0.0f) || (y.c && y.v == 0.0f)) return CNum(0.0f);
     if (x.c && y.c) return CNum(x.v * y.v);
     if (x.c && x.v == 1.0f) return y;
     if (y.c && y.v == 1.0f) return x;
-    if (x.c) return CVar("(" + y.s + " * " + CLit(x.v) + ")");
-    if (y.c) return CVar("(" + x.s + " * " + CLit(y.v) + ")");
+    if (x.c) return CVar("(" + y.s + " * " + CLitH(x.v, hf) + ")");
+    if (y.c) return CVar("(" + x.s + " * " + CLitH(y.v, hf) + ")");
     (void)col;
     return CVar("(" + x.s + " * " + y.s + ")");
 }
-CV CAdd(const CV& x, const CV& y, bool col) {
+CV CAdd(const CV& x, const CV& y, bool col, bool hf = false) {
     if (x.c && x.v == 0.0f) return y;
     if (y.c && y.v == 0.0f) return x;
     if (x.c && y.c) return CNum(x.v + y.v);
-    if (x.c) return CVar("(" + y.s + " + " + CLit(x.v) + ")");
-    if (y.c) return CVar("(" + x.s + " + " + CLit(y.v) + ")");
+    if (x.c) return CVar("(" + y.s + " + " + (hf ? CText(x, col, true) : CLit(x.v)) + ")");
+    if (y.c) return CVar("(" + x.s + " + " + (hf ? CText(y, col, true) : CLit(y.v)) + ")");
     (void)col;
     return CVar("(" + x.s + " + " + y.s + ")");
 }
-CV CSub(const CV& x, const CV& y, bool col) {   // x - y
+CV CSub(const CV& x, const CV& y, bool col, bool hf = false) {   // x - y
     if (y.c && y.v == 0.0f) return x;
     if (x.c && y.c) return CNum(x.v - y.v);
-    if (y.c) return CVar("(" + x.s + " - " + CLit(y.v) + ")");
+    if (y.c) return CVar("(" + x.s + " - " + (hf ? CText(y, col, true) : CLit(y.v)) + ")");
     if (x.c && x.v == 0.0f) return CVar("(-" + y.s + ")");
-    if (x.c) return CVar("(" + CText(x, col) + " - " + y.s + ")");
+    if (x.c) return CVar("(" + CText(x, col, hf) + " - " + y.s + ")");
     return CVar("(" + x.s + " - " + y.s + ")");
 }
 bool CSame(const CV& x, const CV& y) { return x.c ? (y.c && x.v == y.v) : (!y.c && x.s == y.s); }
-CV CMix(const CV& a, const CV& b, const CV& c, bool col) {
+CV CMix(const CV& a, const CV& b, const CV& c, bool col, bool hf = false) {
     if (c.c && c.v == 0.0f) return a;
     if (c.c && c.v == 1.0f) return b;
     if (CSame(a, b)) return a;
 #ifdef VGX_TEV_CANON_BREAK
-    if (a.c && a.v == 0.0f) return CMul(a, c, col);   // (the deliberate break of run_tev_canon_test.sh: mix(0, b, c) taken for 0 * c)
+    if (a.c && a.v == 0.0f) return CMul(a, c, col, hf);   // (the deliberate break of run_tev_canon_test.sh: mix(0, b, c) taken for 0 * c)
 #endif
-    if (a.c && a.v == 0.0f) return CMul(b, c, col);
-    if (b.c && b.v == 0.0f) return CMul(a, CSub(CNum(1.0f), c, col), col);
-    if (a.c && b.c) return CAdd(a, CMul(c, CNum(b.v - a.v), col), col);
-    return CVar("mix(" + CText(a, col) + ", " + CText(b, col) + ", " + CText(c, col) + ")");
+    if (a.c && a.v == 0.0f) return CMul(b, c, col, hf);
+    if (b.c && b.v == 0.0f) return CMul(a, CSub(CNum(1.0f), c, col, hf), col, hf);
+    if (a.c && b.c) return CAdd(a, CMul(c, CNum(b.v - a.v), col, hf), col, hf);
+    return CVar("mix(" + CText(a, col, hf) + ", " + CText(b, col, hf) + ", " + CText(c, col, hf) + ")");
 }
 } // namespace
 
@@ -874,7 +881,8 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
     src.tevInitMask = 15;
     uint8_t texMask = 0;
     bool usesCol[2] = {false, false};
-    const bool canonOn = (k.prec & (FSP_CANON | FSP_CANON2)) != 0 && (k.prec & FSP_HALF) == 0;   // (the half forms keep their text)
+    // v2.1: vitaGL now provides all 10 vglMul(half) overloads, so TEV_CANON=1/2 runs simultaneously with FSP_HALF.
+    const bool canonOn = (k.prec & (FSP_CANON | FSP_CANON2)) != 0;
     const int canonMode = !canonOn ? 0 : ((k.prec & FSP_CANON2) ? 2 : 1);
     const bool trim = (k.prec & (FSP_TRIM | FSP_CANON | FSP_CANON2)) != 0;   // (the canon form includes the trim)
     FsTrimInfo ti;
@@ -1046,7 +1054,7 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
                 case 9: return CVar("tex.aaa");
                 case 10: return CVar("ras.rgb");
                 case 11: return CVar("ras.aaa");
-                case 14: return CVar(KonstColor(st.kcsel));
+                case 14: return CVar(hf ? ("HV3(" + KonstColor(st.kcsel) + ")") : KonstColor(st.kcsel));
                 default: return CNum(0.0f);
                 }
             };
@@ -1057,26 +1065,29 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
                 if (a < 4) return CVar(std::string(RegName(a)) + ".a");
                 if (a == 4) return CVar("tex.a");
                 if (a == 5) return CVar("ras.a");
-                if (a == 6) return CVar(KonstAlpha(st.kasel));
+                if (a == 6) return CVar(hf ? ("HF(" + KonstAlpha(st.kasel) + ")") : KonstAlpha(st.kasel));
                 return CNum(0.0f);
             };
             auto Part = [&](uint32_t reg, bool color, const Rng& res, const FsTrimClamp& act) {
                 const char* const name = color ? "rc" : "ra";
-                const char* const type = color ? "vec3" : "float";
-                if (res.lo == res.hi) { o("    %s %s = %s;\n", type, name, CText(CNum(res.lo), color).c_str()); return; }
+                const char* const type = color ? V3 : F1;
+                if (res.lo == res.hi) { o("    %s %s = %s;\n", type, name, CText(CNum(res.lo), color, hf).c_str()); return; }
                 const uint32_t bias = bits(reg, 16, 2), minus = bits(reg, 18, 1), clampOn = bits(reg, 19, 1), scale = bits(reg, 20, 2);
                 CV A, B, C, D;
                 if (color) { A = colArg(0); B = colArg(1); C = colArg(2); D = colArg(3); }
                 else { A = alpArg(0); B = alpArg(1); C = alpArg(2); D = alpArg(3); }
-                const CV m = CMix(A, B, C, color);
-                CV r = minus ? CSub(D, m, color) : CAdd(D, m, color);
-                if (bias) r = CAdd(r, CNum(bias == 1 ? 0.5f : -0.5f), color);
+                const CV m = CMix(A, B, C, color, hf);
+                CV r = minus ? CSub(D, m, color, hf) : CAdd(D, m, color, hf);
+                if (bias) r = CAdd(r, CNum(bias == 1 ? 0.5f : -0.5f), color, hf);
                 static const float kS[4] = {1.0f, 2.0f, 4.0f, 0.5f};
-                r = CMul(r, CNum(kS[scale]), color);
-                o("    %s %s = %s;\n", type, name, CText(r, color).c_str());
+                r = CMul(r, CNum(kS[scale]), color, hf);
+                o("    %s %s = %s;\n", type, name, CText(r, color, hf).c_str());
                 if (!(act.lo && act.hi)) {
                     if (act.lo) o("    %s = max(%s, %s(%s));\n", name, name, type, clampOn ? "0.0" : "-4.0157");
                     else if (act.hi) o("    %s = min(%s, %s(%s));\n", name, name, type, clampOn ? "1.0" : "4.0118");
+                } else if (hf) {
+                    if (clampOn) o("    %s = clamp(%s, %s(0.0), %s(1.0));\n", name, name, type, type);
+                    else o("    %s = clamp(%s, %s(-4.0157), %s(4.0118));\n", name, name, type, type);
                 } else if (clampOn) o("    %s = clamp(%s, 0.0, 1.0);\n", name, name);
                 else o("    %s = clamp(%s, -4.0157, 4.0118);\n", name, name);
             };
@@ -1150,7 +1161,7 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
                     }
                     break;
                 }
-                if (scale == 3 && color) o("    vec3 rc = d + c * %s;\n", buf);
+                if (scale == 3 && color) o("    %s rc = d + c * %s;\n", V3, buf);
                 else o("    %s %s = %s + (%s ? %s : %s(0.0));\n", type, res, D, buf, C, type);
             }
             const FsTrimClamp act = trim ? (color ? ti.c[s] : ti.a[s]) : FsTrimClamp{};
@@ -1177,6 +1188,7 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
     if (trim && !ti.finC.lo && !ti.finC.hi && !ti.finA.lo && !ti.finA.hi) o("  vec4 fin = vec4(%s.rgb, %s.a);\n", RegName(bits(last.color, 22, 2)), RegName(bits(last.alpha, 22, 2)));   // (the deliberate break of run_fs_trim_test.sh)
     else
 #endif
+    // Galaxy r92 guardrail: always keep final [0,1] clamp under FSP_HALF so FP16 saturation never produces output speckles.
     if (hf) o("  vec4 fin = vec4(clamp(HV4(%s.rgb, %s.a), HV4(0.0), HV4(1.0)));\n", RegName(bits(last.color, 22, 2)), RegName(bits(last.alpha, 22, 2)));
     else if (trim && (k.prec & FSP_NOFC3) && !k.zfreeze) {
         // MSC_VGX_FINCLAMP=3: per part the side(s) the ranges leave open. Exact by the range proof (inputs in 0..1), so a draw of any blend keeps what it had

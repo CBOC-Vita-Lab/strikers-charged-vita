@@ -192,7 +192,7 @@ static inline __attribute__((always_inline)) void gpu_free_texture_data(texture 
 		}
 #endif
 #ifndef TEXTURES_SPEEDHACK
-		if (!was_dd && vgl_framecount - tex->last_frame > FRAME_PURGE_FREQ) {
+		if (!was_dd && (tex->last_frame == OBJ_NOT_USED || (vgl_framecount - tex->last_frame > FRAME_PURGE_FREQ))) {
 			vgl_free(tex->data);
 		} else
 #endif
@@ -203,7 +203,7 @@ static inline __attribute__((always_inline)) void gpu_free_texture_data(texture 
 	}
 	if (tex->palette_data != NULL) {
 #ifndef TEXTURES_SPEEDHACK
-		if (vgl_framecount - tex->last_frame > FRAME_PURGE_FREQ) {
+		if (!was_dd && (tex->last_frame == OBJ_NOT_USED || (vgl_framecount - tex->last_frame > FRAME_PURGE_FREQ))) {
 			vgl_free(tex->palette_data);
 		} else
 #endif

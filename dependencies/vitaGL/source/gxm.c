@@ -1505,6 +1505,10 @@ GLboolean scene_reset(void) {
 #endif
 			if (vgl_fg_on && active_write_fb->tex)
 				active_write_fb->tex->fg_rt_frame = vgl_framecount + 1; // 0034
+#ifndef TEXTURES_SPEEDHACK
+			if (active_write_fb->tex)
+				active_write_fb->tex->last_frame = vgl_framecount;
+#endif
 			vgl_mb_scene_begin(active_write_fb->depthbuffer_ptr, rt_applied); // 1.3 MASK_BG (tests.c)
 #ifdef HAVE_SHARED_RENDERTARGETS
 			render_target *fbo_rt = (render_target *)active_write_fb->target;

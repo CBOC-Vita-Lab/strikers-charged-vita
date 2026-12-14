@@ -781,8 +781,13 @@ void ShaderFileName(char* out, size_t n, const char* folder, uint64_t hash, unsi
 // A package whose key differs starts with an empty folder (the old one is left behind; it is
 // some hundred small files and can be deleted by hand).
 uint32_t CacheKeyOf(const char* vglId) {
+    int fragFp16 = 0;
+    if (const char* e = std::getenv("MSC_VITA_FRAG_FASTPREC"); e && *e) fragFp16 = std::atoi(e) != 0;
     char id[512];
-    std::snprintf(id, sizeof(id), "%s|%s|gen %u", vglId, kHostShaderAbi, static_cast<unsigned>(vgx::kShaderGenVersion));
+    if (fragFp16)
+        std::snprintf(id, sizeof(id), "%s|%s|gen %u|fp16=1", vglId, kHostShaderAbi, static_cast<unsigned>(vgx::kShaderGenVersion));
+    else
+        std::snprintf(id, sizeof(id), "%s|%s|gen %u", vglId, kHostShaderAbi, static_cast<unsigned>(vgx::kShaderGenVersion));
     uint32_t h = 2166136261u; // FNV-1a
     for (const char* c = id; *c; ++c) h = (h ^ static_cast<uint8_t>(*c)) * 16777619u;
     return h;
@@ -796,17 +801,9 @@ uint32_t CacheKeyOf(const char* vglId) {
 constexpr const char* kLegacyVglId = "vitaGL cdbba42-glb built with: -DHAVE_SHADER_CACHE -DSTORE_DEPTH_STENCIL -DSKIP_SPLASHSCREEN -DHAVE_SHARK_LOG -DLOG_ERRORS "
                                      "-DHAVE_SCRATCH_MEMORY -DSKIP_ERROR_HANDLING -DDRAW_SPEEDHACK uniform-ring-8MiB";
 const char* LegacyCacheKey() {
-    static char key[12] = "";
-    static bool done = false;
-    if (done) return key[0] ? key : nullptr;
-    done = true;
-    const char* a = std::strstr(MSC_VGL_ID, " built with: ");
-    const char* b = std::strstr(kLegacyVglId, " built with: ");
-    if (!a || !b || std::strcmp(a, b) != 0) return nullptr;
-    const uint32_t legacy = CacheKeyOf(kLegacyVglId);
-    if (legacy == CacheKeyOf(MSC_VGL_ID)) return nullptr;
-    std::snprintf(key, sizeof(key), "%08x", static_cast<unsigned>(legacy));
-    return key;
+    // v2.1 (9a14d17-v21-fp16): fragment shaders now compile with SceShaccCg fastprecision/fastint and vglMul(half).
+    // Never load pre-2.1 FP32 binaries under the new cache identity.
+    return nullptr;
 }
 const char* ShaderCacheFolder() {
     static char path[160] = "";
@@ -1870,6 +1867,14 @@ bool StartGl() {
     g_patcherBufKb = patcherBufKb;
     vglSetupShaderPatcher(patcherBufKb * 1024u, (patcherMib + 1) / 2 * 1024u * 1024u, (patcherMib + 1) / 2 * 1024u * 1024u);
     std::fprintf(stderr, "[vgx-vita] shader patcher buffer (video memory) %u KiB (MSC_VGL_PATCHER_BUF_KB)\n", patcherBufKb);
+    {
+        // v2.1: keep global SceShaccCg fastprecision/fastint OFF by default (0) so UVs, linear fog, alpha test, u_tev shadows,
+        // depth FX, and picture upscalers stay FP32; explicit half TEV math runs via MSC_VGX_FS_HALF=3 + vglMul(half).
+        int fragFp16 = 0;
+        if (const char* e = std::getenv("MSC_VITA_FRAG_FASTPREC"); e && *e) fragFp16 = std::atoi(e) != 0;
+        vglSetupRuntimeShaderCompilerFrag(SHARK_OPT_FAST, 1, fragFp16 ? 1 : 0, fragFp16 ? 1 : 0);
+        std::fprintf(stderr, "[vgx-vita] fragment shader compiler fastprecision=%d fastint=%d (MSC_VITA_FRAG_FASTPREC; explicit half TEV via MSC_VGX_FS_HALF)\n", fragFp16, fragFp16);
+    }
     vglSetupGarbageCollector(kGcPriority, VitaThreads::CoreMask(VitaThreads::kCollector | VitaThreads::kPlan));   // (MSC_VITA_CORE3_SEND=2: created on its plan core, moved by PinLibraryThreads)
     std::fprintf(stderr, "[vgx-vita] shader patcher pools %u / %u / %u MiB (MSC_VITA_PATCHER_MIB in env.txt changes the first), collector thread core mask 0x%X\n",
                  patcherMib, (patcherMib + 1) / 2, (patcherMib + 1) / 2, static_cast<unsigned>(VitaThreads::CoreMask(VitaThreads::kCollector)));
@@ -2112,7 +2117,7 @@ bool StartGl() {
     if (g_sharpenScale > 0.0f)
         std::fprintf(stderr, "[vgx-vita] sharpening follows the stretch of the picture: %.2f x sqrt(stretch - 1), at most %.2f, none within 3 %% of the screen's size (MSC_VITA_SHARPEN_SCALE)\n", g_sharpenScale, g_sharpenCap);
     std::fprintf(stderr, "[vgx-vita] picture to the screen: %s%s\n",
-                 g_upscaleMode == 0 ? "glBlitFramebuffer (MSC_VITA_UPSCALE=off)" : (g_upscaleMode == 1 ? "linear, through the picture shader" : (g_upscaleMode == 2 ? "sharp bilinear" : (g_upscaleMode == 3 ? "sharp bilinear + unsharp mask" : (g_upscaleMode == 6 ? "bilinear + three-fetch unsharp mask (fast)" : "bilinear + unsharp mask (smooth)")))),
+                 g_upscaleMode == 0 ? "glBlitFramebuffer (MSC_VITA_UPSCALE=off)" : (g_upscaleMode == 1 ? "linear, through the picture shader" : (g_upscaleMode == 2 ? "sharp bilinear" : (g_upscaleMode == 3 ? "sharp bilinear + unsharp mask" : (g_upscaleMode == 6 ? "bilinear + three-fetch unsharp mask (fast)" : (g_upscaleMode == 7 ? "combined (sharp+unsharp+smooth)" : "bilinear + unsharp mask (smooth)"))))),
                  g_upscaleMode >= 3 ? (" amount " + std::to_string(g_sharpen)).c_str() : "");
     // MSC_VITA_DISPLAY_BUFFERS=2 (23 Oct, console A/B only): double instead of vitaGL's triple buffering. One frame fewer can
     // wait in the display queue, so a GPU-bound scene shows each frame about one frame time sooner (input feels quicker), at the

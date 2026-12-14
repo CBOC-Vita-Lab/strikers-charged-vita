@@ -57,7 +57,7 @@ VGL_OPTS := $(if $(VGL_NO_DRAW_SPEEDHACK),$(filter-out -DDRAW_SPEEDHACK,$(VGL_BA
 #         (upstream turns the layout cache off when DRAW_SPEEDHACK is on) and so no MSC_VGX_ONESTREAM; compile-checked only, not recommended
 # 0052: add -DVGL_FINISH_NOSCENE to VGL_EXTRA_OPTS for glFinish that ends the open scene and waits with none open (upstream 74c5a4a; off by default, same shader cache identity).
 VGL_COMMIT := 9bf3e3f
-VGL_HASH := 9a14d17-glb
+VGL_HASH := 9a14d17-v21-fp16
 VGL_CFLAGS := -g -O3 -ffast-math -mtune=cortex-a9 -mfpu=neon -Wno-incompatible-pointer-types -Wno-stringop-overflow \
               -mfp16-format=ieee -DVGL_GIT_HASH='"$(VGL_COMMIT)-glb"' -I$(VGL)/source -I$(INCDIR) $(VGL_OPTS) \
               -DsceClibPrintf=msc_vgl_printf -w \

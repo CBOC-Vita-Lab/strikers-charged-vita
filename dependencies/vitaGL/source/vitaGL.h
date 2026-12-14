@@ -1398,6 +1398,8 @@ void vglSetupShaderPatcher(uint32_t buffer_mem_size, uint32_t vertex_usse_mem_si
 
 // Change optimizations configuration for the runtime shader compiler.
 void vglSetupRuntimeShaderCompiler(shark_opt opt_level, int32_t use_fastmath, int32_t use_fastprecision, int32_t use_fastint);
+// v2.1 (Galaxy 0047): fragment-only fastprecision/fastint (vertex shaders stay full-precision FP32).
+void vglSetupRuntimeShaderCompilerFrag(shark_opt opt_level, int32_t use_fastmath, int32_t frag_fastprecision, int32_t frag_fastint);
 
 // Load a precompiled gxp binary to a given shader handle
 void vglShaderGxpBinary(GLsizei count, const GLuint *handles, const void *binary, GLsizei length);

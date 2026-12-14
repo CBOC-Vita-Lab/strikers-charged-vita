@@ -400,8 +400,10 @@ int Apply(const char** names, int maxNames) {
                                                 {"MSC_CPU24_PART", "1"}, {"MSC_CPU24_TIGHTSTAT", "1"}, {"MSC_CPU24_NOTIFY", "1"},
                                                 // 1.3 defaults, emulator-checked; none timed on a console yet (tools/console-1.2 d1 and the fstrim1, vstrim1, upcombined, floorbake0, floorsheen0, pipeheavy0, gxmdirect runs).
                                                 // MSC_VGX_FS_TRIM / VS_TRIM need the 1.3 shader pack: without it each form is a cold compile that keeps heap (docs/TECHNICAL.md).
-                                                {"MSC_VGX_FS_TRIM", "1"}, {"MSC_VGX_VS_TRIM", "1"},
-                                                // (shader pack 16 holds these forms and the plain ones: =0 on either costs no compile)
+                                                {"MSC_VGX_FS_TRIM", "1"}, {"MSC_VGX_VS_TRIM", "2"},
+                                                // v2.1 Wave 2 (pack34): broad FP16 TEV (explicit half via vglMul(half), FP32 UVs/fog/uniforms/depth) + TEV_CANON=2 + vertex eye-depth fog.
+                                                {"MSC_VGX_FS_HALF", "3"}, {"MSC_VGX_FOGVTX", "2"},
+                                                // (shader pack 34 holds these forms: =0 on any switch turns it off cleanly)
                                                 {"MSC_VGX_TEV_CANON", "2"}, {"MSC_VGX_FINCLAMP", "3"},
                                                 // int32 (real-Vita 6474d: Vice 55.7 -> 58.2 eff_fps, 92.4% -> 97.0% @ 60 Hz, -1.03 ms GPU busy, 0 drops, zero visual change; pre-baked in pack31+):
                                                 // non-projective vec2 texcoords, omit unused v_col0 varyings, and hardware texture2DProj with safe z==0 guard.
