@@ -1689,9 +1689,7 @@ int ParticleSystem::RenderAllParticles(GLView* view)
                     rainK1 = proj.e[5] * 224.0f;
                     rainHull = true;
                     if (sModelOv > 0 && rh->radius > 0.0f && rh->radius < 1e6f) {   // (a NaN radius fails both)
-                        float cf = 0.0f;
-                        for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) cf += mCoord.e2[i][j] * mCoord.e2[i][j];
-                        ovOn = NpModelOvSetup(&ov, proj.e, v.e, sqrtf(cf), rh->radius);
+                        ovOn = NpModelOvSetup(&ov, proj.e, v.e, NpModelOvScale(mCoord.e2), rh->radius);
                         if (ovOn && sModelOvBreak) ov.r0 = 0.0f;   // test mutant (the picture proof must catch it): the sphere is a point
                         ovCull = sModelOv == 1;
                     }

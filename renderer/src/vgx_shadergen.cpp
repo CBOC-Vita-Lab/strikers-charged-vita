@@ -871,6 +871,7 @@ CV CMix(const CV& a, const CV& b, const CV& c, bool col) {
 
 void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
     Out o;
+    src.tevInitMask = 15;
     uint8_t texMask = 0;
     bool usesCol[2] = {false, false};
     const bool canonOn = (k.prec & (FSP_CANON | FSP_CANON2)) != 0 && (k.prec & FSP_HALF) == 0;   // (the half forms keep their text)
@@ -904,6 +905,17 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
                     const uint32_t a = bits(ca, 4 + i * 3, 3);
                     if (a < 4) ra[a] = true;
                 }
+        }
+        // At the start of the chain rc/ra are the incoming registers
+        // feeding live output. Keep both halves for compare stages:
+        // their alpha expressions can also read colour operands.
+        bool compare = false;
+        for (int i = 0; i < k.numStages; ++i)
+            compare |= bits(k.stage[i].color, 16, 2) == 3 || bits(k.stage[i].alpha, 16, 2) == 3;
+        if (!compare) {
+            src.tevInitMask = 0;
+            for (int i = 0; i < 4; ++i)
+                if (rc[i] || ra[i]) src.tevInitMask |= static_cast<uint8_t>(1u << i);
         }
     } else if (trim) FsTrimAnalyze(k, ti);
     const bool noDiscard = k.alphaTestOn && (k.pad & FSK_NODISCARD) != 0;   // MSC_VGX_DISCARD_BLEND (BuildFsKey decides; the bit is part of the key)

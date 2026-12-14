@@ -64,6 +64,11 @@ int main() {
     }
     {   // the render window
         RenderWin r;
+        r.Scene(960, 544, false, true);
+        r.Scene(960, 544, true, true);
+        r.Scene(960, 544, true, false);
+        r.Scene(768, 544, true, false);
+        r.Scene(960, 512, true, false);
         for (int i = 0; i < 100; ++i) r.Swap(1000.0 + i * 33.4, i % 10 == 0 ? 66.0f : 0.5f, i % 5 == 0 ? 12.0f : 0.0f, i % 2 ? 28.0f : -1.0f);
         Check(r.swaps == 100 && r.limiterWaits == 20 && r.gpu.n == 50, "render: swaps, limiter waits, timed GPU frames");
         Check(r.queue.max == 66.0f && r.queue.Percentile(0.95) == 66.0f && r.queue.Percentile(0.5) == 0.0f, "render: display-queue call median 0 ms, p95 and max 66 ms");
@@ -71,6 +76,8 @@ int main() {
         char line[800];
         r.Print(line, sizeof line, 4400.0, 100);
         Check(std::strstr(line, "limiter waited 20 times") && std::strstr(line, "(50 timed)"), "render: the line carries the counts");
+        Check(std::strstr(line, "live scene 960x544 2/4, direct 1") != nullptr, "render: scene resolution excludes nonplay and counts split sources");
+        Check(!r.liveNative && !r.liveCopies && !r.liveBlits, "render: fresh window starts with zero scene counts");
     }
     std::printf("%d failures\n", g_fail);
     return g_fail ? 1 : 0;

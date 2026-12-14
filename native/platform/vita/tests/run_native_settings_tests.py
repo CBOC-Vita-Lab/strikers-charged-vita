@@ -54,7 +54,7 @@ MUTANTS = [
     ('    {{"CONNECTION", {"CONNECTION", "CONEXIÓN", "CONNEXION"}, kRowOption},', '    {{"CORE PLAN", {"CONNECTION", "CONEXIÓN", "CONNEXION"}, kRowOption},', "CORE PLAN (SAFE START only) is in the game's menu"),
     ("    return Copy(NpText::In(g_language, NpSettings::GetOption(o).help[0]), out, cap);", "    return Copy(NpSettings::GetOption(o).help[0], out, cap);", "the help line is not translated"),
     ('{"DRAWING ONLY", {"DRAWING", "GRÁFICOS", "AFFICHAGE"}},', "", "GAME FIXES' value does not fit 24 characters in French"),
-    ('@S:{{"SMOOTH 60 (DEFAULT)", {}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}}};', '@S:{{"SMOOTH 60 (DEFAULT)", {}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}, {"45 FPS", {{"MSC_FPS", "45"}}}}};', "a 45 mode is offered"),
+    ('@S:{{"SMOOTH 60 (DEFAULT)", {}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}, {"NATIVE 60", {{"MSC_LOCK60", "2"}}}}};', '@S:{{"SMOOTH 60 (DEFAULT)", {}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}, {"45 FPS", {{"MSC_FPS", "45"}}}}};', "a 45 mode is offered"),
     ('@S:{"STICK ONLY", {{"MSC_TOUCH_SAVE", "0"}}}', '@S:{"STICK ONLY", {{"MSC_TOUCH_SAVE", "off"}}}', "the old TOUCH MEGA SAVE OFF does not read as STICK ONLY"),
     ('@S:    {"MSC_GAME_FIXES", "none",', '@S:    {"MSC_GAME_FIXES_X", "none",', "an obsolete value in the block is not ignored"),
     ('@S:{{"WITH MODERN", {}}, {"ON", {{"MSC_REAR_TOUCH", "1"}}}', '@S:{{"ON WHEN MODERN IS CHOSEN", {}}, {"ON", {{"MSC_REAR_TOUCH", "1"}}}', "REAR TOUCH's value does not fit 24 characters"),

@@ -119,7 +119,7 @@ struct Config {
     double holdSlowSecs = 5.0, holdSlowRate = 50.0, holdFastSecs = 2.0, holdFastRate = 36.0, holdGrace = 6.0;
     double holdUpFit = 0.97, holdUpOver = 0.06, holdProof = 8.0;   // (hold60b: 8 s, was 6: a climb is never within 8 s of the 30 -> 45 before it)
     int holdProofPics = 240;
-    double holdMin = 10.0, holdMax = 120.0;
+    double holdMin = 10.0, holdMax = 120.0, holdFirstMin = 0.0;   // Native 60 may lower only an unfailed first wait; retry waits retain the common 10/20/40... sequence.
     // wave 24 (pace24), both default off (MSC_LOCK60_FASTGRACE, MSC_HOLD60_WALLSIM):
     //   holdFastGrace: the 2 s fast window does not fall 60 inside the cut-in's grace unless the delivered rate is under holdPanicRate (a cut's 25-56 ms transient fills the 2 s window; the
     //                  slow window and the busy-core rules were already held back by the grace, this one was not).
@@ -778,10 +778,10 @@ public:
                         else { memmove(hFail_, hFail_ + 1, sizeof(double) * 7); hFail_[7] = f.now; }
                         ++hFails_;
                     }
-                    double wait = cfg_.holdMin;
+                    double wait = !failedTry && prev == 0 && cfg_.holdFirstMin > 0.0 ? cfg_.holdFirstMin : cfg_.holdMin;
                     for (int i = 0; i < prev && wait < cfg_.holdMax; ++i) wait *= 2.0;
                     if (wait > cfg_.holdMax) wait = cfg_.holdMax;
-                    // (a fall inside the cut-in's grace is the cut's transient: holdMin, never doubled, and it does not count as a failed try)
+                    // (a fall inside the cut-in's grace is the cut's transient: the initial wait, never doubled, and it does not count as a failed try)
                     stickyUntil_ = f.now + wait;
                     stickyOn_ = true;
                     stickyWait_ = wait;

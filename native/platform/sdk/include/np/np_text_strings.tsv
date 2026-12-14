@@ -43,10 +43,11 @@ OFF: a sharp background, no blur drawn; saves a little graphics time.	NO: fondo 
 CORE PLAN	PLAN DE NÚCLEOS	PLAN DES COEURS
 Which CPU core does which job. AUTO steps down after a failed start.	Qué núcleo de la CPU hace cada tarea. AUTO cambia de plan si falla.	Quel coeur du processeur fait quoi. AUTO se replie après un démarrage raté.
 Change it only if the game will not start: S is the safest. Next start.	Cámbialo solo si el juego no inicia: S es el más seguro. Próximo inicio.	Seulement si le jeu ne démarre pas: S est le plus sûr. Au redémarrage.
-SMOOTH 60 aims for 60 and gives way in heavy scenes. 30 LOCKED: always 30.	FLUIDO 60 busca 60 y cede en escenas pesadas. 30 FIJO: siempre 30.	FLUIDE 60 vise 60 et cède dans les scènes lourdes. 30 FIXE: toujours 30.
+60 fps target: SMOOTH 60 adjusts resolution. NATIVE 60 keeps 960x544.	Objetivo 60 FPS: FLUIDO 60 ajusta la resolución. NATIVO 60 fija 960x544.	Cible 60 i/s : FLUIDE 60 ajuste la résolution. NATIF 60 garde 960x544.
 SMOOTH 60 (DEFAULT)	FLUIDO 60 (PREDETERMINADO)	FLUIDE 60 (PAR DÉFAUT)
 SMOOTH 60	FLUIDO 60	FLUIDE 60
 30 LOCKED	30 FIJO	30 FIXE
+NATIVE 60	NATIVO 60	NATIF 60
 NEARBY PAIRING	EMPAREJAR CERCANO	APPAIRAGE PROCHE
 Two Vitas on NEARBY not finding each other? HOST on one, JOIN on the other.	¿Dos Vitas en CERCANO no se encuentran? CREAR en una, UNIRSE en la otra.	Deux Vita en PROCHE sans se trouver ? HÔTE sur l'une, REJOINDRE sur l'autre.
 How you aim Mega Saves: front touch, rear touch + Cross, or the stick only.	Cómo apuntas la superparada: táctil delantero, trasero + X o solo el stick.	Visée du méga arrêt: tactile avant, arrière + croix, ou le stick seul.

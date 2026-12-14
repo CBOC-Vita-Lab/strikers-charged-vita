@@ -320,6 +320,53 @@ int main(int argc, char** argv) {
         check(n.Now() == kTier60 && order && back60 > 30.0 && back60 < 90.0, "recovery: back at 60 within 60 s of the load easing, in order 30 -> 45 -> 60");
         check(o.Now() != kTier60, "recovery: the old tiers stay off 60 (the console's 75 % proof and the lanes' largest-of-three)");
     }
+    // Native 60 shortens only the initial cooldown; the already-running 240-picture proof remains the recovery gate.
+    {
+        auto recovery = [](double minWait, bool restoreAfterFall, bool failAgain) {
+            Config c = Config::Lock60Hold(); c.holdFirstMin = minWait < 10.0 ? minWait : 0.0;
+            Auto ctl(c);
+            FrameIn f; std::memset(&f, 0, sizeof f);
+            f.scene = 1; f.sceneClass = 0; f.costsValid = true; f.gameCore = 0; f.interval = 2.0 * R;
+            bool firstDown = false, firstUp = false;
+            int downCount = 0, upCount = 0;
+            double downAt = -1.0, upAt = -1.0;
+            double firstFailedWait = -1.0, secondFailedWait = -1.0;
+            for (int i = 0; i < 3000; ++i) {
+                f.now += f.interval;
+                const bool fit = firstDown && (failAgain
+                    ? (upCount == 0 || (upCount == 1 && downCount >= 2) || (upCount == 2 && downCount >= 3))
+                    : restoreAfterFall);
+                f.cpuMs[0] = 9.0; f.cpuMs[1] = 9.0; f.gpuMinMs = fit ? 10.0 : 21.0;
+                f.workMs = 9.0; f.feMs = 9.0; f.beMs = 9.0;
+                const Policy before = ctl.Current();
+                ctl.Frame(f);
+                const Policy after = ctl.Current();
+                if (before == kPolicy60 && after == kPolicy30) {
+                    ++downCount;
+                    if (!firstDown) { firstDown = true; downAt = f.now; }
+                    else if (failAgain && downCount == 2) firstFailedWait = ctl.HoldWait();
+                    else if (failAgain && downCount == 3) secondFailedWait = ctl.HoldWait();
+                    else if (!failAgain || downCount >= 4) break;
+                }
+                if (before == kPolicy30 && after == kPolicy60) {
+                    ++upCount;
+                    if (!firstUp) firstUp = true, upAt = f.now;
+                }
+            }
+            return std::vector<double>{downAt, upAt, ctl.HoldWait(), (double)ctl.HoldFails(), (double)ctl.Current(), firstFailedWait, secondFailedWait, f.now};
+        };
+        const Config common = Config::Lock60Hold();
+        const std::vector<double> baseline = recovery(common.holdMin, true, false);
+        const std::vector<double> native = recovery(8.0, true, false);
+        const std::vector<double> retry = recovery(8.0, true, true);
+        if (table) std::printf("recovery minimum wait: common %.0f s (return %.2f s after fall), Native 60 8 s (return %.2f s after fall); retry waits %.0f/%.0f/%.0f s, fails %.0f\n",
+                               common.holdMin, baseline[1] - baseline[0], native[1] - native[0], retry[5], retry[6], retry[2], retry[3]);
+        check(common.holdMin == 10.0, "common hold recovery keeps its 10 s minimum");
+        check(baseline[1] > baseline[0] && native[1] > native[0] && native[1] < baseline[1] - 1.0, "Native 60 resumes sooner after the full 240-picture fit proof");
+        const std::vector<double> sustained = recovery(8.0, false, false);
+        check(sustained[0] >= 0.0 && sustained[1] < 0.0 && sustained[4] == (double)kPolicy30 && sustained[7] - sustained[0] >= 30.0, "Native 60 does not retry sustained GPU overload for 30 s");
+        check(retry[3] >= 3.0 && retry[5] == 10.0 && retry[6] == 20.0 && retry[2] == 40.0, "failed Native 60 climbs retain the common 10/20/40 s retry sequence");
+    }
     // ---- 7. a load hovering at the edge (alternating 10 s at 52 and 10 s at 46 a second, decoupled): bounded changes ----
     {
         Sim n(true, true, 17);

@@ -1,4 +1,5 @@
 #include <GLES2/gl2.h>
+#include "../src/vgx_sharpramp.h"
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -120,6 +121,39 @@ void FloatPath(int mode, uint64_t hash) {
 }
 }
 
+// Exercise the actual backend clipping code alongside the presentation
+// stubs, including integer band borders and fractional viewport edges.
+static void CheckShadowBands() {
+    using namespace vgx;
+    using namespace vgx::backend;
+    const auto saved = g_efbH;
+    g_efbH = 448;
+    uint32_t seed = 1337;
+    auto draw = [&] (unsigned n) {
+        seed = 1664525u * seed + 1013904223u;
+        return (seed >> 8) % n;
+    };
+    for (unsigned i = 0; i < 50000; ++i) {
+        RenderState rs{};
+        rs.scX = draw(150); rs.scY = draw(100); rs.scW = 300 + draw(420); rs.scH = 180 + draw(340);
+        const double x = draw(900) - 100.0 + (i % 2 ? 0.0 : draw(401) / 401.0);
+        const double y = i % 4 ? draw(600) - 64.0 : 16.0 * draw(29);
+        const double r = x + draw(600) / (i % 3 ? 1.0 : 3.0);
+        const double b = y + (i % 2 ? draw(14) : draw(480));
+        const double box[4][2] = {{x, y}, {r, y}, {r, b}, {x, b}};
+        FcBands ref, fast;
+        FillPolyBands(box, 4, rs, ref, false);
+        FillRectBands(x, y, r, b, rs, fast);
+        Check(!std::memcmp(&ref, &fast, sizeof ref), "shadow box ledger matches polygon clip");
+        const double tri[3][2] = {{x, y}, {r, b}, {x + draw(300) / 17.0, y + 1.0}};
+        FcBands triRef, triFast;
+        FillPolyBands(tri, 3, rs, triRef, false);
+        FillPolyBands(tri, 3, rs, triFast, true);
+        Check(!std::memcmp(&triRef, &triFast, sizeof triRef), "shadow triangle ledger matches reference");
+    }
+    g_efbH = saved;
+}
+
 int main(int argc, char** argv) {
     setenv("MSC_VGX_WARM_HEAP_MIB", "44", 1);   // (the old absolute rule, explicit; the relative floor is in warm_spread.cpp)
     using namespace vgx;
@@ -137,6 +171,7 @@ int main(int argc, char** argv) {
         for (int mode = PIC_LINEAR; mode <= kPicSmoothPlain; ++mode) { Reset(); packPresent = false; Check(EnsurePictureProgram(mode), "baseline builder succeeds"); std::printf("mode=%d hash=%016llX\n", mode, static_cast<unsigned long long>(LastFragmentHash())); }
         Reset(); return 0;
     }
+    CheckShadowBands();
     const int modes[] = {PIC_UNSHARP, kPicSmoothPlain};
     [[maybe_unused]] const uint64_t halfHashes[] = {0x62207CC4A21190BCull, 0x094ADA8079ADDF26ull};
     const uint64_t floatHashes[] = {0x3D46CA1EE556CD70ull, 0x8BA91556042AA06Cull};
@@ -182,6 +217,35 @@ int main(int argc, char** argv) {
     Check(packQueries.empty(), "single-sample sharp never takes precision path");
     Reset(); FloatPath(PIC_LINEAR, 0x45B454E6C1B743A4ull);
     Check(packQueries.empty(), "linear picture never takes precision path");
+    {
+        const int oldW = g_rtW, oldH = g_rtH;
+        g_rtW = 960; g_rtH = 544;
+        SetPictureSize(960, 544);
+        auto native = [](float amount) { return CanBlitNativePicture(0, 0, 960, 544, PIC_COMBINED, amount); };
+        const bool plain = EnvInt("MSC_VGX_PPAA", 0) == 0;
+        Check(native(0.0f) == plain, "native COMBINED only bypasses the shader without PPAA");
+        for (int mode : {PIC_LINEAR, PIC_SHARP, PIC_UNSHARP, PIC_SMOOTH, PIC_FAST, PIC_CAS})
+            Check(!CanBlitNativePicture(0, 0, 960, 544, mode, 0.0f), "other filters retain their own present");
+        sharpramp::State ramp;
+        sharpramp::Step(ramp, 0.35f, 20);
+        for (int i = 1; i <= 20; ++i)
+            Check(native(sharpramp::Step(ramp, 0.0f, 20)) == (plain && i == 20), "complete the gain ramp before switching to the blit");
+        for (auto mask : {hunt::UPSKIP, hunt::UPSCALE}) {
+            g_huntMask = mask;
+            Check(!native(0.0f), "diagnostic arms still see a draw");
+        }
+        g_huntMask = 0;
+        SetPictureSize(726, 544);
+        Check(!native(0.0f), "4:3 resampling is not a point copy");
+        SetPictureSize(960, 544);
+        Check(PictureInset(PIC_COMBINED, 0, 0, 960, 544) == 0, "full-surface edges keep their texel centres");
+        Check(PictureInset(PIC_COMBINED, 0, 0, 958, 544) == 1 && PictureInset(PIC_COMBINED, 0, 1, 960, 543) == 1, "cropped copies retain guard texels");
+        Check(PictureInset(PIC_CAS, 0, 0, 960, 544) == 1 && PictureInset(PIC_FAST, 0, 0, 960, 544) == 1, "other filter footprints unchanged");
+        g_rtW = 768;
+        Check(!CanBlitNativePicture(0, 0, 768, 544, PIC_COMBINED, 0.0f), "never point-sample the lower rung");
+        Check(PictureInset(PIC_COMBINED, 0, 0, 768, 544) == 0, "the 768-wide rung preserves all 544 rows");
+        g_rtW = oldW; g_rtH = oldH;
+    }
     {   // 1.3 PIC_FAST: its own slot, no dependent coordinates in the fragment shader, no pack lookup
         Reset();
         auto* p = EnsurePictureProgram(PIC_FAST);

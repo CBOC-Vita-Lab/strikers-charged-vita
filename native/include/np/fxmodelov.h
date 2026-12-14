@@ -1,7 +1,7 @@
 // MSC_FX_MODEL_OFFVIEW (nxrain25): the test that leaves a model particle (The Dump's rain) out of the picture when its bounding sphere lies wholly beyond one side plane of the view's clip volume.
 // The same homogeneous test as np/fx.h NpFxOffView (clip x or y beyond +-w, with a margin of 2 % of |w|), applied to a sphere. Render only. A header so that a host test can run it.
 //   world position p (x, y, z, 1) -> clip x, y, w = clip[0..2][0..2] . p + clip[0..2][3]  (view stored for row vectors, projection for column vectors: clip_r = sum_i p_i * (sum_c P[r][c] * V[i][c]))
-//   sphere: centre p, radius r0 * |size| * 1.25 + 0.05, where r0 = (the model's largest vertex distance from its origin) * (Frobenius norm of the 3 x 3 part of the particle's coordinate matrix):
+//   sphere: centre p, radius r0 * |size| * 1.25 + 0.05, where r0 = (the model's largest vertex distance from its origin) * (upper bound on the coordinate matrix's 2-norm):
 //   the particle's matrix is mCoord * scale(size) * rotationZ, whose 3 x 3 part has 2-norm <= |size| * norm(mCoord) (a rotation has 2-norm 1; the 1.25 covers the sin/cos table).
 #ifndef NP_FXMODELOV_H
 #define NP_FXMODELOV_H
@@ -13,14 +13,36 @@ struct NpModelOv {
     float r0;
 };
 
-// P, V: the projection and view matrices as the game stores them (16 floats, e[]); coordFrob: the Frobenius norm of mCoord's 3 x 3 part; radius: the model's own. false: not usable (no culling).
-static inline bool NpModelOvSetup(NpModelOv* o, const float* P, const float* V, float coordFrob, float radius)
+static inline float NpModelOvDot3(const float* a, const float* b)
 {
-    if (!(radius > 0.0f && radius < 1e6f && coordFrob > 0.0f && coordFrob < 1e6f)) return false;
-    for (int r = 0; r < 3; ++r) {
-        const int pr = r == 2 ? 3 : r;   // clip x, clip y, clip w
-        for (int i = 0; i < 4; ++i)
-            o->clip[r][i] = P[pr * 4 + 0] * V[i * 4 + 0] + P[pr * 4 + 1] * V[i * 4 + 1] + P[pr * 4 + 2] * V[i * 4 + 2] + P[pr * 4 + 3] * V[i * 4 + 3];
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+// Once per emitter, not per drop. The largest eigenvalue of M M^T is bounded
+// by both its trace (old bound) and its largest absolute row sum. The latter
+// is 1 rather than 3 for a rotation, and remains conservative under shear.
+static inline float NpModelOvScale(const float m[4][4])
+{
+    const float xx = NpModelOvDot3(m[0], m[0]), yy = NpModelOvDot3(m[1], m[1]), zz = NpModelOvDot3(m[2], m[2]);
+    const float trace = xx + yy + zz;
+    if (!(trace > 0.0f && trace < 1e12f)) return 0.0f;
+    const float xy = fabsf(NpModelOvDot3(m[0], m[1])), xz = fabsf(NpModelOvDot3(m[0], m[2])), yz = fabsf(NpModelOvDot3(m[1], m[2]));
+    const float x = xx + xy + xz, y = yy + xy + yz, z = zz + xz + yz;
+    const float maxXY = x > y ? x : y;
+    const float bound = (maxXY > z ? maxXY : z) * 1.000002f; // allow for float dot-product rounding
+    return sqrtf(bound < trace ? bound : trace);
+}
+
+// Match glx_SwitchViews and GXSetProjection: GX perspective uses only these
+// two coefficients per axis and w = -viewZ. Never cull an unsupported view.
+static inline bool NpModelOvSetup(NpModelOv* o, const float* P, const float* V, float coordScale, float radius)
+{
+    if (!(radius > 0.0f && radius < 1e6f && coordScale > 0.0f && coordScale < 1e6f)) return false;
+    if (P[14] != -1.0f || P[15] != 0.0f) return false;
+    for (int i = 0; i < 4; ++i) {
+        o->clip[0][i] = P[0] * V[i * 4] + P[2] * V[i * 4 + 2];
+        o->clip[1][i] = P[5] * V[i * 4 + 1] + P[6] * V[i * 4 + 2];
+        o->clip[2][i] = -V[i * 4 + 2];
     }
     for (int k = 0; k < 4; ++k) {
         float g2 = 0.0f;
@@ -31,7 +53,7 @@ static inline bool NpModelOvSetup(NpModelOv* o, const float* P, const float* V, 
         o->gn[k] = sqrtf(g2);
         if (!(o->gn[k] < 1e6f)) return false;
     }
-    o->r0 = radius * coordFrob;
+    o->r0 = radius * coordScale;
     return o->r0 < 1e6f;
 }
 

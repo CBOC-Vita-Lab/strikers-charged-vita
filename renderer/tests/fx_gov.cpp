@@ -5,6 +5,22 @@
 using vgx::FxGovernor;
 #define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); std::exit(1); } } while (0)
 int main() {
+    {
+        FxGovernor live, held;
+        live.on = held.on = live.accumOn = held.accumOn = true;
+        const float budget = vgx::FxBudgetMs(33.37, 2, true, false);
+        CHECK(budget > 16.68f && budget < 16.69f);
+        CHECK(vgx::FxBudgetMs(20, 3, true, false) == 20);
+        CHECK(vgx::FxBudgetMs(33.37, 2, true, true) == 33.37);
+        for (int i = 0; i < 360; ++i) {
+            live.Frame(20, 20, budget, 2, false);
+            held.Frame(20, 20, vgx::FxBudgetMs(33.37, 2, false, false), 2, false);
+        }
+        CHECK(live.level == 512 && live.accum == 1 && !live.Holding(2, false));
+        CHECK(held.level == 0 && held.accum == 0);
+        for (int i = 0; i < 360; ++i) live.Frame(9, 9, budget, 2, false);
+        CHECK(live.level == 0 && live.accum == 0 && !live.Holding(2, false));
+    }
     FxGovernor g;
     g.Frame(40, 40, 33.4f, 5, false);
     CHECK(g.level == 0 && !g.Holding(5, false));                      // off

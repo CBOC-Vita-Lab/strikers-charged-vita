@@ -138,6 +138,7 @@
 #include "vgx_sharpramp.h"
 #include "vgx_listmerge.h"
 #include "vgx_split17.h"
+#include "vgx_shot_png.h"
 #include "vgx_gpuscene20.h"   // gpuscene20 (MSC_VITA_RT_SCENES: the [gpu scenes] line)
 #include "vgx_worker_alloc.h"  // wave 14 (MSC_VGX_ASYNC_HEAPONLY): the shader worker's allocation rule
 
@@ -520,7 +521,7 @@ uint64_t LatTagOf(uint64_t frame) {
 // wave 9 MSC_PACE_LOG=<seconds> (default 0, off; the Vita plan sets 5): two lines per window, one from the render thread (the swap call split into the display queue's and the GPU limiter's wait, the GPU's
 // time) and one from the display-queue thread (vblanks waited, the flip against the first possible vblank, holds, frame ids shown, long holds by picture % 600): vgx_pacelog.h. Clock reads: three per swap
 // and one per callback, only with the switch on. Each thread keeps its own window: nothing is shared but the last GPU time (one relaxed atomic).
-const double g_paceWindowMs = [] { const char* e = std::getenv("MSC_PACE_LOG"); const double v = e && *e ? std::atof(e) : 0.0; return v > 0.0 ? v * 1000.0 : 0.0; }();
+double g_paceWindowMs = 0.0;   // configured before the display thread starts
 std::atomic<float> g_paceLastGpuMs{-1.0f};
 vgx::pacelog::RenderWin g_paceRender;      // render thread
 vgx::pacelog::DisplayWin g_paceDisplay;    // display-queue thread
@@ -963,7 +964,7 @@ void DisplayQueueNote() {
     }
 }
 // 1.3 MSC_HITCH_MS: how long the last swap took (the display queue when it is full, the collector's credit, the GPU queue limit), for the [hitch] lines; off: no clock read.
-const bool g_hitchClock = [] { const char* e = std::getenv("MSC_HITCH_MS"); return e && std::atoi(e) > 0; }();
+bool g_hitchClock = false;
 std::atomic<float> g_lastSwapMs{0.0f};
 // diag13 MSC_DQ_TIMING=1 (default 0, off; diagnostic, changes no picture): the time vglSwapBuffers alone takes per picture (the display queue taking the buffer; it blocks while the queue is full), two clock
 // reads a picture on the render thread (the swap's own start read is shared with MSC_HITCH_MS / MSC_PACE_LOG / MSC_VGX_BEPH when one of them is on). Cumulative counters, read as windows by the [hitch] and [late] lines
@@ -2021,6 +2022,12 @@ bool StartGl() {
     // The game paces itself to the display rate; a second wait for vertical
     // blank inside the swap would make the two beat against each other.
     vglWaitVblankStart(GL_FALSE);
+    // The player's settings and the plan don't exist at static initialization.
+    const char* paceLog = std::getenv("MSC_PACE_LOG");
+    const char* hitchMs = std::getenv("MSC_HITCH_MS");
+    const double seconds = paceLog ? std::atof(paceLog) : 0.0;
+    g_paceWindowMs = seconds > 0.0 ? seconds * 1000.0 : 0.0;
+    g_hitchClock = hitchMs && std::atoi(hitchMs) > 0;
     vglSetDisplayCallback(DisplayCallback);
 
     VitaPlatform::BootStage("vitaGL start-up (takes over the display; first run creates the shader cache folders)");
@@ -2354,20 +2361,8 @@ void ShotInit() {
     std::fprintf(stderr, "[vgx-vita] MSC_VITA_SHOT=%s: %d item(s) understood; pictures of those presents go to ux0:data/mscharged/shots/ "
                          "(at most %dx%d, %u files; row order %s)\n", e, g_shotCount, g_shotW, g_shotH, kShotMaxFiles, g_shotFlip ? "reversed" : "as read");
 }
-std::vector<uint8_t> g_shotPx, g_shotRgb, g_shotPng;
-void PngStored(std::vector<uint8_t>& o, const uint8_t* rgb, int w, int h);
 bool ShotWanted(uint64_t present) {
-    if (g_shotCount < 0) {
-        ShotInit();
-        if (g_shotCount > 0) {   // (a large shot in a match does not find 5 MiB of C heap: taken at the first present, while there is room)
-            const size_t n = static_cast<size_t>(g_shotW) * g_shotH;
-            g_shotPx.reserve((n > kScreenW * kScreenH ? n : static_cast<size_t>(kScreenW) * kScreenH) * 4);
-            g_shotRgb.reserve(n * 3);
-            g_shotPng.reserve(n * 3 + n / 8 + 4096);
-            g_shotRgb.assign(n * 3, 0);
-            PngStored(g_shotPng, g_shotRgb.data(), g_shotW, g_shotH);
-        }
-    }
+    if (g_shotCount < 0) ShotInit();
     if (g_shotCount == 0 || g_shotsWritten >= kShotMaxFiles) return false;
     for (int i = 0; i < g_shotCount; ++i) {
         const ShotItem& it = g_shotItems[i];
@@ -2375,98 +2370,45 @@ bool ShotWanted(uint64_t present) {
     }
     return false;
 }
-// A PNG with stored (uncompressed) deflate blocks: signature, IHDR, one IDAT, IEND.
-void PngPut32(std::vector<uint8_t>& o, uint32_t v) { o.push_back(v >> 24); o.push_back(v >> 16); o.push_back(v >> 8); o.push_back(v); }
-uint32_t PngCrc(const uint8_t* d, size_t n) {
-    static uint32_t table[256];
-    static bool made = false;
-    if (!made) {
-        for (uint32_t i = 0; i < 256; ++i) { uint32_t c = i; for (int k = 0; k < 8; ++k) c = (c & 1u) ? 0xEDB88320u ^ (c >> 1) : c >> 1; table[i] = c; }
-        made = true;
-    }
-    uint32_t c = 0xFFFFFFFFu;
-    for (size_t i = 0; i < n; ++i) c = table[(c ^ d[i]) & 0xFFu] ^ (c >> 8);
-    return c ^ 0xFFFFFFFFu;
-}
-void PngChunk(std::vector<uint8_t>& o, const char* type, const uint8_t* data, size_t n) {
-    PngPut32(o, static_cast<uint32_t>(n));
-    const size_t at = o.size();
-    o.insert(o.end(), type, type + 4);
-    if (n) o.insert(o.end(), data, data + n);
-    PngPut32(o, PngCrc(o.data() + at, n + 4));
-}
-// rgb: w*h*3 bytes, top row first.
-void PngStored(std::vector<uint8_t>& o, const uint8_t* rgb, int w, int h) {
-    static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
-    o.assign(sig, sig + 8);
-    uint8_t ihdr[13] = {0, 0, 0, 0, 0, 0, 0, 0, 8, 2, 0, 0, 0};   // 8 bits, colour type 2 (RGB)
-    ihdr[0] = w >> 24; ihdr[1] = w >> 16; ihdr[2] = w >> 8; ihdr[3] = w;
-    ihdr[4] = h >> 24; ihdr[5] = h >> 16; ihdr[6] = h >> 8; ihdr[7] = h;
-    PngChunk(o, "IHDR", ihdr, 13);
-    // The raw stream: per row a filter byte 0 and the row.
-    static std::vector<uint8_t> raw;   // (kept from shot to shot: ShotWanted makes them at the first present)
-    raw.clear();
-    raw.reserve(static_cast<size_t>(h) * (w * 3 + 1));
-    for (int y = 0; y < h; ++y) { raw.push_back(0); raw.insert(raw.end(), rgb + static_cast<size_t>(y) * w * 3, rgb + static_cast<size_t>(y + 1) * w * 3); }
-    static std::vector<uint8_t> z;
-    z.clear();
-    z.reserve(raw.size() + raw.size() / 65535u * 5u + 16u);
-    z.push_back(0x78); z.push_back(0x01);
-    uint32_t s1 = 1, s2 = 0;
-    for (size_t at = 0; at < raw.size();) {
-        const size_t n = raw.size() - at < 65535u ? raw.size() - at : 65535u;
-        z.push_back(at + n == raw.size() ? 1 : 0);
-        z.push_back(n & 0xFF); z.push_back(n >> 8); z.push_back(~n & 0xFF); z.push_back((~n >> 8) & 0xFF);
-        z.insert(z.end(), raw.begin() + at, raw.begin() + at + n);
-        for (size_t i = 0; i < n; ++i) { s1 += raw[at + i]; if (s1 >= 65521u) s1 -= 65521u; s2 += s1; if (s2 >= 65521u) s2 -= 65521u; }
-        at += n;
-    }
-    PngPut32(z, (s2 << 16) | s1);
-    PngChunk(o, "IDAT", z.data(), z.size());
-    PngChunk(o, "IEND", nullptr, 0);
-}
+
 void TakeShot(uint64_t present, int x, int y, int w, int h) {
     const uint64_t t0 = NowUs();
-    std::vector<uint8_t>& px = g_shotPx; std::vector<uint8_t>& rgb = g_shotRgb; std::vector<uint8_t>& png = g_shotPng;
-    px.resize(static_cast<size_t>(w) * h * 4);
-    // (vitaGL copies whole rows of 4-byte pixels whatever the pack alignment is; with the EFB
-    // bound it first ends the scene and waits for the GPU: source/framebuffers.c.)
-    glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
-    const int ow = g_shotW < w ? g_shotW : w, oh = g_shotH < h ? g_shotH : h;
-    rgb.resize(static_cast<size_t>(ow) * oh * 3);
-    // Row order of the read-back: desktop GL returns the rectangle's lowest row first, which for
-    // the EFB (stored top row first) is the picture's top row. vitaGL copies a framebuffer
-    // object's rows in the opposite order (source/framebuffers.c glReadPixels: the first row
-    // returned is the rectangle's highest), hence "reversed" by default; MSC_VITA_SHOT_FLIP=0
-    // if a picture ever comes out upside down.
-    for (int oy = 0; oy < oh; ++oy) {
-        const int sy0 = oy * h / oh, sy1 = (oy + 1) * h / oh > sy0 ? (oy + 1) * h / oh : sy0 + 1;
-        for (int ox = 0; ox < ow; ++ox) {
-            const int sx0 = ox * w / ow, sx1 = (ox + 1) * w / ow > sx0 ? (ox + 1) * w / ow : sx0 + 1;
-            unsigned r = 0, g = 0, b = 0, n = 0;
-            for (int sy = sy0; sy < sy1; ++sy) {
-                const int row = g_shotFlip ? h - 1 - sy : sy;
-                const uint8_t* src = px.data() + (static_cast<size_t>(row) * w + sx0) * 4;
-                for (int sx = sx0; sx < sx1; ++sx, src += 4) { r += src[0]; g += src[1]; b += src[2]; ++n; }
-            }
-            uint8_t* dst = rgb.data() + (static_cast<size_t>(oy) * ow + ox) * 3;
-            dst[0] = static_cast<uint8_t>(r / n); dst[1] = static_cast<uint8_t>(g / n); dst[2] = static_cast<uint8_t>(b / n);
-        }
-    }
-    PngStored(png, rgb.data(), ow, oh);
-    char path[96];
-    std::snprintf(path, sizeof(path), "ux0:data/mscharged/shots/shot_%06llu.png", static_cast<unsigned long long>(present));
-    sceIoRemove(path);
-    const SceUID f = sceIoOpen(path, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
-    int wrote = -1;
-    if (f >= 0) {
-        wrote = sceIoWrite(f, png.data(), static_cast<SceSize>(png.size()));
-        sceIoClose(f);
-    }
+    if (w < 1 || h < 1 || w > 4096 || h > 4096) return;
     ++g_shotsWritten;
+    const int ow = std::min(g_shotW,w), oh = std::min(g_shotH,h);
+    const size_t raw = static_cast<size_t>(w) * h * 4;
+    const size_t cap = vgx::shot::PngBytes(ow,oh);
+    if (!cap) return;
+    // Keep the diagnostic out of the game's heap. A missing contiguous block
+    // skips just this shot; no buffers are retained across a match load.
+    const size_t bytes = (raw + cap + 4095u) & ~static_cast<size_t>(4095u);
+    const SceUID block = sceKernelAllocMemBlock("vgx_shot", SCE_KERNEL_MEMBLOCK_TYPE_USER_RW, static_cast<SceSize>(bytes), nullptr);
+    void* memory = nullptr;
+    if (block < 0 || sceKernelGetMemBlockBase(block,&memory) < 0 || !memory) {
+        if (block >= 0) sceKernelFreeMemBlock(block);
+        std::fprintf(stderr, "[vgx-vita] shot skipped: no %u KiB capture block\n", static_cast<unsigned>(bytes / 1024));
+        return;
+    }
+    auto* rgba = static_cast<uint8_t*>(memory);
+    auto* png = rgba + raw;
+    std::memset(rgba,0,raw);
+    glReadPixels(x, y, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    const size_t size = vgx::shot::Encode(png,cap,rgba,w,h,ow,oh,g_shotFlip);
+    char path[96], temp[104];
+    std::snprintf(path, sizeof(path), "ux0:data/mscharged/shots/shot_%06llu.png", static_cast<unsigned long long>(present));
+    std::snprintf(temp, sizeof(temp), "%s.tmp",path);
+    int wrote = -1;
+    const SceUID f = size ? sceIoOpen(temp, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666) : -1;
+    if (f >= 0) {
+        wrote = sceIoWrite(f,png,static_cast<SceSize>(size));
+        const int closed = sceIoClose(f);
+        if (closed < 0 || wrote != static_cast<int>(size)) { sceIoRemove(temp); wrote = -1; }
+        else if (!RenameInto(temp,path)) wrote = -1;
+    }
+    sceKernelFreeMemBlock(block);
     std::fprintf(stderr, "[vgx-vita] shot: present %llu (harness frame about %llu) %dx%d of the %dx%d picture -> %s, %d of %u bytes written, %u ms\n",
                  static_cast<unsigned long long>(present), static_cast<unsigned long long>(PlatFrameStats::FrameCount()), ow, oh, w, h, path, wrote,
-                 static_cast<unsigned>(png.size()), static_cast<unsigned>((NowUs() - t0) / 1000u));
+                 static_cast<unsigned>(size), static_cast<unsigned>((NowUs() - t0) / 1000u));
 }
 
 // The back end's present hook: a display copy, on the render thread, with the
@@ -2808,6 +2750,7 @@ void PresentSwap(unsigned efb) {
     if (g_scissorOn) { UnparkScissor(); glEnable(GL_SCISSOR_TEST); }
 }
 void PresentDisplayCopy(unsigned efb, int x, int y, int w, int h) {
+    bool directNative = false;
     ++g_presented;
     if (g_presented <= 1000) BootProgress(VGXN_BOOT_PRESENT, static_cast<unsigned>(g_presented), 0);
     if (g_presented <= 2)   // W5 BOOT: the start's timeline (present 1 is the first frame; present 2 follows its shader warm-up)
@@ -2870,8 +2813,8 @@ void PresentDisplayCopy(unsigned efb, int x, int y, int w, int h) {
     const auto display = vgxvita::GetDisplayRect(g_stretch.load(std::memory_order_relaxed));   // 117..842 of 960 in the 4:3 box
     const int dx0 = display.x, dx1 = display.x + display.width;
     // Source rows are given bottom-up so the picture comes out upright.
-    int sy0 = y + h, sy1 = y;
-    if (g_flipY.load(std::memory_order_relaxed)) std::swap(sy0, sy1);
+    const bool flip = !g_flipY.load(std::memory_order_relaxed);
+    const int sy0 = flip ? y + h : y, sy1 = flip ? y : y + h;
     if (g_scissorOn) { glDisable(GL_SCISSOR_TEST); ParkScissor(); }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, efb);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -2891,8 +2834,7 @@ void PresentDisplayCopy(unsigned efb, int x, int y, int w, int h) {
         const float stretch = vgx::PictureUpscale(w, h, pw, kScreenH);
         if (g_sharpenScale > 0.0f && (g_upscaleMode == 4 || g_upscaleMode >= 6) && !g_sharpenSet && stretch >= 0.97f) {
             // 1.3 MSC_VITA_SHARPEN_SCALE: the stretch decides (none at the screen's size: then the picture is copied as it is, the blit, with no picture shader)
-            // (only for the modes with no edge smoothing of their own: SMOOTH and COMBINED keep their pass at the screen's size, with no sharpening,
-            //  so a Quality picture never loses its edge smoothing when it is not multisampled)
+            // SMOOTH has its own edge pass. COMBINED checks for PPAA and exact 1:1 coverage after the gain ramp below.
             if (vgx::PictureIsPlainCopy(stretch) && !g_vitaMsaa && g_upscaleMode != 4 && g_upscaleMode != 8) {
                 // (MSC_SHARPEN_EASE: a step up to the screen's size lets the strength fade out first, with the picture program)
                 if (SharpEase() <= 0 || !vgx::sharpramp::StillSharpening(g_sharpRamp) ) {
@@ -2908,7 +2850,11 @@ void PresentDisplayCopy(unsigned efb, int x, int y, int w, int h) {
             else if (s > 1.01f) amount = 0.4f;
         }
         if (SharpEase() > 0) amount = vgx::sharpramp::Step(g_sharpRamp, amount, SharpEase());
-        if (!vgx::backend::DrawPicture(0, x, y, w, h, dx0, 0, dx1 - dx0, kScreenH, g_upscaleMode, amount, !g_flipY.load(std::memory_order_relaxed))) {
+        if (!g_presentHold && !g_vitaMsaa && !g_sharpenSet && vgx::backend::CanBlitNativePicture(x, y, w, h, g_upscaleMode, amount)) {
+            directNative = true;
+            // Use the same source rows as the other blits; point sampling keeps each native texel intact.
+            glBlitFramebuffer(x, sy0, x + w, sy1, dx0, 0, dx1, kScreenH, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+        } else if (!vgx::backend::DrawPicture(0, x, y, w, h, dx0, 0, pw, kScreenH, g_upscaleMode, amount, flip)) {
             std::fprintf(stderr, "[vgx-vita] picture shader unavailable: MSC_VITA_UPSCALE off\n");
             g_upscaleMode = 0;
             glBlitFramebuffer(x, sy0, x + w, sy1, dx0, 0, dx1, kScreenH, GL_COLOR_BUFFER_BIT, GL_LINEAR);
@@ -2917,6 +2863,7 @@ void PresentDisplayCopy(unsigned efb, int x, int y, int w, int h) {
         glBlitFramebuffer(x, sy0, x + w, sy1, dx0, 0, dx1, kScreenH, GL_COLOR_BUFFER_BIT, GL_LINEAR);
     }
 presented:
+    if (g_paceWindowMs > 0.0) g_paceRender.Scene(w, h, VgxBackendLivePlay && VgxBackendLivePlay(), directNative);
     if (g_presentHold) {   // (MSC_VGX_HUDNATIVE: the back end draws on the display, then PresentSplitFinish)
         g_presentHeld = true;
         g_heldEfb = efb;
@@ -3200,6 +3147,9 @@ extern "C" int vgx_host_gc_stats(uint32_t* recoveries, uint64_t* totalUs) {
 extern "C" uint32_t vgx_host_pack_hits(void) { return g_packHits.load(std::memory_order_relaxed); }
 extern "C" uint32_t vgx_host_pack_misses(uint32_t* inPlay) { if (inPlay) *inPlay = g_missInPlay.load(std::memory_order_relaxed); return g_missDistinct.load(std::memory_order_relaxed); }   // (distinct shaders the pack did not answer; of them first asked in play)
 
+extern "C" int vgx_vita_has_packed_fragment(uint64_t hash) {
+    return PackFind(1, hash) != nullptr;
+}
 extern "C" int vgx_vita_load_packed_shader(unsigned int shader, int fragment, uint64_t hash) {
     const PackEntry* entry = PackFind(fragment, hash);
     if (!entry || !entry->size || entry->size > 0x7FFFFFFFu) return 0;
@@ -3359,6 +3309,40 @@ extern "C" void vgxvita_glCompressedTexImage2D(GLenum target, GLint level, GLenu
     glCompressedTexImage2D(target, level, internalformat, width, height, border, imageSize, data);
     if (UploadSync()) sceGxmTransferFinish();
 }
+
+#include "vgx_dxt_tail.h"
+// Optional retail A/B only. These symbols belong to the bundled, non-wrapping
+// vitaGL pool (vgl.c); a build without them keeps the original fences.
+extern "C" {
+extern int vgl_circular_idx __attribute__((weak));
+extern uint8_t* circular_data_pool_ptr[] __attribute__((weak));
+extern uint8_t* circular_data_pool_limit[] __attribute__((weak));
+}
+extern "C" uint32_t vgx_vita_upload_dxt_tail(const vgx::TexUpload& up) {
+    static const bool enabled = [] {
+        const char* e = std::getenv("MSC_VITA_DXT_BATCH");
+        return e && std::strcmp(e, "1") == 0;
+    }();
+    if (!enabled || !UploadSync() || !&vgl_circular_idx || !circular_data_pool_ptr || !circular_data_pool_limit ||
+        !vglGetTexDataPointer(GL_TEXTURE_2D)) return 0;
+    const int idx = vgl_circular_idx;
+    if (idx < 0 || idx >= 5) return 0; // shared.h: DISPLAY_MAX_BUFFER_COUNT
+    const GLenum fmt = up.format == vgx::TF_DXT5 ? GL_COMPRESSED_RGBA_S3TC_DXT5_EXT : GL_COMPRESSED_RGBA_S3TC_DXT1_EXT;
+    const uint32_t bytes = vgx::dxt::UploadTail(up, reinterpret_cast<uintptr_t>(circular_data_pool_ptr[idx]),
+        reinterpret_cast<uintptr_t>(circular_data_pool_limit[idx]),
+        [fmt](int level, uint32_t w, uint32_t h, const std::vector<uint8_t>& data) {
+            glCompressedTexImage2D(GL_TEXTURE_2D, level, fmt, static_cast<GLsizei>(w), static_cast<GLsizei>(h), 0,
+                                   static_cast<GLsizei>(data.size()), data.data());
+        }, [] { sceGxmTransferFinish(); });
+    static uint32_t batches = 0, saved = 0;
+    if (bytes) {
+        saved += static_cast<uint32_t>(up.levels.size() - 2);
+        if ((++batches & 255u) == 1)
+            std::fprintf(stderr, "[vgx-vita] MSC_VITA_DXT_BATCH: %u tails, %u fewer transfer waits\n", batches, saved);
+    }
+    return bytes;
+}
+
 extern "C" void vgxvita_glGenerateMipmap(GLenum target) {
     glGenerateMipmap(target);
     if (UploadSync()) sceGxmTransferFinish();

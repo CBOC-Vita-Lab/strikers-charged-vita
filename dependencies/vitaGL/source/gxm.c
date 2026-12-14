@@ -168,16 +168,16 @@ float *legacy_pool_end = NULL; // Address of the end of the GL1 immediate draw p
 #endif
 uint32_t vgl_framecount = 0; // Current frame number since application started
 
-void *frame_purge_list[FRAME_PURGE_FREQ][FRAME_PURGE_LIST_SIZE]; // Purge list for internal elements
-void *frame_rt_purge_list[FRAME_PURGE_FREQ][FRAME_PURGE_RENDERTARGETS_LIST_SIZE]; // Purge list for rendertargets
+void *frame_purge_list[FRAME_PURGE_SLOTS][FRAME_PURGE_LIST_SIZE]; // Purge list for internal elements
+void *frame_rt_purge_list[FRAME_PURGE_SLOTS][FRAME_PURGE_RENDERTARGETS_LIST_SIZE]; // Purge list for rendertargets
 int frame_purge_idx = 0; // Index for currently populatable purge list
 int frame_elem_purge_idx = 0; // Index for currently populatable purge list element
 int frame_rt_purge_idx = 0; // Index for currently populatable purge list rendertarget
-static int frame_purge_clean_idx = 1;
+static int frame_purge_clean_idx = FRAME_PURGE_SLOTS - FRAME_PURGE_FREQ + 1;
 SceUID gc_mutex[2] = {-1, -1};
 #include <psp2/kernel/error.h>
 // 0064 (collector timers, always on, two clock reads per collector job and one per swap): how long a collector job takes, how long its sceGxmDestroyRenderTarget calls take, and how long the render thread
-// waited in gc_enqueue for a credit (the collector is behind by FRAME_PURGE_FREQ jobs). The maxima are per read (vglGetGcJobStats takes and clears them); each has one writer thread.
+// waited in gc_enqueue for a credit (the collector is behind by GC_JOB_CREDITS jobs). The maxima are per read (vglGetGcJobStats takes and clears them); each has one writer thread.
 static uint32_t vgl_gcj_jobs = 0, vgl_gcj_destroys = 0, vgl_gcj_destroy_total_us = 0, vgl_gcj_wait_total_us = 0;
 static uint32_t vgl_gcj_job_max_us = 0, vgl_gcj_destroy_max_us = 0, vgl_gcj_wait_max_us = 0;
 static inline void vgl_gcj_max(uint32_t *slot, uint32_t us) {
@@ -798,6 +798,8 @@ int garbage_collector(unsigned int args, void *arg) {
 			gc_failure("worker wait", wait_result);
 			break;
 		}
+#else
+	gc_advance_producer();
 #endif
 		const uint32_t gcj_t0 = sceKernelGetProcessTimeLow(); // 0064
 		// Purging all elements marked for deletion
@@ -815,10 +817,7 @@ int garbage_collector(unsigned int args, void *arg) {
 			} else
 				break;
 		}
-		frame_purge_clean_idx = (frame_purge_clean_idx + 1) % FRAME_PURGE_FREQ;
-		frame_purge_idx = (frame_purge_idx + 1) % FRAME_PURGE_FREQ;
-		frame_elem_purge_idx = 0;
-		frame_rt_purge_idx = 0;
+		frame_purge_clean_idx = (frame_purge_clean_idx + 1) % FRAME_PURGE_SLOTS;
 		{ // 0064
 			const uint32_t gcj_us = sceKernelGetProcessTimeLow() - gcj_t0;
 			__atomic_add_fetch(&vgl_gcj_jobs, 1, __ATOMIC_RELAXED);
@@ -880,8 +879,8 @@ void init_gxm(void) {
 
 #ifndef HAVE_SINGLE_THREADED_GC
 	// Initializing garbage collector
-	gc_mutex[0] = sceKernelCreateSema("vitaGL GC Sema Push", 0, 0, FRAME_PURGE_FREQ, NULL);
-	gc_mutex[1] = sceKernelCreateSema("vitaGL GC Sema Pull", 0, FRAME_PURGE_FREQ, FRAME_PURGE_FREQ, NULL);
+	gc_mutex[0] = sceKernelCreateSema("vitaGL GC Sema Push", 0, 0, GC_JOB_CREDITS, NULL);
+	gc_mutex[1] = sceKernelCreateSema("vitaGL GC Sema Pull", 0, GC_JOB_CREDITS, GC_JOB_CREDITS, NULL);
 	int gc_start_result = gc_mutex[0] < 0 ? gc_mutex[0] : gc_mutex[1];
 	if (gc_start_result >= 0) {
 #ifdef HAVE_PTHREAD

@@ -1607,6 +1607,7 @@ void vglSetAnisotropicMinSize(uint32_t texels); // Strikers 1.3 (0031): textures
 void vglTexAnisoOff(GLboolean off); // Strikers 1.3 wave 24 (0057): the texture on the active unit samples trilinear (GL_TRUE) or, again, with the anisotropic filter vglSetAnisotropicFilter chose (GL_FALSE); its descriptor's filter bits only
 void vglSetTiledTargets(GLint mode); // Strikers 1.3 wave 24 (0057): allow vglTexMakeTiledTarget: 0 off (default), 1 any size from 32 x 32, 2 only whole-tile sizes
 GLboolean vglTexMakeTiledTarget(void); // 0057: the fresh RGBA8 render-target texture on the active unit becomes a tiled one (32 x 32 tiles, zeroed); GL_FALSE: unchanged
+GLboolean vglTileNativeEfb(void); // in-place, no-allocation tiling for a fresh unattached 960x544 RGBA8 color texture; caller clears after attachment
 void vglTiledStats(uint32_t *made, uint32_t *refused); // 0057: tiled targets made, glReadPixels from one refused
 GLboolean vglTexIsTiled(void); // 0057: the texture on the active unit is tiled
 void vglFlushStreamArena(void); // 0066: flush cached stream arena before kicking TA mid-scene

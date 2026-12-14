@@ -241,7 +241,14 @@ int main(int argc, char** argv) {
         CHECK(Is("MSC_FPS", nullptr) && Is("MSC_VITA_RENDER", nullptr) && Is("MSC_LOCK60", "1") && Is("MSC_FPS_REPLAY", nullptr) && Is("MSC_DYNRES_MAX", nullptr));   // (the plan's full picture: no fixed size from the file)
         CHECK(Is("MSC_VITA_RT_TIMERS", "2"));   // (dynamic resolution stays on: the GPU timers are on)
         NpSettings::Load(state, settingsFile.c_str());
-        NpSettings::SetChoice(state, NpSettings::OptionIndex("FRAME RATE"), NpSettings::ChoiceCount(NpSettings::OptionIndex("FRAME RATE")) - 1);   // 30 LOCKED
+        const int rate = NpSettings::OptionIndex("FRAME RATE");
+        NpSettings::Step(state, rate, -1);   // NATIVE 60
+        CHECK(NpSettings::Serialize(state, settingsFile));
+        LoadEnvFile();
+        ApplyPlan();
+        CHECK(Is("MSC_LOCK60", "2") && Is("MSC_FPS", nullptr) && Is("MSC_PICTURE_HOLD", nullptr) && Is("MSC_WATCH", "1"));
+        NpSettings::Load(state, settingsFile.c_str());
+        NpSettings::Step(state, rate, -1);   // 30 LOCKED
         CHECK(NpSettings::Serialize(state, settingsFile));
         LoadEnvFile();
         ApplyPlan();
@@ -303,6 +310,11 @@ int main(int argc, char** argv) {
         // plan24 FIX-01: an empty file is SMOOTH 60 (what the console runs measured with MSC_LOCK60=1 by hand): LOCK60 with its supporting defaults, the dynamic resolution's ladder (the multisampled
         // rungs), and NO held picture and no fixed size (the hold's 960x544 used to be set first, which made LOCKED 60 "do nothing here" and left all its supporting defaults unset)
         CHECK(Is("MSC_LOCK60", "1") && Is("MSC_PICTURE_HOLD", nullptr) && Is("MSC_VITA_RENDER", nullptr) && Is("MSC_PICTURE_HOLD_MSAA", nullptr) && Is("MSC_VGX_MSAA", "4"));
+        CHECK(Is("MSC_VITA_QUEUE_WAIT", "event"));
+        Start("MSC_LOCK60=2\nMSC_VITA_QUEUE_WAIT=poll\n");
+        CHECK(Is("MSC_LOCK60", "2") && Is("MSC_FX_GOV", "1") && Is("MSC_LOCK60_HOLD", "1"));
+        CHECK(Is("MSC_VITA_RENDER", nullptr) && Is("MSC_PICTURE_HOLD", nullptr) && Is("MSC_VITA_QUEUE_WAIT", "poll"));
+        Start("");
         CHECK(Is("MSC_AMORT_60", "1") && Is("MSC_FX_GOV", "1") && Is("MSC_FX_GOV_MEGA", "1") && Is("MSC_MEGA_WARM_KIB", "28672") && Is("MSC_VGX_HUDNATIVE", "1") && Is("MSC_LOCK60_HOLD", "1"));
         CHECK(Is("MSC_VGX_UNIDUP", "2") && Is("MSC_VITA_RT_TIMERS", "2"));   // (the speed list of 17 Oct is still there)
         CHECK(Is("MSC_VGX_GXMCACHE", nullptr) && Is("MSC_VGX_FBO_SAMPLES", nullptr) && Is("MSC_REDUCED_MOTION", nullptr) && Is("MSC_LAN_INPUT_DELAY", nullptr));   // (kept off)

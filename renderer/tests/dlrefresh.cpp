@@ -1,7 +1,7 @@
 // MSC_VGX_DLREFRESH (vgx_dlcache.cpp DynRefresh): the real display-list parser, cache, decoder and emitter. A list whose position array the game writes again before
 // every draw is kept as decoded and only the arrays that changed are decoded again; the vertices drawn must be, byte for byte, what a full decode of the list gives
 // at that call.
-//   dlrefresh <skin|rigid|soft> <on|off|mutant> <dump file>
+//   dlrefresh <skin|rigid|soft|strips> <on|off|mutant> <dump file>
 // Every call's list is first decoded in full by the test (DecodeVertices and the skin fill, as DrawStream does) and the vertices the frame draws are compared with
 // that (skin, rigid: draws are not transformed on the CPU). The dump holds one line per frame (vertices, hash of every drawn vertex byte): the script compares the
 // dump of `on` with the dump of `off` (the path of before: the bypass, the general parser at every call) for every scenario, `soft` included (small draws, transformed
@@ -27,6 +27,9 @@ namespace vgx {
 bool LogEnabled() { return false; }
 void SubmitToBackend(CmdBuf& b) { backend::Execute(b); }
 void DlCacheBranchCounts(uint64_t out[9]);
+#ifdef VGX_DL_TEST_CLEANUP
+void DlReleaseTestLists();
+#endif
 }
 extern "C" int NpDiagActive(void) { return 0; }
 extern "C" uint64_t NpDiagNow(void) { return 0; }
@@ -172,11 +175,12 @@ void WriteTex(unsigned seed) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 4) { std::fprintf(stderr, "usage: dlrefresh <skin|rigid|soft> <on|off|mutant> <dump file>\n"); return 2; }
+    if (argc < 4) { std::fprintf(stderr, "usage: dlrefresh <skin|rigid|soft|strips> <on|off|mutant> <dump file>\n"); return 2; }
     const std::string scene = argv[1], mode = argv[2];
     skinOn = scene == "skin";
     posF32 = skinOn;
     const bool soft = scene == "soft";
+    const bool strips = scene == "strips";
     checkBytes = !soft;
     setenv("MSC_VGX_DLREFRESH", mode == "off" ? "0" : "1", 1);
     if (mode == "mutant") setenv("MSC_VGX_DLREFRESH_BREAK", "1", 1);
@@ -216,10 +220,20 @@ int main(int argc, char** argv) {
         vgx::SetVcd(kPos, 3); vgx::SetVcd(kNrm, 2); vgx::SetVcd(kClr0, 1); vgx::SetVcd(kTex0, 1);
         vgx::SetVat(0, kPos, 1, 3, 8); vgx::SetVat(0, kNrm, 0, 4, 0); vgx::SetVat(0, kClr0, 1, 5, 0); vgx::SetVat(0, kTex0, 1, 2, 4);
         const unsigned counts[2] = {soft ? 60u : 210u, soft ? 30u : 120u};
-        for (int pr = 0; pr < 2; ++pr) {
-            listAt[at++] = 0x90; listAt[at++] = uint8_t(counts[pr] >> 8); listAt[at++] = uint8_t(counts[pr]);
+        // Many short strips with padding and all VAT slots in one pure list.
+        if (strips) for (int fmt = 1; fmt < 8; ++fmt) {
+            vgx::SetVat(fmt, kPos, 1, 3, fmt);
+            vgx::SetVat(fmt, kNrm, 0, 4, 0);
+            vgx::SetVat(fmt, kClr0, 1, 5, 0);
+            vgx::SetVat(fmt, kTex0, 1, 2, fmt);
+        }
+        for (int pr = 0; pr < (strips ? 80 : 2); ++pr) {
+            if (strips && (pr % 5 == 1)) listAt[at++] = 0;
+            const unsigned count = strips ? 3u : counts[pr];
+            listAt[at++] = strips ? uint8_t(0x98 | (pr & 7)) : 0x90;
+            listAt[at++] = uint8_t(count >> 8); listAt[at++] = uint8_t(count);
             if (pr == 0) idxOf01 = at;
-            for (unsigned i = 0; i < counts[pr]; ++i) {
+            for (unsigned i = 0; i < count; ++i) {
                 PutBe16(listAt + at, (i * 7 + pr * 13) % kElems); at += 2;
                 listAt[at++] = uint8_t(i * 3 + pr);
                 listAt[at++] = uint8_t(i); listAt[at++] = uint8_t(255 - i); listAt[at++] = uint8_t(pr * 100); listAt[at++] = 255;
@@ -269,6 +283,9 @@ int main(int argc, char** argv) {
     std::printf("%s %s: %u frames, %llu vertices drawn, %llu calls refreshed, %llu bypassed, %llu builds, %llu hits, %u failures\n", scene.c_str(), mode.c_str(), framesChecked,
                 (unsigned long long)vertsDrawn, (unsigned long long)c[8], (unsigned long long)c[3], (unsigned long long)c[4], (unsigned long long)c[0], failures);
     vgx::DlCacheReport(stdout);
+#ifdef VGX_DL_TEST_CLEANUP
+    vgx::DlReleaseTestLists();
+#endif
     if (mode == "off") {
         if (c[8] != 0 || c[3] < 200) { std::fprintf(stderr, "FAIL: off: expected no refresh and the bypass of before (%llu refreshed, %llu bypassed)\n", (unsigned long long)c[8], (unsigned long long)c[3]); return 1; }
     } else if (c[8] < 150 || c[3] == 0) {

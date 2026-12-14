@@ -28,9 +28,10 @@ static int g_checks = 0, g_failed = 0;
 
 using namespace NpSettings;
 
-// set18: FRAME RATE's choices follow VitaPlanDefaults::kLock60 (AUTO / SMOOTH 60 / 30 LOCKED, or SMOOTH 60 / 30 LOCKED once SMOOTH 60 is the build's mode)
+// AUTO precedes the other choices only when SMOOTH 60 is not the build default.
 static const int kSmooth = VitaPlanDefaults::kLock60 ? 0 : 1;
 static const int kLocked = kSmooth + 1;
+static const int kNative = kLocked + 1;
 
 static int Find(const char* title) {
     for (int o = 0; o < OptionCount(); ++o)
@@ -308,8 +309,8 @@ int main(int argc, char** argv) {
     // save; 60 / unlocked by hand read CUSTOM. 1.3 prune: the UP TO 60 choice is gone (MSC_FPS_BETWEEN=pace is what AUTO does)
     {
         const int fr = Find("FRAME RATE");
-        // set18: one row for the frame rate (FRAME RATE and SMOOTH 60 MODE were two). SMOOTH 60 (DEFAULT) / 30 LOCKED since the 23 Nov console A/B (kLock60), AUTO / SMOOTH 60 / 30 LOCKED before; never a 45 mode
-        CHECK(fr >= 0 && ChoiceCount(fr) == kLocked + 1 && GetOption(fr).defaultChoice == 0 && Find("SMOOTH 60 MODE") < 0);
+        CHECK(fr >= 0 && ChoiceCount(fr) == kNative + 1 && GetOption(fr).defaultChoice == 0 && Find("SMOOTH 60 MODE") < 0);
+        CHECK(!std::strcmp(GetOption(fr).choices[kNative].label, "NATIVE 60"));
         CHECK(!std::strncmp(GetOption(fr).choices[kSmooth].label, "SMOOTH 60", 9) && !std::strcmp(GetOption(fr).choices[kLocked].label, "30 LOCKED"));
         if (!VitaPlanDefaults::kLock60) CHECK(!std::strcmp(GetOption(fr).choices[0].label, "AUTO") && !std::strcmp(GetOption(fr).choices[kSmooth].set[0].key, "MSC_LOCK60"));
         for (int c = 0; c < ChoiceCount(fr); ++c) CHECK(!std::strstr(GetOption(fr).choices[c].label, "45"));
@@ -318,6 +319,14 @@ int main(int argc, char** argv) {
         CHECK(s.choice[fr] == 0);
         std::string out;
         CHECK(Serialize(s, out) && CountLines(out, "MSC_FPS") == 0);
+        Step(s, fr, -1);
+        CHECK(s.choice[fr] == kNative);
+        CHECK(Serialize(s, out) && CountLines(out, "MSC_LOCK60=") == 1 && Has(out, "MSC_LOCK60=2") && CountLines(out, "MSC_FPS") == 0);
+        State native;
+        Load(native, out.c_str());
+        CHECK(native.choice[fr] == kNative && !Changed(native));
+        Step(native, fr, 1);
+        CHECK(native.choice[fr] == 0 && Serialize(native, out) && CountLines(out, "MSC_LOCK60") == 0);
         Step(s, fr, -1);
         CHECK(s.choice[fr] == kLocked);
         CHECK(Serialize(s, out) && Has(out, "MSC_FPS=30") && CountLines(out, "MSC_FPS=") == 1 && CountLines(out, "MSC_FPS_BETWEEN") == 0 && CountLines(out, "MSC_LOCK60") == 0);
@@ -603,7 +612,7 @@ int main(int argc, char** argv) {
     {
         struct Case { const char* row; int choices; const char* line[4]; };
         const Case cases[] = {
-            VitaPlanDefaults::kLock60 ? Case{"FRAME RATE", 2, {nullptr, "MSC_FPS=30", nullptr, nullptr}} : Case{"FRAME RATE", 3, {nullptr, "MSC_LOCK60=1", "MSC_FPS=30", nullptr}},
+            VitaPlanDefaults::kLock60 ? Case{"FRAME RATE", 3, {nullptr, "MSC_FPS=30", "MSC_LOCK60=2", nullptr}} : Case{"FRAME RATE", 4, {nullptr, "MSC_LOCK60=1", "MSC_FPS=30", "MSC_LOCK60=2"}},
             {"HD CHARACTERS", 2, {nullptr, "MSC_HDTEX=0", nullptr, nullptr}},
             {"DEPTH OF FIELD", 2, {nullptr, "MSC_DOF=lazy", nullptr, nullptr}},
             {"SHARPNESS", 3, {nullptr, "MSC_VITA_UPSCALE=off", "MSC_VITA_UPSCALE=sharp", nullptr}},
@@ -1091,7 +1100,7 @@ int main(int argc, char** argv) {
                 CHECK(Find(gone) == -1 && OptionIndex(gone) == -1);
             for (int i = 0; i < InfoCount(); ++i) CHECK(std::strcmp(InfoTitle(i), "PICTURE (AUTO)") != 0 && std::strcmp(InfoTitle(i), "SETTINGS AT START") != 0);
             // the choices that went from kept rows
-            CHECK(ChoiceCount(Find("FRAME RATE")) == kLocked + 1 && ChoiceCount(Find("DEPTH OF FIELD")) == 2 && ChoiceCount(Find("SHARPNESS")) == 3);
+            CHECK(ChoiceCount(Find("FRAME RATE")) == kNative + 1 && ChoiceCount(Find("DEPTH OF FIELD")) == 2 && ChoiceCount(Find("SHARPNESS")) == 3);
             CHECK(ChoiceCount(Find("ORIGINAL GAME FIXES")) == 2 && ChoiceCount(Find("MEGA SAVE SPEED")) == 2 && ChoiceCount(Find("MEGA SAVE AIM")) == 3);
             for (int o = 0; o < OptionCount(); ++o)
                 for (int c = 0; c < ChoiceCount(o); ++c) {

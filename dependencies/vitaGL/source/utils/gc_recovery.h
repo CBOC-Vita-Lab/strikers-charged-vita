@@ -34,6 +34,12 @@ static int gc_return_credit(void) {
 	return res >= 0;
 }
 
+static void gc_advance_producer(void) {
+	frame_purge_idx = (frame_purge_idx + 1) % FRAME_PURGE_SLOTS;
+	frame_elem_purge_idx = 0;
+	frame_rt_purge_idx = 0;
+}
+
 static int gc_enqueue(uint32_t *ticket) {
 	int res;
 	const uint32_t gcj_t0 = sceKernelGetProcessTimeLow(); // 0064
@@ -56,6 +62,9 @@ static int gc_enqueue(uint32_t *ticket) {
 		gc_return_credit();
 		return 0;
 	}
+	// Keep at most three collector jobs outstanding.
+	// Seven slots keep the four-frame retirement age separate from producer progress.
+	gc_advance_producer();
 	// Every submitted bucket job is counted, including pre-ready legacy retries.
 	uint32_t target = __atomic_add_fetch(&gc_requested, 1, __ATOMIC_RELAXED);
 	res = sceKernelSignalSema(gc_mutex[0], 1);

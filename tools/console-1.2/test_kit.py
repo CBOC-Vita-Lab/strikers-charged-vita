@@ -163,7 +163,7 @@ class Generated(unittest.TestCase):
     def test_runs_turn_the_build_defaults_off(self):
         """The 1.2/1.3 defaults (vita_plan.cpp: quality and timing switches) are on in the build, so a kit run that names one of those keys must write a value
         that differs from the default, and every default is switched off by at least one run (the A/B of the owner's 'best experience by default').
-        Switches promoted or flipped later in 2.0 (ship26/int26/int28) are kept out of the frozen console-1.2 kit check."""
+        Switches promoted later are checked by the runtime suite, not this frozen console-1.2 matrix."""
         promoted_in_2_0 = {
             "MSC_BALL_FINS", "MSC_DOF", "MSC_FPS_PROBE_ASYNC", "MSC_FX_GLOW", "MSC_FX_GLOW_COARSE",
             "MSC_FX_GOV_MAX", "MSC_FX_MENU", "MSC_FX_OFFVIEW", "MSC_HELD_GOV_SEED", "MSC_HELD_GOV_SIZE",
@@ -177,6 +177,7 @@ class Generated(unittest.TestCase):
         block = block[:block.index("};")]
         defaults = dict(re.findall(r'\{"([A-Z0-9_]+)", "([^"]*)"\}', block))
         defaults.update(re.findall(r'add\("(MSC_VGX_MSAA)", "([^"]*)"\)', plan))
+        self.assertEqual(defaults.pop("MSC_VITA_QUEUE_WAIT"), "event")  # promoted in 2.1; poll override in test_settings_runtime.cpp
         defaults = {k: v for k, v in defaults.items() if k not in promoted_in_2_0}
         self.assertGreaterEqual(len(defaults), 11)
         turned_off = set()

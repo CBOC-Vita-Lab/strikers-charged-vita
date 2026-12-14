@@ -21,6 +21,8 @@ void DecodeTexture(const uint8_t* src, uint32_t width, uint32_t height, uint32_t
 bool DecodeTextureLA88(const uint8_t* src, uint32_t width, uint32_t height, uint32_t fmt, uint8_t* dstLA);
 // GX I8 to one byte a texel (walk15, MSC_VGX_I8CHURN): the tiles' rows copied out, width a multiple of 8 and height of 4 (false otherwise). The bytes DecodeTextureLA88 writes at every even place.
 bool DecodeTextureI8(const uint8_t* src, uint32_t width, uint32_t height, uint8_t* dst);
+// GX I4/I8 -> one intensity byte per texel, including clipped edge tiles.
+bool DecodeIntensity(const uint8_t* src, uint32_t width, uint32_t height, uint32_t fmt, uint8_t* dst);
 // CMPR is S3TC DXT1 in another byte and block order: converts one level (8x8 tiles of four
 // big-endian sub-blocks) into ((w + 3) / 4) * ((h + 3) / 4) DXT1 blocks, row-major, as
 // GL_COMPRESSED_RGBA_S3TC_DXT1_EXT takes them. Returns false (dst unusable) when the level

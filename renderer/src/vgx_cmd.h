@@ -170,6 +170,17 @@ struct DrawRec {
     uint8_t cls = 0;               // W12 FG: the draw class (EXT_LAYER, CLS_*): from CLS_BG_FIRST background, else foreground; 0 unknown
     uint8_t layer = 0;             // W12 FG: the game's layer view (eCLV) it was drawn in (diagnostics)
     uint8_t fx = 0;                // FX: an additive effect sprite draw (EXT_FX), which the back end may draw at a lower resolution
+
+    DrawRec() = default;
+    // Build directly in the command vector. Default-constructing then assigning
+    // clears 180 bytes and writes default bindings before overwriting them.
+    // Initialize both arrays here: memcpy in the body leaves the default stores
+    // in the ARM build. Keep the argument list short to inline emplace_back.
+    DrawRec(const uint32_t (&blocks)[UB_COUNT], const RenderState& state, const TexBind (&bindings)[8]) noexcept
+        : ublock{blocks[0], blocks[1], blocks[2], blocks[3], blocks[4], blocks[5]}, rs(state),
+          tex{bindings[0], bindings[1], bindings[2], bindings[3], bindings[4], bindings[5], bindings[6], bindings[7]} {
+        static_assert(UB_COUNT == 6, "Initialize all draw uniform offsets");
+    }
 };
 
 // ----------------------------------------------------------------- shaders
@@ -190,6 +201,7 @@ struct ShaderSource {
     uint8_t nMv = 0, nTm = 0, nPtm = 0, nPal = 0, nLt = 0;
     uint8_t nBone = 0; // W5 SKIN: u_bone (vec4), 0 = not a GPU-skinning shader
     uint8_t nTev = 28; // fragment: size of u_tev
+    uint8_t tevInitMask = 15; // which of prev/c0/c1/c2 are read before their first write
     uint8_t zfVec = 0; // fragment: not 0: index of the Z-freeze plane in u_tev (the back end scales it to the render target)
     // W12 SHADER census (MSC_VGX_SHCENSUS, diagnostics): facts about the key the text came from. Not part of the text.
     uint8_t cAlphaOn = 0, cAlphaTest = 0, cFog = 0, cStages = 0, cProjMask = 0, cNop = 0, cNopHalf = 0, cConstAlpha = 0, cConstVal = 0, cTexAlphaMap = 0xFF, cTexZeroMap = 0xFF;
@@ -520,6 +532,8 @@ void SetPictureSize(int w, int h);
 // (a step to a smaller picture, which was a compile and a link in play). Returns the number of programs ready.
 int PrewarmPicturePrograms(int mode);
 int PictureModeFromString(const char* text);   // -1: not a mode name
+// After SetPictureSize: a zero-gain COMBINED pass that is exactly a 1:1 copy of the whole EFB.
+bool CanBlitNativePicture(int x, int y, int w, int h, int mode, float sharpen);
 // Draws the display copy rectangle (x, y, w, h in render-target pixels, as in PresentHook) of the EFB into
 // the rectangle (dx, dy, dw, dh) of framebuffer object `fbo` (0: the display). flipY: the picture's top
 // row goes to the top of an upright GL framebuffer (the display) instead of GL row 0 (a read-back).

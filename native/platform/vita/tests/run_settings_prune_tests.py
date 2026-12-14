@@ -19,7 +19,7 @@ MUTANTS = [
     (SET, "if (wasInBlock || s.reset) {", "if (true) {", "a retired line outside the block (a kit or hand line) is dropped"),
     (SET, "if (wasInBlock || s.reset) {", "if (wasInBlock) {", "RESET TO DEFAULTS leaves a retired line"),
     (SET, "    s.reset = true;   // (Serialize then drops", "    s.reset = false;   // (Serialize then drops", "ResetAll does not mark the reset"),
-    (SET, '{{"SMOOTH 60 (DEFAULT)", {}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}}}', '{{"SMOOTH 60 (DEFAULT)", {}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}, {"UP TO 60", {{"MSC_FPS_BETWEEN", "pace"}}}}}', "a removed key (MSC_FPS_BETWEEN) is owned by a row again"),
+    (SET, '{{"SMOOTH 60 (DEFAULT)", {}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}, {"NATIVE 60", {{"MSC_LOCK60", "2"}}}}}', '{{"SMOOTH 60 (DEFAULT)", {}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}, {"UP TO 60", {{"MSC_FPS_BETWEEN", "pace"}}}}}', "a removed key (MSC_FPS_BETWEEN) is owned by a row again"),
     (SET, '{"CRISP", {{"MSC_VITA_UPSCALE", "sharp"}}}}},', "}},", "a kept row (SHARPNESS) lost a choice"),
     (SET, '{{"OFF (DEFAULT)", {}}, {"ON", {{"MSC_DOF", "lazy"}}}}},', '{{"OFF (DEFAULT)", {}}, {"ON", {{"MSC_DOF", "lazy"}}}, {"ON (AS GAME)", {{"MSC_DOF", "1"}}}}},', "the removed DEPTH OF FIELD choice is back"),
     (SET, [('{"SAFE START", {"CORE PLAN", "VERSION",', '{"SAFE START", {"CORE PLAN", "PRIORITIZE PLAYERS", "VERSION",'),

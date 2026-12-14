@@ -50,6 +50,17 @@ struct Hist {
 struct RenderWin {
     Hist queue, limiter, gpu;   // ms per picture: the display-queue call, the GPU-queue limiter, the GPU's busy time of a frame
     uint32_t swaps = 0, limiterWaits = 0;
+    uint32_t liveCopies = 0, liveNative = 0, liveBlits = 0;
+    // Count the scene source, before a split HUD can make a reduced scene
+    // look like a full-size one. These are submissions, not displayed flips.
+    void Scene(int w, int h, bool live, bool direct) {
+        if (!live) return;
+        ++liveCopies;
+        if (w == 960 && h == 544) {
+            ++liveNative;
+            if (direct) ++liveBlits;
+        }
+    }
     double startMs = -1.0;
     void Swap(double nowMs, float queueMs, float limiterMs, float gpuMs) {
         if (startMs < 0.0) startMs = nowMs;
@@ -64,9 +75,11 @@ struct RenderWin {
         const double s = (nowMs - startMs) / 1000.0;
         const int n = std::snprintf(out, cap,
                                     "[pace] render picture %llu, %.1f s, %u swaps (%.1f a second): display-queue call median/p95/max %.0f/%.0f/%.0f ms; GPU-queue limiter waited %u times, median/p95/max %.0f/%.0f/%.0f ms; "
-                                    "GPU busy mean/p95/max %.1f/%.0f/%.0f ms (%u timed)",
+                                    "GPU busy mean/p95/max %.1f/%.0f/%.0f ms (%u timed); live scene 960x544 %u/%u, direct %u",
                                     static_cast<unsigned long long>(picture), s, swaps, s > 0 ? swaps / s : 0.0, queue.Percentile(0.5), queue.Percentile(0.95), queue.max, limiterWaits,
-                                    limiter.Percentile(0.5), limiter.Percentile(0.95), limiter.max, gpu.Mean(), gpu.Percentile(0.95), gpu.max, gpu.n);
+                                    limiter.Percentile(0.5), limiter.Percentile(0.95), limiter.max, gpu.Mean(), gpu.Percentile(0.95), gpu.max, gpu.n,
+                                    liveNative, liveCopies, liveBlits);
+        liveNative = liveCopies = liveBlits = 0;
         queue.Clear(); limiter.Clear(); gpu.Clear();
         swaps = limiterWaits = 0;
         startMs = nowMs;

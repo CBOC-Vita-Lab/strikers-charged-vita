@@ -27,7 +27,9 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #if defined(__vita__) || defined(__VGX_VITA__)
@@ -69,6 +71,10 @@ void (*g_log)(const char*, ...) __attribute__((format(printf, 1, 2))) = nullptr;
 int g_mode = 0; // 0 off, 1 replace, 2 dry run
 int g_requested = 1; // MSC_HDTEX as read (the run header: a missing pack leaves g_mode 0 without the switch being off)
 FILE* g_file = nullptr;
+std::string g_path;
+PackHeader g_header{};
+uint64_t g_indexHash = 0;
+char g_readBuffer[16 * 1024]; // one file owner: boot, then either the reader or synchronous uploads
 std::vector<PackEntry> g_index;
 std::vector<uint64_t> g_shapes; // sorted ShapeKey()s of the originals: the filter in front of the hash
 std::vector<char> g_names;
@@ -109,14 +115,68 @@ void Note(const char* fmt, ...) {
     else std::fprintf(stderr, "%s\n", buf);
 }
 
+bool ReadHeader(FILE* file, PackHeader& h) {
+    // Avoid newlib's small default refill size on the memory card. Only one stream
+    // uses this buffer; on failure it is closed before the next one is opened.
+    std::setvbuf(file, g_readBuffer, _IOFBF, sizeof g_readBuffer);
+    return std::fread(&h, sizeof h, 1, file) == 1 && !std::memcmp(h.magic, "HDTX", 4) && h.version == 1 &&
+           h.count < 65536 && h.indexOff >= sizeof h &&
+           h.namesOff >= static_cast<uint64_t>(h.indexOff) + h.count * sizeof(PackEntry) &&
+           h.dataOff >= h.namesOff && h.fileSize >= h.dataOff && h.fileSize <= 0x7fffffffu &&
+           std::fseek(file, 0, SEEK_END) == 0 && std::ftell(file) == static_cast<long>(h.fileSize);
+}
+
+bool SamePack(FILE* file) {
+    PackHeader h{};
+    if (!ReadHeader(file, h) || std::memcmp(&h, &g_header, sizeof h) ||
+        std::fseek(file, static_cast<long>(h.indexOff), SEEK_SET) != 0) return false;
+    // g_index no longer contains the excluded eye frames. Compare all on-disk
+    // entries against their original hash without allocating a second index.
+    XXH3_state_t hash;
+    XXH3_INITSTATE(&hash);
+    XXH3_64bits_reset(&hash);
+    uint8_t chunk[2048];
+    for (size_t left = h.count * sizeof(PackEntry); left;) {
+        const size_t n = std::min(left, sizeof chunk);
+        if (std::fread(chunk, 1, n, file) != n) return false;
+        XXH3_64bits_update(&hash, chunk, n);
+        left -= n;
+    }
+    return XXH3_64bits_digest(&hash) == g_indexHash;
+}
+
 bool ReadAt(uint32_t off, void* dst, uint32_t n) {
-    if (!g_preload.empty()) {
-        if (static_cast<uint64_t>(off) + n > g_preload.size()) return false;
-        std::memcpy(dst, g_preload.data() + off, n);
+    // Suspend can invalidate the card handle. Retry a failed seek or short
+    // read once, here on the owning thread, never inside the power callback.
+    auto read = [&] {
+        return std::fseek(g_file, static_cast<long>(off), SEEK_SET) == 0 && std::fread(dst, 1, n, g_file) == n;
+    };
+    if (g_file) {
+        if (read()) return true;
+        std::fclose(g_file);
+    }
+    g_file = std::fopen(g_path.c_str(), "rb");
+    if (!g_file) return false;
+    if (SamePack(g_file) && read()) {
+        Note("hdtex: recovered texture stream after a failed read");
         return true;
     }
-    if (!g_file || std::fseek(g_file, static_cast<long>(off), SEEK_SET) != 0) return false;
-    return std::fread(dst, 1, n, g_file) == n;
+    std::fclose(g_file);
+    g_file = nullptr;
+    return false;
+}
+
+using Levels = decltype(TexUpload::levels);
+void SplitLevels(const PackEntry& e, const uint8_t* src, uint32_t levels, Levels& out) {
+    out.clear();
+    out.reserve(levels);
+    for (uint32_t l = 0, lw = e.w, lh = e.h; l < levels; ++l) {
+        const uint32_t n = LevelBytes(e.format, lw, lh);
+        out.emplace_back(src, src + n);
+        src += n;
+        lw = lw > 1 ? lw >> 1 : 1;
+        lh = lh > 1 ? lh >> 1 : 1;
+    }
 }
 
 // 1.1 (Strikers): the pack is too big to preload (37 MiB), and a read from the memory card on the player thread took 5-51 ms
@@ -125,61 +185,63 @@ bool ReadAt(uint32_t off, void* dst, uint32_t n) {
 // replacement takes its place, a few frames later. MSC_HDTEX_ASYNC=0: read on the player thread as the Galaxy port does.
 struct Slot {
     std::atomic<uint8_t> state{0};   // 0 nothing, 1 queued, 2 data ready, 3 read failed
-    std::vector<uint8_t> blob;       // (written by the reader before state 2, taken by the player after)
-    uint32_t bytes = 0;
+    Levels mips;                     // prepared on the reader, moved to the upload after state 2
+    uint32_t bytes = 0, levels = 0;
 };
 std::unique_ptr<Slot[]> g_slots;
 bool g_async = false;
 std::mutex g_qMutex;
 std::condition_variable g_qCv;
 std::deque<uint32_t> g_queue;
-std::atomic<uint32_t> g_queued{0}, g_pendingHits{0};
+struct Reader {
+    std::thread worker;
+    bool stop = false;
+    ~Reader() {
+        if (worker.joinable()) {
+            {
+                std::lock_guard<std::mutex> lk(g_qMutex);
+                stop = true;
+            }
+            g_qCv.notify_one();
+            worker.join();
+        }
+        if (g_file) std::fclose(g_file);
+    }
+} g_reader; // stop before the queue, condition variable and slots are destroyed
 
 void ReaderLoop() {
     for (;;) {
         uint32_t idx;
         {
             std::unique_lock<std::mutex> lk(g_qMutex);
-            g_qCv.wait(lk, [] { return !g_queue.empty(); });
+            g_qCv.wait(lk, [] { return g_reader.stop || !g_queue.empty(); });
+            if (g_reader.stop) return;
             idx = g_queue.front();
             g_queue.pop_front();
         }
         Slot& sl = g_slots[idx];
         const PackEntry& e = g_index[idx];
         const uint64_t t0 = NowNs();
-        sl.blob.resize(sl.bytes);
-        const bool ok = ReadAt(e.off, sl.blob.data(), sl.bytes);
+        std::vector<uint8_t> blob(sl.bytes);
+        const bool ok = ReadAt(e.off, blob.data(), sl.bytes);
         const uint64_t rd = NowNs() - t0;
         g_readNs.fetch_add(rd, std::memory_order_relaxed);
         if (rd > g_readMaxNs.load(std::memory_order_relaxed)) g_readMaxNs.store(rd, std::memory_order_relaxed);
         if (!ok) {
             Note("hdtex: %s: read failed (offset %u, %u bytes)", NameOf(e), e.off, sl.bytes);
-            std::vector<uint8_t>().swap(sl.blob);
             sl.state.store(3, std::memory_order_release);
             continue;
         }
+        SplitLevels(e, blob.data(), sl.levels, sl.mips);
         g_bytesRead.fetch_add(sl.bytes, std::memory_order_relaxed);
         sl.state.store(2, std::memory_order_release);
     }
 }
 
-bool Ready(uint32_t idx) { return g_slots && idx < g_index.size() && g_slots[idx].state.load(std::memory_order_acquire) >= 2; }
-
-void FillUpload(const PackEntry& e, const uint8_t* src, uint32_t levels, TexUpload& up) {
-    up.width = e.w;
-    up.height = e.h;
-    up.format = e.format == kPackDxt5 ? TF_DXT5 : TF_DXT1;
-    up.genMips = false;
-    up.levels.clear();
-    up.levels.reserve(levels);
-    for (uint32_t l = 0, lw = e.w, lh = e.h; l < levels; ++l) {
-        const uint32_t n = LevelBytes(e.format, lw, lh);
-        up.levels.emplace_back(src, src + n);
-        src += n;
-        lw = lw > 1 ? lw >> 1 : 1;
-        lh = lh > 1 ? lh >> 1 : 1;
-    }
-    up.authored = static_cast<uint8_t>(levels);
+bool Ready(uint32_t idx) {
+    // More than one cache entry may await the same slot. If another took
+    // the result (state 0), let this one queue a fresh read instead of hanging.
+    return g_slots && idx < g_index.size() && g_slots[idx].state.load(std::memory_order_acquire) != 1;
 }
 
 // The texture cache's hook (player thread): 0 not replaced, 1 replaced (`up` filled), 2 on its way (*wait: ask Ready(*wait)).
@@ -222,25 +284,28 @@ int Replace(const TexReplaceQuery& q, TexUpload& up, uint32_t* wait) {
     if (g_async) {
         Slot& sl = g_slots[idx];
         const uint8_t st = sl.state.load(std::memory_order_acquire);
-        if (st == 3) return 0;
-        if (st == 0 || (st == 2 && sl.bytes != bytes)) {
-            if (st == 2) std::vector<uint8_t>().swap(sl.blob);
+        if (st == 3) {
+            sl.state.store(0, std::memory_order_relaxed); // fail this upload, not every future request
+            return 0;
+        }
+        // A queued slot belongs to the reader until state 2. A second
+        // requester can use different mip limits; recheck on consumption.
+        if (st == 0 || (st == 2 && (sl.bytes != bytes || sl.levels != levels))) {
+            if (st == 2) sl.mips.clear();
             sl.bytes = bytes;
+            sl.levels = levels;
             sl.state.store(1, std::memory_order_relaxed);
             {
                 std::lock_guard<std::mutex> lk(g_qMutex);
                 g_queue.push_back(idx);
             }
             g_qCv.notify_one();
-            g_queued.fetch_add(1, std::memory_order_relaxed);
             *wait = idx;
             return 2;
         }
         if (st == 1) { *wait = idx; return 2; }
         // ready: hand it over, and give the memory back (a later upload of the texture reads it again)
-        g_hits.fetch_add(1, std::memory_order_relaxed);
-        FillUpload(e, sl.blob.data(), levels, up);
-        std::vector<uint8_t>().swap(sl.blob);
+        up.levels = std::move(sl.mips);
         sl.state.store(0, std::memory_order_relaxed);
         if (g_logLeft > 0) {
             --g_logLeft;
@@ -248,11 +313,11 @@ int Replace(const TexReplaceQuery& q, TexUpload& up, uint32_t* wait) {
                  e.format == kPackDxt5 ? "DXT5" : "DXT1", levels, bytes >> 10);
         }
     } else {
-        g_hits.fetch_add(1, std::memory_order_relaxed);
-        std::vector<uint8_t> blob(bytes);
-        const bool ok = ReadAt(e.off, blob.data(), bytes);
+        std::vector<uint8_t> blob;
+        if (g_preload.empty()) blob.resize(bytes);
+        const bool ok = !g_preload.empty() || ReadAt(e.off, blob.data(), bytes);
         const uint64_t rd = NowNs() - t1;
-        if (g_logLeft > 0) {   // (with the read time: the pack is read on first use when it is too big to preload)
+        if (ok && g_logLeft > 0) {   // (with the read time: the pack is read on first use when it is too big to preload)
             --g_logLeft;
             Note("hdtex: %s %ux%u -> %ux%u %s, %u levels, %u KiB, read in %.1f ms", NameOf(e), q.width, q.height, e.w, e.h, e.format == kPackDxt5 ? "DXT5" : "DXT1",
                  levels, bytes >> 10, rd / 1e6);
@@ -264,8 +329,14 @@ int Replace(const TexReplaceQuery& q, TexUpload& up, uint32_t* wait) {
             return 0;
         }
         g_bytesRead.fetch_add(bytes, std::memory_order_relaxed);
-        FillUpload(e, blob.data(), levels, up);
+        SplitLevels(e, g_preload.empty() ? blob.data() : g_preload.data() + e.off, levels, up.levels);
     }
+    up.width = e.w;
+    up.height = e.h;
+    up.format = e.format == kPackDxt5 ? TF_DXT5 : TF_DXT1;
+    up.genMips = false;
+    up.authored = static_cast<uint8_t>(levels);
+    g_hits.fetch_add(1, std::memory_order_relaxed);
     const uint64_t live = q.liveBytes + bytes;
     if (live > g_peakLive.load(std::memory_order_relaxed)) g_peakLive.store(live, std::memory_order_relaxed);
     return 1;
@@ -310,8 +381,7 @@ void Install(void (*log)(const char* fmt, ...) __attribute__((format(printf, 1, 
         return;
     }
     PackHeader h{};
-    bool ok = std::fread(&h, sizeof h, 1, f) == 1 && !std::memcmp(h.magic, "HDTX", 4) && h.version == 1 && h.count < 65536 &&
-              h.indexOff >= sizeof h && h.namesOff >= h.indexOff + h.count * sizeof(PackEntry) && h.dataOff >= h.namesOff;
+    bool ok = ReadHeader(f, h);
     if (ok) {
         g_index.resize(h.count);
         g_names.resize(h.dataOff - h.namesOff + 1, 0);
@@ -320,7 +390,7 @@ void Install(void (*log)(const char* fmt, ...) __attribute__((format(printf, 1, 
         for (size_t i = 0; ok && i < g_index.size(); ++i) {
             const PackEntry& e = g_index[i];
             ok = (i == 0 || g_index[i - 1].key < e.key) && (e.format == kPackDxt1 || e.format == kPackDxt5) && e.levels >= 1 && e.w && e.h &&
-                 !(e.w & (e.w - 1)) && !(e.h & (e.h - 1)) && static_cast<uint64_t>(e.off) + e.size <= h.fileSize;
+                 !(e.w & (e.w - 1)) && !(e.h & (e.h - 1)) && e.off >= h.dataOff && static_cast<uint64_t>(e.off) + e.size <= h.fileSize;
         }
     }
     if (!ok) {
@@ -330,6 +400,8 @@ void Install(void (*log)(const char* fmt, ...) __attribute__((format(printf, 1, 
         g_mode = 0;
         return;
     }
+    g_header = h;
+    g_indexHash = XXH3_64bits(g_index.data(), g_index.size() * sizeof(PackEntry));
     // 1.3 MSC_HDTEX_FACES=0 (default): the eye frames stay the game's own, whatever the pack holds. The blink is a swap of three textures (Blinker.cpp), so they are hit by key as
     // any other, but the closed ones are on screen for one or two pictures: their first upload comes in the blink and shows the original while the read runs (async), they ask
     // for budget after everything else on screen (so they are the ones refused), and each was upscaled alone. An open HD eye then flicks to another picture at every blink. The
@@ -354,13 +426,13 @@ void Install(void (*log)(const char* fmt, ...) __attribute__((format(printf, 1, 
         if (std::fseek(f, 0, SEEK_SET) != 0 || std::fread(g_preload.data(), 1, h.fileSize, f) != h.fileSize) g_preload.clear();
     }
     if (!g_preload.empty()) std::fclose(f);
-    else g_file = f;
-    g_async = g_preload.empty() && EnvInt("MSC_HDTEX_ASYNC", 1) != 0;
+    else { g_path = path; g_file = f; }
+    g_async = g_mode != 2 && g_preload.empty() && EnvInt("MSC_HDTEX_ASYNC", 1) != 0;
     if (g_async) {
         g_slots.reset(new Slot[g_index.size()]);
-        std::thread(ReaderLoop).detach();   // (the session's lifetime; it sleeps while nothing is queued)
+        g_reader.worker = std::thread(ReaderLoop);
     }
-    SetTextureReplaceHook(&Replace, g_mipFilter, &Ready);
+    SetTextureReplaceHook(&Replace, g_mipFilter, g_async ? &Ready : nullptr);
     Note("hdtex: %s: %u textures in %u shapes, %u KiB; opened in %.1f ms%s; budget %llu MiB%s", path, h.count, static_cast<unsigned>(g_shapes.size()),
          h.fileSize >> 10, (NowNs() - t0) / 1e6, g_preload.empty() ? (g_async ? ", data read on first use by a reader thread" : ", data read on first use") : ", whole pack preloaded",
          static_cast<unsigned long long>(g_budget >> 20), g_mode == 2 ? "; DRY RUN (MSC_HDTEX=2): originals uploaded" : "");

@@ -55,14 +55,45 @@ bool sLookupFull;
 unsigned long sSnapGeneration;   // the arena generation the list belongs to
 unsigned long sSnapCount, sSnapFail, sSnapGrown;
 int sSnapEnabled = -1;
+int sSkinLookup = 1;
+unsigned long sOffsetHits, sOffsetChecks, sOffsetBad;
 
-inline unsigned long SkinOffsetOf(GLMaterialProgram* program, unsigned long paramSize)
+inline unsigned long ScanSkinOffset(const GXMaterialParameter* info, unsigned long count, unsigned long paramSize)
 {
-    const GXMaterialParameter* info = program->GetParameters();
-    for (unsigned long i = 0; i < program->parameterCount; ++i, ++info)
+    for (unsigned long i = 0; i < count; ++i, ++info)
         if (info->hash == kSkinMatricesHash && info->offset + 8 <= paramSize)
             return info->offset;
     return 0xFFFF;
+}
+
+// Programs expose fixed parameter descriptors. Only memoize the field's
+// position during this arena generation, never a packet's mutable data or
+// the matrix buffer itself. Like the snapshot list, only the producer writes.
+inline unsigned long SkinOffsetOf(GLMaterialProgram* program, unsigned long paramSize)
+{
+    const GXMaterialParameter* info = program->GetParameters();
+    const unsigned long count = program->parameterCount;
+    if (!sSkinLookup || count < 3)
+        return ScanSkinOffset(info, count, paramSize);
+    struct Entry {
+        const GXMaterialParameter* info;
+        unsigned long count, bytes, generation, offset;
+    };
+    static Entry slots[64];
+    const unsigned int key = (unsigned int)((unsigned long)info >> 3) * 2654435761u;
+    Entry& slot = slots[key >> 26];
+    const bool hit = slot.info == info && slot.count == count && slot.bytes == paramSize && slot.generation == sSnapGeneration;
+    if (!hit)
+        slot = Entry{info, count, paramSize, sSnapGeneration, ScanSkinOffset(info, count, paramSize)};
+    if (sSkinLookup == 2) {
+        if (hit) ++sOffsetHits;
+        const unsigned long reference = ScanSkinOffset(info, count, paramSize);
+        if (reference != slot.offset) ++sOffsetBad;
+        if ((++sOffsetChecks & 0x1FFFFu) == 0)
+            fprintf(stderr, "[skinlookup] %lu lookups %lu hits %lu mismatches\n", sOffsetChecks, sOffsetHits, sOffsetBad);
+        return reference;
+    }
+    return slot.offset;
 }
 
 // gt27 (MSC_FS_SKINDEDUP=1, default 0): several packets of one skin mesh point at the same skin matrix buffer; the refresh at the fork copied it once per packet.
@@ -181,6 +212,8 @@ const glModelPacket* GLSnapshotPacket(const glModelPacket* src)
     {
         const char* e = getenv("MSC_FS_SNAP");
         sSnapEnabled = (e != 0 && e[0] == '0') ? 0 : 1;
+        const char* lookup = getenv("MSC_FS_SKINLOOKUP");
+        sSkinLookup = !lookup ? 1 : (*lookup == '0' ? 0 : (*lookup == '2' ? 2 : 1));
     }
     if (!sSnapEnabled)
         return src;

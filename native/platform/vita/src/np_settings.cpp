@@ -30,17 +30,18 @@ namespace {
 // FRAME RATE (set18: one row for what FRAME RATE and SMOOTH 60 MODE did between them). SMOOTH 60 is MSC_LOCK60=1 (docs/TECHNICAL.md "LOCKED 60"): 60 first, the picture size and
 // effects give way, 30 only as a relief (with MSC_LOCK60_HOLD, the plan's default, the 60 is judged on the delivered rate). 30 LOCKED is MSC_FPS=30: every picture shown for exactly
 // two refreshes. AUTO (MSC_FPS and MSC_LOCK60 unset) is the 1.2 governor: up to 60 by scene. The first choice writes nothing and must be the build's own mode, so the row follows the
-// one switch VitaPlanDefaults::kLock60 (vita_plan_defaults.h): while it is false AUTO is that choice and SMOOTH 60 writes MSC_LOCK60=1; once it is true the row is SMOOTH 60 / 30 LOCKED
+// one switch VitaPlanDefaults::kLock60 (vita_plan_defaults.h): while it is false AUTO is that choice and SMOOTH 60 writes MSC_LOCK60=1; once it is true SMOOTH 60 is the default
 // (AUTO goes: the owner rejected modes that are only worse) and a file's MSC_LOCK60=1 reads as the default (IsBuildDefault). The 45 cadence as a choice of its own was rejected on
 // 18 Nov; MSC_FPS=45 is read as 30 by the plan. MSC_FPS=60|unlocked exist for testing by hand (a file with them reads CUSTOM).
+// NATIVE 60 keeps the 60 target at 960x544; append it so existing choices retain their indices.
 constexpr Option kFrameRateAuto = {"FRAME RATE",
-                                   {"SMOOTH 60 aims for 60 and gives way in heavy scenes. 30 LOCKED: always 30.", ""},
+                                   {"60 fps target: SMOOTH 60 adjusts resolution. NATIVE 60 keeps 960x544.", ""},
                                    0,
-                                   {{"AUTO", {}}, {"SMOOTH 60", {{"MSC_LOCK60", "1"}}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}}};
+                                   {{"AUTO", {}}, {"SMOOTH 60", {{"MSC_LOCK60", "1"}}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}, {"NATIVE 60", {{"MSC_LOCK60", "2"}}}}};
 constexpr Option kFrameRateSmooth = {"FRAME RATE",
-                                     {"SMOOTH 60 aims for 60 and gives way in heavy scenes. 30 LOCKED: always 30.", ""},
+                                     {"60 fps target: SMOOTH 60 adjusts resolution. NATIVE 60 keeps 960x544.", ""},
                                      0,
-                                     {{"SMOOTH 60 (DEFAULT)", {}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}}};
+                                     {{"SMOOTH 60 (DEFAULT)", {}}, {"30 LOCKED", {{"MSC_FPS", "30"}}}, {"NATIVE 60", {{"MSC_LOCK60", "2"}}}}};
 
 constexpr Option kTable[] = {
     // (called PERFORMANCE MODE in 1.0-1.2; the key, its readers and the files are unchanged)
@@ -335,10 +336,6 @@ bool IsBuildDefault(const char* key, const std::string& value) {
     return false;
 }
 
-// set18: a key a row owns without any of its choices writing it: MSC_LOCK60 once SMOOTH 60 is the build's mode (the row's first choice writes nothing). A file may name its build value
-// (1 reads as the row's choices say); any other value is none of the choices (CUSTOM), and the row's next save drops the line.
-const char* ExtraKey(const char* title) { return VitaPlanDefaults::kLock60 && std::strcmp(title, "FRAME RATE") == 0 ? "MSC_LOCK60" : nullptr; }
-
 // The file holds this choice when every key the option owns has the value the choice gives it (a key the choice does not mention must be absent).
 bool Matches(const std::vector<Line>& vars, const Option& option, const Choice& choice) {
     for (const Choice& any : option.choices) {
@@ -354,9 +351,6 @@ bool Matches(const std::vector<Line>& vars, const Option& option, const Choice& 
             if (want ? !(have && *have == want) : have != nullptr) return false;
         }
     }
-    if (const char* k = ExtraKey(option.title))
-        if (const std::string* have = Lookup(vars, k))
-            if (!IsBuildDefault(k, *have)) return false;
     return true;
 }
 
@@ -372,8 +366,6 @@ bool OptionOverridden(int option, const std::vector<Line>& vars) {
 }
 
 bool OptionOwnsKey(int option, const std::string& key) {
-    if (const char* k = ExtraKey(kTable[option].title))
-        if (key == k) return true;
     if (std::strcmp(kTable[option].title, "CORE PLAN") == 0 && CorePlanOverride(key)) return true;
     for (const Choice& c : kTable[option].choices) {
         if (!c.label) break;

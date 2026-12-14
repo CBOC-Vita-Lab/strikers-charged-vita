@@ -35,6 +35,17 @@ static uint32_t Rnd() { s ^= s << 13; s ^= s >> 7; s ^= s << 17; return static_c
 
 int main() {
     long checks = 0, bad = 0;
+    for (uint32_t k : {0u, 1u, 0x7fffffffu, 0x80000000u, 0xfffffffeu, 0xffffffffu}) {
+        ++checks;
+        if (UsableKey(k) != (k > 0 && k < UINT32_MAX)) ++bad;
+        if (!UsableKey(k)) continue;
+        int tag = 5;
+        void* values[] = {reinterpret_cast<void*>(1), &tag};
+        TlsNode item = {nullptr, k, values};
+        void* block[] = {&item, nullptr, nullptr};
+        ++checks;
+        if (EmutlsPeek(PteGet(&block[2], k), 1) != &tag) ++bad;
+    }
     for (int iter = 0; iter < 200000; ++iter) {
         // a thread's reent block: [head ptr][pad][reent...]; nodes allocated separately
         std::vector<TlsNode> nodes(Rnd() % 25);

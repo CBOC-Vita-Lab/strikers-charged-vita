@@ -80,6 +80,7 @@
 // MSC_DYNRES_BLIND: the platform's per-core probe (np/fps.h NpFpsProbeOut; declared as vgx_workload.h does, whose vglRtLastGpuFrame would clash with vitaGL.h here)
 #ifdef __VGX_VITA__
 extern "C" unsigned char vglTexMakeTiledTarget(void) __attribute__((weak));   // tile24 (vitaGL 0057, MSC_VGX_TILED_RT)
+extern "C" unsigned char vglTileNativeEfb(void) __attribute__((weak));
 extern "C" void vglSetTiledTargets(int mode) __attribute__((weak));
 extern "C" unsigned char vglTexIsTiled(void) __attribute__((weak));
 extern "C" void vglTiledStats(uint32_t* made, uint32_t* refused) __attribute__((weak));
@@ -89,6 +90,8 @@ extern "C" int NpFpsPlatformProbe(void* out) __attribute__((weak));
 bool NpLanActiveShared() __attribute__((weak));   // nxr3a MSC_LOCK60_NET_HOLD: a LAN or online session exists, as the game thread last published it (platform/sdk/net/np_lan.h; weak: the renderer tools link this file alone; nxr6b: not NpLanActive(), which follows a core 0 pointer)
 namespace { struct BlindCoreProbe { double cpuMs[4]; double timeMs[4]; int gameCore; }; }
 #include "vgx_fxgov.h"
+#include "vgx_tev_compact.h"
+#include "vgx_shadow_partition.h"
 #include "vgx_heldgov.h"
 #include "vgx_megawarm.h"     // nxfly25: which target MegaPrewarm may make ahead
 #include "vgx_passshapes.h"   // held25: the pass-shape list (counts, the load window) as a host-tested header
@@ -119,6 +122,7 @@ namespace vgx { void GetDrawSwitchCounts(DrawSwitchCounts& out) __attribute__((w
 namespace vgx::rec { double TakePlayerIdleMs(); bool TakePipeWaitMs(double* playerSlotWaitMs, double* backEndIdleMs); }
 namespace vgx { const char* ShaderListPath(); }   // (vgx_draw.cpp: the warm-up list's path; the pass shapes' file sits beside it)
 extern "C" int NpFpsDisplayInterval(void) __attribute__((weak));
+extern "C" int NpCrowdLiveRelief(void) __attribute__((weak));
 extern "C" int NpFps45Live(void) __attribute__((weak));   // helper f45 (MSC_FPS=45, np_fps.cpp): the frame was made at 45 (the ladder's budget is 22.2 ms; held scenes and the fallback keep the 30's)
 extern "C" void NpFpsPairBackground(int room) __attribute__((weak));   // pacing13 (np_fps.cpp): 0 when the pair has no room at the bottom of the background ladder
 extern "C" int VgxStillArmed(void); // vgx_draw.cpp
@@ -165,6 +169,7 @@ extern "C" void vglBackendTimingTake(uint32_t* calls, uint64_t* us, uint32_t* ma
 #ifdef __VGX_VITA__
 extern "C" void vgx_vita_log_glb_stats(void); // vita/vgx_host_vita.cpp (a no-op line when vitaGL is not the GLB build)
 extern "C" int vgx_vita_load_packed_shader(unsigned int shader, int fragment, uint64_t hash);
+extern "C" int vgx_vita_has_packed_fragment(uint64_t hash) __attribute__((weak));
 #endif
 #include "vgx_shadergen.h"
 #include "vgx_shadertext.h"
@@ -331,6 +336,12 @@ struct Program {
     GLuint id = 0;
     GLint proj = -1, mv = -1, tm = -1, ptm = -1, pal = -1, lt = -1, tev = -1;
     GLint nMv = 0, nTm = 0, nPtm = 0, nPal = 0, nLt = 0, nTev = 0; // elements to upload (vec4)
+    tevcompact::Layout tevLayout{};
+    // The command buffer and pass-reuse hashes are always canonical, even
+    // when the linked fragment program has fewer active rows.
+    GLint TevInputRows() const {
+        return tevLayout.count ? static_cast<GLint>(tevLayout.row[tevLayout.count - 1]) + 1 : nTev;
+    }
     uint32_t vsBytes = 0, fsBytes = 0;                           // size of the program's uniform buffers (estimate from the declarations)
     uint32_t applied[UB_COUNT] = {kNoBlock, kNoBlock, kNoBlock, kNoBlock, kNoBlock, kNoBlock};
     float shadow[904];                      // W5 GLB (MSC_VGX_UNIDUP): what was last given to the program, block after block (kShOff)
@@ -419,6 +430,11 @@ int g_hostAniso = 0;
 // stay linear. A tiled texture cannot be read back (ReadTexture says no, as for a texture without storage); the scans that need a read go without.
 bool g_tiledRt = false;
 unsigned g_tiledMade = 0;
+bool g_native60 = false;
+#ifdef __VGX_VITA__
+bool g_tileNative = false;
+GLuint g_nativeTileColor = 0;
+#endif
 bool g_fgMega = false;   // a Mega Strike scene is on: its characters are drawn in the far-scenery layer, which then counts as foreground
 uint32_t g_fgBiasSets = 0;
 
@@ -1749,7 +1765,7 @@ GLuint Compile(GLenum type, const char* text, const char* what) {
     return s;
 }
 
-struct ShaderAttempt { unsigned count = 0; uint64_t retryAfter = 0; };
+struct ShaderAttempt { unsigned count = 0; uint32_t tevMask = 0; uint64_t retryAfter = 0; };
 ShaderTab<ShaderAttempt> g_vsAttempts, g_fsAttempts;
 uint64_t g_shaderRetryFrame = ~0ull;
 
@@ -1813,6 +1829,42 @@ bool WarmHeapFull(bool queued = false) {
 popin::Counters g_popin;   // (MSC_POPIN_BLOCK, vgx_popin.h)
 bool g_popinForceNow = false;
 bool g_forceDraw = false;   // wave 10 MSC_WARM_BLOCK: the draw being set up may not be left out: no one-a-frame compile / retry rule
+// MSC_VGX_FS_REGS: 0 original, 1 packed candidates only (no new compiles
+// on a pack miss), 2 harvest. Never reinterpret the old binary's ABI.
+GLuint CompileCompact(const ShaderSource& source, ShaderAttempt& attempt) {
+    static const long mode = EnvInt("MSC_VGX_FS_REGS", 0);
+    if ((mode != 1 && mode != 2) || source.zfVec || !source.fragment) return 0;
+    tevcompact::Layout layout;
+    std::string text;
+    if (!tevcompact::Rewrite(source.text, source.nTev, layout, text, source.tevInitMask)) return 0;
+    GLuint id = 0;
+    if (mode == 1) {
+#ifdef __VGX_VITA__
+        uint64_t hash;
+        ShaderKeys(text.c_str(), &hash, nullptr);
+        if (!vgx_vita_has_packed_fragment || !vgx_vita_has_packed_fragment(hash)) return 0;
+        id = G(glCreateShader(GL_FRAGMENT_SHADER));
+        if (!id || id == 0xFFFFFFFFu) return 0;
+        if (!vgx_vita_load_packed_shader(id, 1, hash)) {
+            G(glDeleteShader(id));
+            return 0;
+        }
+#else
+        return 0;
+#endif
+    } else {
+        id = Compile(GL_FRAGMENT_SHADER, text.c_str(), "compact fragment");
+    }
+    if (id) {
+        attempt.tevMask = layout.Mask();
+        static unsigned hits = 0, before = 0, after = 0;
+        before += source.nTev;
+        after += layout.count;
+        if (++hits <= 3 || !(hits % 50))
+            std::fprintf(stderr, "[fsregs] mode %ld: %u compact programs, %u -> %u declared rows\n", mode, hits, before, after);
+    }
+    return id;
+}
 GLuint CompileShaderSlot(const ShaderSource& source, bool initial) {
     auto& ids = source.fragment ? g_fs : g_vs;
     auto& sources = source.fragment ? g_fsSrc : g_vsSrc;
@@ -1837,7 +1889,9 @@ GLuint CompileShaderSlot(const ShaderSource& source, bool initial) {
     // in its place, at once, and after three refusals every later shader skips the attempt (each one costs a whole compile).
     const bool half = source.fragment && source.fkey && (source.fkey->prec & FSP_HALF);
     static unsigned halfRefused = 0;
-    if (!half || halfRefused < 3)
+    attempt.tevMask = 0;
+    if (source.fragment && !half) ids[index] = CompileCompact(source, attempt);
+    if (!ids[index] && (!half || halfRefused < 3))
         ids[index] = Compile(source.fragment ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER,
                              source.text.c_str(), source.fragment ? "fragment" : "vertex");
     if (half && !ids[index]) {
@@ -2314,6 +2368,16 @@ bool CreateTarget(int forceW = 0, int forceH = 0) {
     BindFbo(g_efbFbo);
     EfbSetSamples(freshFbo);   // (the console: before the colour is attached, so its surface is set up for the mode)
 #ifdef __VGX_VITA__
+    // Single-sample native play only. This is a fresh blank allocation;
+    // the very first EFB operation below clears the whole surface.
+    if (g_nativeTileColor == g_efbColor) g_nativeTileColor = 0;
+    if (g_tileNative && g_native60 && !g_capture && w == 960 && h == 544 &&
+        g_wantSamples == 1 && g_efbSamples == 1 && !FboSamplesFollow()) {
+        BindTexForEdit(g_efbColor);
+        const bool tiled = vglTileNativeEfb && vglTileNativeEfb();
+        if (tiled) g_nativeTileColor = g_efbColor;
+        std::fprintf(stderr, "[native-tile] 960x544 x1 EFB %s\n", tiled ? "tiled" : "linear fallback");
+    }
     if (vglFramebufferDepthShare && LadderAliasOn() && g_holdOn && g_holdSzW[0] > 0 && w <= g_holdSzW[0] && h <= g_holdSzH[0]) vglFramebufferDepthShare(g_efbFbo, g_holdSzW[0], g_holdSzH[0]);
 #endif
     AttachColor(g_efbColor);
@@ -2654,29 +2718,49 @@ Program& GetProgram(uint16_t vsId, uint16_t fsId) {
                 return failed();
             }
         }
-        G(glAttachShader(p.id, g_vs[vsId]));
-        G(glAttachShader(p.id, g_fs[fsId]));
-        G(glBindAttribLocation(p.id, AT_POS, "a_pos"));
-        G(glBindAttribLocation(p.id, AT_NRM, "a_nrm"));
-        G(glBindAttribLocation(p.id, AT_COL0, "a_col0"));
-        G(glBindAttribLocation(p.id, AT_COL1, "a_col1"));
-        for (int t = 0; t < 8; ++t) {
-            char n[16];
-            std::snprintf(n, sizeof n, "a_tex%d", t);
-            G(glBindAttribLocation(p.id, AT_TEX0 + t, n));
+        auto linkPair = [&](GLuint fragment) {
+            G(glAttachShader(p.id, g_vs[vsId]));
+            G(glAttachShader(p.id, fragment));
+            G(glBindAttribLocation(p.id, AT_POS, "a_pos"));
+            G(glBindAttribLocation(p.id, AT_NRM, "a_nrm"));
+            G(glBindAttribLocation(p.id, AT_COL0, "a_col0"));
+            G(glBindAttribLocation(p.id, AT_COL1, "a_col1"));
+            for (int t = 0; t < 8; ++t) {
+                char n[16];
+                std::snprintf(n, sizeof n, "a_tex%d", t);
+                G(glBindAttribLocation(p.id, AT_TEX0 + t, n));
+            }
+            G(glBindAttribLocation(p.id, AT_TMI0, "a_tmi0"));
+            G(glBindAttribLocation(p.id, AT_TMI1, "a_tmi1"));
+            if (g_vsSrc[vsId]->nBone) {
+                G(glBindAttribLocation(p.id, AT_BIX, "a_bix"));
+                G(glBindAttribLocation(p.id, AT_BW, "a_bw"));
+            }
+            G(glLinkProgram(p.id));
+            ++C.programLinks;
+            ++g_sw.links;
+            ++g_stats.programLinks;
+            GLint status = 0;
+            G(glGetProgramiv(p.id, GL_LINK_STATUS, &status));
+            return status;
+        };
+        uint32_t compact = g_fsAttempts.get(fsId).tevMask;
+        GLint ok = linkPair(g_fs[fsId]);
+        if (!ok && compact) {
+            // A driver can accept a shader but reject its program. Keep
+            // other programs sharing this slot intact and retry just this pair.
+            const GLuint old = Compile(GL_FRAGMENT_SHADER, g_fsSrc[fsId]->text.c_str(), "original fragment");
+            if (old) {
+                const GLuint retry = G(glCreateProgram());
+                if (retry && retry != 0xFFFFFFFFu) {
+                    G(glDeleteProgram(p.id));
+                    p.id = retry;
+                    compact = 0;
+                    ok = linkPair(old);
+                }
+                G(glDeleteShader(old));
+            }
         }
-        G(glBindAttribLocation(p.id, AT_TMI0, "a_tmi0"));
-        G(glBindAttribLocation(p.id, AT_TMI1, "a_tmi1"));
-        if (g_vsSrc[vsId]->nBone) { // (W5 SKIN; the other programs bind exactly what they did)
-            G(glBindAttribLocation(p.id, AT_BIX, "a_bix"));
-            G(glBindAttribLocation(p.id, AT_BW, "a_bw"));
-        }
-        G(glLinkProgram(p.id));
-        ++C.programLinks;
-        ++g_sw.links;
-        ++g_stats.programLinks;
-        GLint ok = 0;
-        G(glGetProgramiv(p.id, GL_LINK_STATUS, &ok));
         if (!ok) {
             char log[2048] = {};
             glGetProgramInfoLog(p.id, sizeof log, nullptr, log);
@@ -2690,7 +2774,8 @@ Program& GetProgram(uint16_t vsId, uint16_t fsId) {
             UseProgram(p.id);
             const ShaderSource& vs = *g_vsSrc[vsId];
             // What the shader text declares (vec4 elements per array).
-            const GLint dMv = vs.nMv, dTm = vs.nTm, dPtm = vs.nPtm, dPal = vs.nPal, dLt = vs.nLt, dTev = g_fsSrc[fsId]->nTev, dBone = vs.nBone;
+            if (compact) p.tevLayout.SetMask(compact);
+            const GLint dMv = vs.nMv, dTm = vs.nTm, dPtm = vs.nPtm, dPal = vs.nPal, dLt = vs.nLt, dTev = compact ? p.tevLayout.count : g_fsSrc[fsId]->nTev, dBone = vs.nBone;
             p.vsBytes = 64u + 16u * static_cast<uint32_t>(dMv + dTm + dPtm + dPal + dLt + dBone);
             p.fsBytes = 16u * static_cast<uint32_t>(dTev);
             if (vs.text.find("a_nrm;") != std::string::npos) p.layoutNeed |= VL_NRM;
@@ -3593,7 +3678,7 @@ void ValidateDraw(const CmdBuf& buf, const DrawRec& r, const Program& p) {
         {UB_TEXM, 96, p.ptm != -1 ? static_cast<uint32_t>(p.nPtm) * 4u : 0u},
         {UB_PAL, 0, p.pal != -1 ? static_cast<uint32_t>(p.nPal) * 4u : 0u},
         {UB_LIGHT, 0, p.lt != -1 ? static_cast<uint32_t>(p.nLt) * 4u : 0u},
-        {UB_TEV, 0, p.tev != -1 ? static_cast<uint32_t>(p.nTev) * 4u : 0u}
+        {UB_TEV, 0, p.tev != -1 ? static_cast<uint32_t>(p.TevInputRows()) * 4u : 0u}
     };
     const ShaderSource* vs = r.vsId < g_vsSrc.size() ? g_vsSrc[r.vsId] : nullptr;
     const ShaderSource* fs = r.fsId < g_fsSrc.size() ? g_fsSrc[r.fsId] : nullptr;
@@ -3673,11 +3758,17 @@ inline uint64_t RhHash(const float* f, size_t n, uint64_t h) {
     return h;
 }
 bool BlockDiffers(Program& p, int b, const float* src, int n0, int off1, int n1) {
+    // Oversized palette declarations must not overwrite the light block
+    // immediately following the cached palette. Upload without memoizing.
+    if (static_cast<unsigned>(n0 + n1) > kUbSize[b]) {
+        p.shadowOk[b] = false;
+        return true;
+    }
     float* sh = p.shadow + kShOff[b];
     const bool diff = !p.shadowOk[b] || !BlkEq(sh, src, static_cast<size_t>(n0)) || (n1 && !BlkEq(sh + n0, src + off1, static_cast<size_t>(n1)));
     if (diff) {
-        std::memcpy(sh, src, static_cast<size_t>(n0) * 4);
-        if (n1) std::memcpy(sh + n0, src + off1, static_cast<size_t>(n1) * 4);
+        CopyUniform(sh, src, static_cast<size_t>(n0) * 4);
+        if (n1) CopyUniform(sh + n0, src + off1, static_cast<size_t>(n1) * 4);
         p.shadowOk[b] = true;
     }
     return diff;
@@ -3841,7 +3932,7 @@ double ShcClippedArea(const float* a, const float* b, const float* c, float x0, 
     return std::fabs(area) * 0.5;
 }
 // Screen area of the draw in EFB pixels, or a negative number when it cannot be said.
-double ShcPixels(const CmdBuf& buf, const DrawRec& r, const ShaderSource* vs, uint32_t& tris, uint32_t& behind, ShcExtra& ex) {
+double ShcPixels(const CmdBuf& buf, const DrawRec& r, const ShaderSource* vs, uint32_t& tris, uint32_t& behind, ShcExtra& ex, bool needEdges = true) {
     tris = 0;
     behind = 0;
     if (r.prim != PRIM_TRIANGLES || !vs || (r.layoutMask & VL_SKIN)) return -1.0;
@@ -3922,7 +4013,7 @@ double ShcPixels(const CmdBuf& buf, const DrawRec& r, const ShaderSource* vs, ui
         ex.by0 = std::min(ex.by0, static_cast<double>(by0)); ex.by1 = std::max(ex.by1, static_cast<double>(by1));
         bx0 = std::max(bx0, sx0); bx1 = std::min(bx1, sx1); by0 = std::max(by0, sy0); by1 = std::min(by1, sy1);
         if (cross < 0.25) ++ex.trisZero;
-        {
+        if (needEdges) {
             const double e0 = std::hypot(static_cast<double>(b[0] - a[0]), static_cast<double>(b[1] - a[1])), e1 = std::hypot(static_cast<double>(c[0] - b[0]), static_cast<double>(c[1] - b[1])),
                          e2 = std::hypot(static_cast<double>(a[0] - c[0]), static_cast<double>(a[1] - c[1]));
             ex.sumA += cross;
@@ -4976,10 +5067,21 @@ void FillPolyBands(const double (*p)[2], int n, const RenderState& rs, FcBands& 
     double ymin = 1e30, ymax = -1e30;
     for (int i = 0; i < n; ++i) { ymin = std::min(ymin, p[i][1]); ymax = std::max(ymax, p[i][1]); }
     const double sx0 = rs.scX, sx1 = static_cast<double>(rs.scX) + rs.scW, sy0 = rs.scY, sy1 = static_cast<double>(rs.scY) + rs.scH;
+    const bool unclipped = ymin >= sy0 && ymax <= sy1;
     ymin = std::max(ymin, sy0);
     ymax = std::min(ymax, sy1);
     if (!(ymin < ymax) && !(ymin == ymax && n > 0)) return;
     const int b0 = std::max(0, static_cast<int>(std::floor(ymin / kFcBand))), b1 = std::min(FcNumBands() - 1, static_cast<int>(std::floor(ymax / kFcBand)));
+    if (reuse && unclipped && n == 3 && b0 == b1 && ymin >= b0 * kFcBand && ymax <= (b0 + 1) * kFcBand) {
+        // An entire triangle in one band needs no per-edge clipping or
+        // divisions. Keep the old t=1 reconstruction for subpixel rounding.
+        const double x0 = p[0][0], x1 = p[1][0], x2 = p[2][0];
+        const double e0 = x0 + (x1 - x0), e1 = x1 + (x2 - x1), e2 = x2 + (x0 - x2);
+        const double l = std::min({x0, x1, x2, e0, e1, e2});
+        const double h = std::max({x0, x1, x2, e0, e1, e2});
+        B.Add(b0, std::max(l, sx0), std::min(h, sx1));
+        return;
+    }
     double qHi[8] = {};   // per edge: the upper border's quotient of the band before (valid from the second band on)
     // replay15 (MSC_VGX_LEDGERBAND, with LEDGERFAST): a band whose stored extent already holds the polygon's whole x range with a pixel to spare on each side gets
     // nothing from the polygon (the same proof as FcCovered, per band: every x the band loop makes lies within a pixel of the polygon's x range, and Add only widens),
@@ -5038,6 +5140,28 @@ void FillPolyBands(const double (*p)[2], int n, const RenderState& rs, FcBands& 
         if (xl <= xh) B.Add(b, xl, xh);
     }
 }
+// An axis-aligned box contributes the same extent to every intersecting
+// band. Avoid clipping its four edges to each row of the shadow ledger.
+void FillRectBands(double left, double top, double right, double bottom, const RenderState& rs, FcBands& B) {
+    // Preserve even the old path's outward rounding on horizontal edges.
+    if (left + (right - left) > right || right + (left - right) < left) {
+        const double poly[4][2] = {{left, top}, {right, top}, {right, bottom}, {left, bottom}};
+        FillPolyBands(poly, 4, rs, B);
+        return;
+    }
+    top = std::max(top, static_cast<double>(rs.scY));
+    bottom = std::min(bottom, static_cast<double>(rs.scY) + rs.scH);
+    left = std::max(left, static_cast<double>(rs.scX));
+    right = std::min(right, static_cast<double>(rs.scX) + rs.scW);
+    if (!(left <= right && top <= bottom)) return;
+    const int first = std::max(0, static_cast<int>(std::floor(top / kFcBand)));
+    const int last = std::min({FcNumBands() - 1, kFcMaxBands - 1, static_cast<int>(std::floor(bottom / kFcBand))});
+    const float lo = static_cast<float>(std::floor(left)), hi = static_cast<float>(std::ceil(right));
+    for (int b = first; b <= last; ++b) {
+        B.lo[b] = std::min(B.lo[b], lo);
+        B.hi[b] = std::max(B.hi[b], hi);
+    }
+}
 // A static draw without a CPU copy of its vertices: the box of its stored positions (the front end's StaticBox) through the draw's matrices. All eight corners in
 // front of the camera: the box of their projections holds every pixel of the draw (a perspective projection keeps convex sets convex while w > 0).
 // A corner behind the near plane: the clipped shape cannot be bounded by corners, so the draw's whole scissor.
@@ -5072,8 +5196,7 @@ bool FillStaticBox(const CmdBuf& buf, const DrawRec& r, uint32_t drawIdx, FcBand
         bx0 = std::min(bx0, sx); bx1 = std::max(bx1, sx); by0 = std::min(by0, sy); by1 = std::max(by1, sy);
     }
     if (behind) { bx0 = rs.scX; by0 = rs.scY; bx1 = static_cast<double>(rs.scX) + rs.scW; by1 = static_cast<double>(rs.scY) + rs.scH; }
-    const double poly[4][2] = {{bx0, by0}, {bx1, by0}, {bx1, by1}, {bx0, by1}};
-    FillPolyBands(poly, 4, rs, B);
+    FillRectBands(bx0, by0, bx1, by1, rs, B);
     return true;
 }
 // Adds the draw's coverage (bands) to B; false: cannot be said.
@@ -5180,8 +5303,7 @@ bool FillBoxOf(const FillXf& x, const DrawRec& r, FcBands& B) {
         const double sy = rs.vpY + (c1 / c3 * 0.5 + 0.5) * rs.vpH;
         bx0 = std::min(bx0, sx); bx1 = std::max(bx1, sx); by0 = std::min(by0, sy); by1 = std::max(by1, sy);
     }
-    const double poly[4][2] = {{bx0 - 1.0, by0 - 1.0}, {bx1 + 1.0, by0 - 1.0}, {bx1 + 1.0, by1 + 1.0}, {bx0 - 1.0, by1 + 1.0}};
-    FillPolyBands(poly, 4, rs, B);
+    FillRectBands(bx0 - 1.0, by0 - 1.0, bx1 + 1.0, by1 + 1.0, rs, B);
     return true;
 }
 struct LedgerBoxReport {
@@ -5230,7 +5352,13 @@ bool FillDrawCoverPlainNoBox(const CmdBuf& buf, const DrawRec& r, uint32_t drawI
     static double spC[kVc][2];        // (MSC_VGX_LEDGERBAND: a corner's screen position, valid when spStamp is vcNow)
     static uint32_t spStamp[kVc];
     static uint32_t vcNow = 0;
-    if (fast && !(LedgerBreak() & 8)) ++vcNow;
+    if (fast && !(LedgerBreak() & 8)) {
+        if (++vcNow == 0) {
+            std::fill_n(vcStamp, kVc, 0u);
+            std::fill_n(spStamp, kVc, 0u);
+            ++vcNow;
+        }
+    }
     else if (fast && vcNow == 0) vcNow = 1;
     auto clipOf = [&](uint16_t ix, double* c) -> bool {
         if (fast && ix < kVc) {
@@ -5278,7 +5406,9 @@ bool FillDrawCoverPlainNoBox(const CmdBuf& buf, const DrawRec& r, uint32_t drawI
         double sp[8][2];
         // replay15 (MSC_VGX_LEDGERBAND): a triangle the clip handed back whole (allIn) has the draw's own clip coordinates for its corners, so a corner's screen position is the same
         // number whichever triangle asks (the same operations on the same inputs): it is made once a draw, as the clip coordinates are (the two divisions a corner)
-        const bool spMemo = allIn && n == 3 && LedgerBandOn();
+        // Shared corners of the flat-shadow fans use the same viewport
+        // within this draw. Reuse their divides without enabling edge culling.
+        const bool spMemo = allIn && n == 3;
         for (int i = 0; i < n; ++i) {
             const uint16_t vix = spMemo ? x.ip[t + i] : 0;
             if (spMemo && vix < kVc && (spStamp[vix] == vcNow || ((LedgerBreak() & 8192) && spStamp[vix] != 0))) { ++g_ledSpHits; sp[i][0] = spC[vix][0]; sp[i][1] = spC[vix][1]; continue; }
@@ -5834,20 +5964,12 @@ void ShqScan(const CmdBuf& buf, const DrawRec* drawRecs, const uint8_t* vtxBase)
         }
     };
     FillStat& fs0 = g_fillStat;
+    // A disabled trace must not snapshot the counters for every command.
+    const bool traceQuads = FillDbg();
+    FillStat before;
     for (int i = 0; i < n; ++i) {
         const Cmd& c = buf.cmds[static_cast<size_t>(i)];
-        const FillStat dbgBefore = fs0;
-        struct DbgAfter {
-            const FillStat& b; FillStat& n; int i; bool on; const std::vector<ShqCand>& cs;
-            ~DbgAfter() {
-                if (!on || (n.quads == b.quads && n.notEligible == b.notEligible)) return;
-                std::fprintf(stderr, "[filldbg] c%d quad: quads+%llu notEligible+%llu notIdentity+%llu passNotMeasurable+%llu evaluated+%llu px %.0f -> %.0f cands=%lu", i, static_cast<unsigned long long>(n.quads - b.quads),
-                             static_cast<unsigned long long>(n.notEligible - b.notEligible), static_cast<unsigned long long>(n.notIdentity - b.notIdentity), static_cast<unsigned long long>(n.passNotMeasurable - b.passNotMeasurable),
-                             static_cast<unsigned long long>(n.evaluated - b.evaluated), n.pxBefore - b.pxBefore, n.pxAfter - b.pxAfter, (unsigned long)cs.size());
-                for (const ShqCand& k : cs) std::fprintf(stderr, " [tex %u state %d pending %lu]", k.texId, k.state, (unsigned long)k.pending.size());
-                std::fprintf(stderr, "\n");
-            }
-        } dbgAfter{dbgBefore, fs0, i, FillDbg(), cands};
+        if (traceQuads) before = fs0;
         switch (c.type) {
         case CMD_PASS_BEGIN: inPass = true; break;
         case CMD_COPY_TEX: {
@@ -6021,44 +6143,64 @@ void ShqScan(const CmdBuf& buf, const DrawRec* drawRecs, const uint8_t* vtxBase)
                     if (ox0) { *ox0 = std::floor(lo); *ox1 = std::ceil(hi); }
                     return (std::ceil(hi) - std::floor(lo)) * (std::ceil(y1) - std::floor(y0));
                 };
-                static double dp[kShqMaxRects + 1][kFcMaxBands + 1];
-                static int from[kShqMaxRects + 1][kFcMaxBands + 1];
-                for (int k = 0; k <= kShqMaxRects; ++k) for (int j = 0; j <= nb; ++j) { dp[k][j] = 1e30; from[k][j] = -1; }
-                dp[0][0] = 0;
-                // (MSC_VGX_LEDGERFAST: the cost of every run of bands made once, growing a run one band at a time, instead of walking the run for each of the six counts)
                 const int fastMode = LedgerFastMode();
-                static double cst[kFcMaxBands + 1][kFcMaxBands + 1];
-                if (fastMode) {
-                    for (int i = 0; i < nb; ++i) {
-                        double lo = 1e30, hi = -1e30, y0 = 1e30, y1 = -1e30;
-                        for (int j = i + 1; j <= nb; ++j) {
-                            const int b = j - 1;
-                            if (!(wlo[b] > whi[b])) {
-                                lo = std::min(lo, wlo[b]); hi = std::max(hi, whi[b]);
-                                y0 = std::min(y0, rowLo(b)); y1 = std::max(y1, rowHi(b));
+                static const int planMode = static_cast<int>(EnvInt("MSC_VGX_SHADOW_DP", 1));
+                int gi[kShqMaxRects + 1], gj[kShqMaxRects + 1], ng = 0;
+                if (fastMode == 1 && (planMode == 1 || planMode == 2))
+                    ng = shadowpart::Plan<kFcBand,kFcMaxBands,kShqMaxRects>(nb, by0, by1, wlo, whi, gi, gj);
+                if (!ng || planMode == 2) {
+                    const int planned = ng;
+                    int pi[kShqMaxRects], pj[kShqMaxRects];
+                    if (planned) {
+                        std::copy_n(gi,planned,pi);
+                        std::copy_n(gj,planned,pj);
+                    }
+                    ng = 0;
+                    static double dp[kShqMaxRects + 1][kFcMaxBands + 1];
+                    static int from[kShqMaxRects + 1][kFcMaxBands + 1];
+                    for (int k = 0; k <= kShqMaxRects; ++k) for (int j = 0; j <= nb; ++j) { dp[k][j] = 1e30; from[k][j] = -1; }
+                    dp[0][0] = 0;
+                    // (MSC_VGX_LEDGERFAST: the cost of every run of bands made once, growing a run one band at a time, instead of walking the run for each of the six counts)
+                    static double cst[kFcMaxBands + 1][kFcMaxBands + 1];
+                    if (fastMode) {
+                        for (int i = 0; i < nb; ++i) {
+                            double lo = 1e30, hi = -1e30, y0 = 1e30, y1 = -1e30;
+                            for (int j = i + 1; j <= nb; ++j) {
+                                const int b = j - 1;
+                                if (!(wlo[b] > whi[b])) {
+                                    lo = std::min(lo, wlo[b]); hi = std::max(hi, whi[b]);
+                                    y0 = std::min(y0, rowLo(b)); y1 = std::max(y1, rowHi(b));
+                                }
+                                cst[i][j] = (lo > hi || y0 >= y1) ? 0.0 : (std::ceil(hi) - std::floor(lo)) * (std::ceil(y1) - std::floor(y0));
                             }
-                            cst[i][j] = (lo > hi || y0 >= y1) ? 0.0 : (std::ceil(hi) - std::floor(lo)) * (std::ceil(y1) - std::floor(y0));
                         }
                     }
+                    for (int k = 1; k <= kShqMaxRects; ++k)
+                        for (int j = 1; j <= nb; ++j)
+                            for (int i = 0; i < j; ++i)
+                                if (dp[k - 1][i] < 1e29) {
+                                    double cij;
+                                    if (fastMode) {
+                                        cij = cst[i][j];
+                                        if (fastMode == 2) { ++g_ledFastChecked; if (cij != cost(i, j, nullptr, nullptr)) ++g_ledFastBad; }
+                                    } else cij = cost(i, j, nullptr, nullptr);
+                                    const double c = dp[k - 1][i] + cij;
+                                    if (c < dp[k][j]) { dp[k][j] = c; from[k][j] = i; }
+                                }
+                    int bestK = 1;
+                    for (int k = 2; k <= kShqMaxRects; ++k)
+                        if (dp[k][nb] < dp[bestK][nb] - 1.0 * kFcBand) bestK = k;   // (a rectangle more must save at least a band's worth of a pixel row)
+                    int j = nb;
+                    for (int k = bestK; k >= 1 && j > 0; --k) { const int i = from[k][j]; gi[ng] = i; gj[ng] = j; ++ng; j = i; }
+                    if (planned) {
+                        static unsigned checked = 0, bad = 0;
+                        ++checked;
+                        const bool same = ng == planned && std::equal(gi,gi+ng,pi) && std::equal(gj,gj+ng,pj);
+                        if (!same) ++bad;
+                        if (!same || checked == 1 || checked % 300 == 0)
+                            std::fprintf(stderr,"[shadow-dp] %u partitions checked, %u different\n",checked,bad);
+                    }
                 }
-                for (int k = 1; k <= kShqMaxRects; ++k)
-                    for (int j = 1; j <= nb; ++j)
-                        for (int i = 0; i < j; ++i)
-                            if (dp[k - 1][i] < 1e29) {
-                                double cij;
-                                if (fastMode) {
-                                    cij = cst[i][j];
-                                    if (fastMode == 2) { ++g_ledFastChecked; if (cij != cost(i, j, nullptr, nullptr)) ++g_ledFastBad; }
-                                } else cij = cost(i, j, nullptr, nullptr);
-                                const double c = dp[k - 1][i] + cij;
-                                if (c < dp[k][j]) { dp[k][j] = c; from[k][j] = i; }
-                            }
-                int bestK = 1;
-                for (int k = 2; k <= kShqMaxRects; ++k)
-                    if (dp[k][nb] < dp[bestK][nb] - 1.0 * kFcBand) bestK = k;   // (a rectangle more must save at least a band's worth of a pixel row)
-                int j = nb;
-                int gi[kShqMaxRects + 1], gj[kShqMaxRects + 1], ng = 0;
-                for (int k = bestK; k >= 1 && j > 0; --k) { const int i = from[k][j]; gi[ng] = i; gj[ng] = j; ++ng; j = i; }
                 for (int q = ng - 1; q >= 0; --q) {
                     double ox0, ox1;
                     if (cost(gi[q], gj[q], &ox0, &ox1) <= 0.0) continue;
@@ -6149,6 +6291,13 @@ void ShqScan(const CmdBuf& buf, const DrawRec* drawRecs, const uint8_t* vtxBase)
         }
         shqNext:;
         default: break;
+        }
+        if (traceQuads && (fs0.quads != before.quads || fs0.notEligible != before.notEligible)) {
+            std::fprintf(stderr, "[filldbg] c%d quad: quads+%llu notEligible+%llu notIdentity+%llu passNotMeasurable+%llu evaluated+%llu px %.0f -> %.0f cands=%lu", i, static_cast<unsigned long long>(fs0.quads - before.quads),
+                         static_cast<unsigned long long>(fs0.notEligible - before.notEligible), static_cast<unsigned long long>(fs0.notIdentity - before.notIdentity), static_cast<unsigned long long>(fs0.passNotMeasurable - before.passNotMeasurable),
+                         static_cast<unsigned long long>(fs0.evaluated - before.evaluated), fs0.pxBefore - before.pxBefore, fs0.pxAfter - before.pxAfter, (unsigned long)cands.size());
+            for (const ShqCand& k : cands) std::fprintf(stderr, " [tex %u state %d pending %lu]", k.texId, k.state, (unsigned long)k.pending.size());
+            std::fprintf(stderr, "\n");
         }
     }
     // what the buffer leaves: the alpha writes not measured yet are measured now (a buffer normally ends with the display copy's clear, which empties the list)
@@ -8042,8 +8191,8 @@ void DrawOne(const CmdBuf& buf, const DrawRec& r) {
         const Program::UniShadow& sh = p.ush[us];
         if ((sh.v || sh.f) && static_cast<uint32_t>(n) * 16u <= sh.room) {
             const size_t bytes = static_cast<size_t>(n) * 16u;
-            if (sh.v) { std::memcpy(sh.v, v, bytes); shStages |= 1u; }
-            if (sh.f) { std::memcpy(sh.f, v, bytes); shStages |= 2u; }
+            if (sh.v) { CopyUniform(sh.v, v, bytes); shStages |= 1u; }
+            if (sh.f) { CopyUniform(sh.f, v, bytes); shStages |= 2u; }
             ++C.uniShadowWrites;
         } else {
             G(glUniform4fv(loc, n, v));
@@ -8080,14 +8229,20 @@ void DrawOne(const CmdBuf& buf, const DrawRec& r) {
         if (g_fsIndKind[r.fsId] == 2 && (r.texMask & 1u)) g_warbleTex = r.tex[0].texId;
     }
     bool finOverride = false;
+    auto uploadTev = [&](const float* canonical) {
+        if (!p.tevLayout.count) return up4(US_TEV, p.tev, p.nTev, canonical);
+        float packed[tevcompact::kRows * 4];
+        p.tevLayout.Pack(packed, canonical, p.nTev);
+        up4(US_TEV, p.tev, p.nTev, packed);
+    };
     if (g_finRef >= 0.0f && p.tev != -1 && p.nTev > 0 && r.ublock[UB_TEV] != kNoBlock && fsSrc && fsSrc->fkey && fsSrc->fkey->alphaTestOn && !fsSrc->zfVec
-        && r.ublock[UB_TEV] + static_cast<uint32_t>(p.nTev * 4 < 112 ? p.nTev * 4 : 112) <= buf.uni.size()) {
+        && r.ublock[UB_TEV] + static_cast<uint32_t>(std::min(p.TevInputRows() * 4, 112)) <= buf.uni.size()) {
         // (MSC_BALL_FINS=2: the spike texture's two passes differ in the alpha references only)
         float tmp[112];
-        const int n = p.nTev * 4 < 112 ? p.nTev * 4 : 112;
+        const int n = std::min(p.TevInputRows() * 4, 112);
         std::memcpy(tmp, u + r.ublock[UB_TEV], static_cast<size_t>(n) * sizeof(float));
         if (n > 33) { tmp[32] = g_finRef; tmp[33] = g_finRef; }
-        up4(US_TEV, p.tev, n / 4, tmp);
+        uploadTev(tmp);
         g_uniDirtyF = true;
         p.shadowOk[UB_TEV] = false;
         finOverride = true;
@@ -8108,7 +8263,12 @@ void DrawOne(const CmdBuf& buf, const DrawRec& r) {
         up4(US_TEV, p.tev, p.nTev, tmp);
         g_uniDirtyF = true;
         p.shadowOk[UB_TEV] = false;
-    } else if (p.tev != -1 && need(UB_TEV, p.nTev * 4, 0, 0, US_TEV)) { up4(US_TEV, p.tev, p.nTev, u + r.ublock[UB_TEV]); g_uniDirtyF = true; }
+    } else if (p.tev != -1 && need(UB_TEV, p.TevInputRows() * 4, 0, 0, p.tevLayout.count ? -1 : US_TEV)) {
+        // A packed driver shadow cannot be compared with the canonical source.
+        // Passing -1 above selects the regular canonical block shadow instead.
+        uploadTev(u + r.ublock[UB_TEV]);
+        g_uniDirtyF = true;
+    }
     if (p.bone != -1 && r.skinBlock != kNoBlock && r.skinBlock + static_cast<uint32_t>(p.nBone) * 4u <= buf.uni.size()) { // W5 SKIN: the bone matrices
         bool give = fresh || p.appliedSkin != r.skinBlock;
         const bool give0 = give;
@@ -8581,6 +8741,9 @@ void Upload(const TexUpload& up) {
     if ((g_tc.n & 63u) == 1) std::fprintf(stderr, "[vgx] texceiling: mode %d: %llu textures replaced, level 0 %.1f MiB -> %.2f MiB\n", g_tc.mode, static_cast<unsigned long long>(g_tc.n), g_tc.from / 1048576.0, g_tc.to / 1048576.0);
     UploadReal(q);
 }
+#if defined(__VGX_VITA__)
+extern "C" uint32_t vgx_vita_upload_dxt_tail(const TexUpload& up);
+#endif
 void UploadReal(const TexUpload& up) {
     Tex& t = TexSlotFor(up.texId);
     if (ShcOn() || FscEvery() > 0 || HsrFactsOn()) ShcTexUpload(up);
@@ -8620,6 +8783,18 @@ void UploadReal(const TexUpload& up) {
 #endif
     std::vector<uint8_t> tmp;
     for (size_t i = 0; i < up.levels.size(); ++i) {
+#if defined(__VGX_VITA__)
+        if (i == 1 && reserveMipChain) {
+            if (const uint32_t bytes = vgx_vita_upload_dxt_tail(up)) {
+                const uint32_t submitted = static_cast<uint32_t>(up.levels.size() - 1);
+                C.glCalls += submitted;
+                C.texUploads += submitted;
+                C.texUploadBytes += bytes;
+                g_stats.textureBytes += bytes;
+                break;
+            }
+        }
+#endif
         const size_t l = reserveMipChain ? (i == 1 ? up.levels.size() - 1 : i > 1 ? i - 1 : 0) : i;
         if (reserveMipChain) { w = up.width >> l; h = up.height >> l; }
         const std::vector<uint8_t>& lv = up.levels[l];
@@ -9207,6 +9382,19 @@ int PrewarmPicturePrograms(int mode) {
     std::fprintf(stderr, "[vgx] picture programs ready ahead of play: %d for mode %d in %.1f ms (MSC_PIC_PREWARM)\n", ready, mode, NowMs() - t0);
     return ready;
 }
+// COMBINED's contrast term only attenuates its gain: at zero it returns the centre sample.
+// PPAA has an independent edge filter, and the diagnostic arms must still see the draw.
+bool CanBlitNativePicture(int x, int y, int w, int h, int mode, float sharpen) {
+    return mode == PIC_COMBINED && sharpen == 0.0f && x == 0 && y == 0 && w == g_rtW && h == g_rtH &&
+           w == g_picW && h == g_picH && !(g_huntMask & (hunt::UPSKIP | hunt::UPSCALE)) && PpaaMode() == 0;
+}
+static int PictureInset(int mode, int x, int y, int w, int h) {
+    // The EFB is CLAMP_TO_EDGE. For the whole texture, COMBINED's diagonal taps can
+    // use that clamp instead of stretching 958x542 over a 960x544 HUD. A crop still
+    // needs its guard texels so taps cannot reach unrelated pixels in the EFB.
+    if (mode == PIC_COMBINED) return x == 0 && y == 0 && w == g_rtW && h == g_rtH ? 0 : 1;
+    return mode == PIC_FAST || mode == PIC_CAS ? 1 : 0;
+}
 uint64_t g_dpCalls = 0;   // (gpudiag13) DrawPicture calls: a present that made none was a plain blit
 bool DrawPicture(unsigned fbo, int x, int y, int w, int h, int dx, int dy, int dw, int dh, int mode, float sharpen, bool flipY) {
     ++g_dpCalls;
@@ -9251,7 +9439,7 @@ bool DrawPicture(unsigned fbo, int x, int y, int w, int h, int dx, int dy, int d
     BindTex(0, g_efbColor);
     const float tw = static_cast<float>(g_rtW), th = static_cast<float>(g_rtH);
     // PIC_FAST has no clamp per pixel: the rectangle gives up one texel per side, so its fetches (half a texel further out at most, on a texel centre there) stay in the display copy.
-    const int inset = (mode == PIC_FAST || mode == PIC_CAS || mode == PIC_COMBINED) ? 1 : 0;
+    const int inset = PictureInset(mode, x, y, w, h);
     const float u0 = static_cast<float>(x + inset) / tw, du = static_cast<float>(w - inset * 2) / tw;
     const float vTop = static_cast<float>(y + inset) / th, dv = static_cast<float>(h - inset * 2) / th;
     // flipY: the quad's bottom edge shows the picture's last row.
@@ -10632,7 +10820,42 @@ bool FxSoftState(const DrawRec& dr) {
     const RenderState& rs = dr.rs;
     return rs.blend && rs.blendEq == BE_ADD && rs.blendSrc == BF_SRC_ALPHA && rs.blendDst == BF_INV_SRC_ALPHA && !rs.depthWrite && !rs.dstAlphaPass && !rs.alphaWrite;
 }
-bool FxSoftBig(const CmdBuf& buf, const DrawRec& r, bool unknownBig) {
+// An effects draw can be projected for classification, overlap, run size,
+// bounds, and fine-detail checks. Only the additive width test needs three
+// hypots per triangle. Commands move during partition; draw indices do not.
+struct FxMeasure {
+    double px, bx0, by0, bx1, by1, sumA, sumEdge;
+    uint32_t tris, behind;
+};
+struct FxMeasurements {
+    struct Entry {
+        uint32_t epoch, draw;
+        bool edges;
+        FxMeasure result;
+    };
+    Entry slots[256]{};
+    uint32_t epoch = 0;
+    void Begin() {
+        if (++epoch == 0) {
+            for (Entry& e : slots) e.epoch = 0;
+            epoch = 1;
+        }
+    }
+    const FxMeasure& Get(const CmdBuf& buf, const DrawRec* draws, uint32_t id, bool edges = false) {
+        Entry& e = slots[id & 255u];
+        if (e.epoch == epoch && e.draw == id && (!edges || e.edges)) return e.result;
+        const DrawRec& r = draws[id];
+        const ShaderSource* vs = r.vsId < g_vsSrc.size() ? g_vsSrc[r.vsId] : nullptr;
+        uint32_t tris = 0, behind = 0;
+        ShcExtra ex;
+        ex.light = true;
+        const double px = ShcPixels(buf, r, vs, tris, behind, ex, edges);
+        e = {epoch, id, edges, {px, ex.bx0, ex.by0, ex.bx1, ex.by1, ex.sumA, ex.sumEdge, tris, behind}};
+        return e.result;
+    }
+};
+bool FxSoftBig(const CmdBuf& buf, const DrawRec* draws, uint32_t id, FxMeasurements& measures, bool unknownBig) {
+    const DrawRec& r = draws[id];
     static const uint32_t layers = static_cast<uint32_t>(EnvInt("MSC_FX_COMPOSITE_LAYERS", (1 << 3) | (1 << 9)));
     static const double triPx = static_cast<double>(EnvInt("MSC_FX_COMPOSITE_TRIPX", 900));
     if (!((layers >> (r.cls & 31)) & 1u) || r.cls == 4) return false;
@@ -10641,29 +10864,21 @@ bool FxSoftBig(const CmdBuf& buf, const DrawRec& r, bool unknownBig) {
         const uint32_t tid = r.tex[0].texId;
         if (tid && tid < g_tex.size() && static_cast<int>(std::min(g_tex[tid].w, g_tex[tid].h)) < minTex) return false;
     }
-    const ShaderSource* vs = r.vsId < g_vsSrc.size() ? g_vsSrc[r.vsId] : nullptr;
-    uint32_t tris = 0, behind = 0;
-    ShcExtra ex;
-    ex.light = true;
-    const double px = ShcPixels(buf, r, vs, tris, behind, ex);
-    return fxcomp::Big(px, tris, triPx, unknownBig);
+    const FxMeasure& m = measures.Get(buf, draws, id);
+    return fxcomp::Big(m.px, m.tris, triPx, unknownBig);
 }
 // 1.3 MSC_FX_COMPOSITE: an additive draw joins the reduced target only when its sprites are big (mean triangle at least MSC_FX_COMPOSITE_TRIPX pixels at 640 x 448, as the soft draws) and not thin (mean altitude of its
 // triangles, 2 * area / longest edge, at least MSC_FX_COMPOSITE_MINW = 12 pixels: 3 pixels of a quarter-size target). Lightning arcs, sparks and streaks are small or thin and bright: at 1/4 size they come out dim and
 // dotted. A draw nobody can measure (skinned, no matrices) stays a member as before.
-bool FxAddBig(const CmdBuf& buf, const DrawRec& r) {
+bool FxAddBig(const CmdBuf& buf, const DrawRec* draws, uint32_t id, FxMeasurements& measures) {
     static const double triPx = static_cast<double>(EnvInt("MSC_FX_COMPOSITE_TRIPX", 900));
     static const double minW = static_cast<double>(EnvInt("MSC_FX_COMPOSITE_MINW", 12));
     static const bool sizeRule = EnvInt("MSC_FX_COMPOSITE_ADDRULE", 1) != 0;
     if (!sizeRule) return true;
-    const ShaderSource* vs = r.vsId < g_vsSrc.size() ? g_vsSrc[r.vsId] : nullptr;
-    uint32_t tris = 0, behind = 0;
-    ShcExtra ex;
-    ex.light = true;
-    const double px = ShcPixels(buf, r, vs, tris, behind, ex);
-    if (px < 0.0 || tris == 0) return true;
-    if (!fxcomp::Big(px, tris, triPx, true)) return false;
-    return !(ex.sumEdge > 0.0 && 2.0 * ex.sumA / ex.sumEdge < minW);
+    const FxMeasure& m = measures.Get(buf, draws, id, true);
+    if (m.px < 0.0 || m.tris == 0) return true;
+    if (!fxcomp::Big(m.px, m.tris, triPx, true)) return false;
+    return !(m.sumEdge > 0.0 && 2.0 * m.sumA / m.sumEdge < minW);
 }
 bool FxSkipTex(uint32_t id) {
     static std::vector<uint32_t> ids;
@@ -10697,17 +10912,14 @@ bool FxCrowdOn() {
     return on;
 }
 int AtlateClass(const DrawRec& r, int mode);
-double FxCrowdMemberPx(const CmdBuf& buf, const DrawRec& dr) {   // the draw's fill in pixels of 640 x 448 when it is a crowd draw the pass takes, else -1
+double FxCrowdMemberPx(const CmdBuf& buf, const DrawRec* draws, uint32_t id, FxMeasurements& measures) {
+    const DrawRec& dr = draws[id];
     if (AtlateClass(dr, 2) != 3 || (dr.layoutMask & VL_SKIN)) return -1.0;
     if (dr.layer != 10 && !(dr.layer == 0 && dr.tex[0].texId && g_ctTex.count(dr.tex[0].texId))) return -1.0;
     static const double triPx = static_cast<double>(EnvInt("MSC_FX_CROWD_TRIPX", 1500));
-    const ShaderSource* vs = dr.vsId < g_vsSrc.size() ? g_vsSrc[dr.vsId] : nullptr;
-    uint32_t tris = 0, behind = 0;
-    ShcExtra ex;
-    ex.light = true;
-    const double px = ShcPixels(buf, dr, vs, tris, behind, ex);
-    if (px < 0.0 || tris == 0 || behind > 0 || px < triPx * static_cast<double>(tris)) return -1.0;
-    return px;
+    const FxMeasure& m = measures.Get(buf, draws, id);
+    if (m.px < 0.0 || m.tris == 0 || m.behind > 0 || m.px < triPx * static_cast<double>(m.tris)) return -1.0;
+    return m.px;
 }
 uint64_t g_swapNextDone = 0, g_clearVehSeen = 0;   // (the [acts] line: MSC_VGX_EFBSWAP_NEXT swaps made, MSC_VGX_CLEARVEH copies that were only a clear)
 void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLevel, bool replay) {
@@ -10760,6 +10972,8 @@ void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLeve
     g_fxBoxes.clear();
     uint32_t candDraws = 0;   // (statistics: eligible draws in runs big enough, whatever the trigger says)
     if (!g_fxBuf && !stat) return;
+    static FxMeasurements measures;   // render thread only; never shared across decisions
+    measures.Begin();
     const int n = static_cast<int>(buf.cmds.size());
     g_fxCmd.assign(static_cast<size_t>(n), 0);
     bool inPass = g_inPass, any2 = false;
@@ -10777,7 +10991,7 @@ void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLeve
             if (c.type == CMD_PASS_BEGIN) ip = true;
             else if (c.type == CMD_COPY_TEX) { const CopyTexCmd& ct = vgx::copyguard::At(buf, c.arg); if (ct.skip ? ct.fromPass : !ct.srcTex) ip = false; }
             if (c.type != CMD_DRAW || ip) continue;
-            const double v = FxCrowdMemberPx(buf, drawRecs[c.arg]);
+            const double v = FxCrowdMemberPx(buf, drawRecs, c.arg, measures);
             if (v > 0.0) { crowdCmd[static_cast<size_t>(k)] = 1; px += v; }
         }
         static const double minFill = static_cast<double>(EnvInt("MSC_FX_CROWD_MIN", 400)) / 100.0;
@@ -10795,12 +11009,7 @@ void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLeve
         for (int k = from; k < to; ++k) {
             const Cmd& c = buf.cmds[static_cast<size_t>(k)];
             if (c.type != CMD_DRAW) continue;
-            const DrawRec& r = drawRecs[c.arg];
-            const ShaderSource* vs = r.vsId < g_vsSrc.size() ? g_vsSrc[r.vsId] : nullptr;
-            uint32_t tris = 0, behind = 0;
-            ShcExtra ex;
-            ex.light = true;
-            const double px = ShcPixels(buf, r, vs, tris, behind, ex);
+            const double px = measures.Get(buf, drawRecs, c.arg).px;
             if (px < 0.0) return -1.0;
             total += px;
         }
@@ -10816,18 +11025,15 @@ void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLeve
             const Cmd& c = buf.cmds[static_cast<size_t>(k)];
             if (c.type != CMD_DRAW) continue;
             const DrawRec& r = drawRecs[c.arg];
-            const ShaderSource* vs = r.vsId < g_vsSrc.size() ? g_vsSrc[r.vsId] : nullptr;
-            uint32_t tris = 0, behind = 0;
-            ShcExtra ex;
-            ex.light = true;
-            const double px = ShcPixels(buf, r, vs, tris, behind, ex);
+            const FxMeasure& ex = measures.Get(buf, drawRecs, c.arg);
+            const double px = ex.px;
             if (px < 0.0) return -1.0;
             total += px;
             {   // (very large sprites only: the mean triangle's pixels, the whole draw's, at 640 x 448)
                 static const double softPx = static_cast<double>(EnvInt("MSC_FX_COMPOSITE_SOFTPX", 6000));
-                if (!(tris > 0 && px >= softPx * static_cast<double>(tris))) bx.soft = false;
+                if (!(ex.tris > 0 && px >= softPx * static_cast<double>(ex.tris))) bx.soft = false;
             }
-            if (behind > 0) { ok = false; continue; }
+            if (ex.behind > 0) { ok = false; continue; }
             if (ex.bx1 <= ex.bx0 || ex.by1 <= ex.by0) continue;   // (no triangle measured on the screen: it draws nothing)
             const double x0 = std::max<double>(std::max<double>(ex.bx0, r.rs.scX), 0.0), y0 = std::max<double>(std::max<double>(ex.by0, r.rs.scY), 0.0);
             const double x1 = std::min<double>(std::min<double>(ex.bx1, static_cast<double>(r.rs.scX) + r.rs.scW), static_cast<double>(g_efbW));
@@ -10890,13 +11096,10 @@ void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLeve
     static int badWhy = 0;          // (diagnostic) 1 a texture or buffer is freed inside the run, 2 a box nobody can measure, 3 overlap
     pend.clear();
     auto drawBox = [&](int k, double& x0, double& y0, double& x1, double& y1) -> int {   // 1 a box, 0 draws nothing, -1 cannot be said
-        const DrawRec& r = drawRecs[buf.cmds[static_cast<size_t>(k)].arg];
-        const ShaderSource* vs = r.vsId < g_vsSrc.size() ? g_vsSrc[r.vsId] : nullptr;
-        uint32_t tris = 0, behind = 0;
-        ShcExtra ex;
-        ex.light = true;
-        const double px = ShcPixels(buf, r, vs, tris, behind, ex);
-        if (px < 0.0 || behind > 0) return -1;
+        const uint32_t id = buf.cmds[static_cast<size_t>(k)].arg;
+        const DrawRec& r = drawRecs[id];
+        const FxMeasure& ex = measures.Get(buf, drawRecs, id);
+        if (ex.px < 0.0 || ex.behind > 0) return -1;
         if (ex.bx1 <= ex.bx0 || ex.by1 <= ex.by0) return 0;
         x0 = std::max<double>(std::max<double>(ex.bx0, r.rs.scX), 0.0); y0 = std::max<double>(std::max<double>(ex.by0, r.rs.scY), 0.0);
         x1 = std::min<double>(std::min<double>(ex.bx1, static_cast<double>(r.rs.scX) + r.rs.scW), static_cast<double>(g_efbW));
@@ -10972,11 +11175,11 @@ void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLeve
             if (comp && (add || FxSoftState(dr)) && FxSkipTex(dr.tex[0].texId)) add = false;   // (diagnostic MSC_FX_COMPOSITE_SKIPTEX=<tex ids>)
             // (a soft draw cannot share a run with a draw that writes alpha, in either order: the target's alpha is coverage there)
             const bool crowdM = crowdLow && !add && crowdCmd[static_cast<size_t>(i)] != 0;
-            const bool soft = crowdM || (comp && !add && FxSoftState(dr) && !FxSkipTex(dr.tex[0].texId) && !runAlphaW && FxSoftBig(buf, dr, false));
+            const bool soft = crowdM || (comp && !add && FxSoftState(dr) && !FxSkipTex(dr.tex[0].texId) && !runAlphaW && FxSoftBig(buf, drawRecs, c.arg, measures, false));
             if ((add && !(dr.rs.alphaWrite && runSoft)) || soft) {
                 if (runStart < 0) { runStart = i; runSoft = runAlphaW = false; }
                 if (soft) { runSoft = true; softCmd[static_cast<size_t>(i)] = 1; }
-                else if (comp && (!FxAddBig(buf, dr) || !dr.rs.blend || dr.rs.blendEq != BE_ADD)) deferCmd[static_cast<size_t>(i)] = 1;   // (also a draw that is not additive-or-soft ADD blend, or not blended: it must not be written into the coverage target; drawn at full size like the thin ones)
+                else if (comp && (!dr.rs.blend || dr.rs.blendEq != BE_ADD || !FxAddBig(buf, drawRecs, c.arg, measures))) deferCmd[static_cast<size_t>(i)] = 1;
                 //   // (a small or thin additive draw: moved behind the run's members and drawn at full size after the composite)
                 if (add && dr.rs.alphaWrite) runAlphaW = true;
                 runVerts += dr.vtxCount;
@@ -11068,14 +11271,10 @@ void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLeve
                     const DrawRec& dr = drawRecs[c.arg];
                     const uint32_t tid = dr.tex[0].texId;
                     if (!tid || tid >= g_tex.size() || std::max(g_tex[tid].w, g_tex[tid].h) < 256) continue;
-                    const ShaderSource* vs = dr.vsId < g_vsSrc.size() ? g_vsSrc[dr.vsId] : nullptr;
-                    uint32_t tris = 0, behind = 0;
-                    ShcExtra ex;
-                    ex.light = true;
-                    const double px = ShcPixels(buf, dr, vs, tris, behind, ex);
-                    if (px <= 0.0 || tris == 0) continue;
-                    const double mag = std::sqrt(2.0 * px / tris / (static_cast<double>(g_tex[tid].w) * g_tex[tid].h));
-                    if (mag < magMax) detailPx += px;
+                    const FxMeasure& m = measures.Get(buf, drawRecs, c.arg);
+                    if (m.px <= 0.0 || m.tris == 0) continue;
+                    const double mag = std::sqrt(2.0 * m.px / m.tris / (static_cast<double>(g_tex[tid].w) * g_tex[tid].h));
+                    if (mag < magMax) detailPx += m.px;
                 }
             detailed = detailPx > share * fill * 640.0 * 448.0;
         }
@@ -12089,7 +12288,7 @@ bool MemoTry(const CmdBuf& buf, const DrawRec* dr, const uint8_t* vtx, size_t i)
                 {UB_TEXM, 96, pg.ptm != -1 ? static_cast<uint32_t>(pg.nPtm) * 4u : 0u},
                 {UB_PAL, 0, pg.pal != -1 ? static_cast<uint32_t>(pg.nPal) * 4u : 0u},
                 {UB_LIGHT, 0, pg.lt != -1 ? static_cast<uint32_t>(pg.nLt) * 4u : 0u},
-                {UB_TEV, 0, pg.tev != -1 ? static_cast<uint32_t>(pg.nTev) * 4u : 0u}};
+                {UB_TEV, 0, pg.tev != -1 ? static_cast<uint32_t>(pg.TevInputRows()) * 4u : 0u}};
             for (int b = 0; b < UB_COUNT; ++b) U1.Pod(d.ublock[b] != kNoBlock);
             for (const Rng& r : rg) {
                 U1.Pod(r.n);
@@ -12296,26 +12495,15 @@ void InplaceScan(const CmdBuf& buf, const DrawRec* drawRecs) {
             if (k.type == CMD_SHADER || k.type == CMD_PROGRAM || k.type == CMD_VARIANT || k.type == CMD_BUF_UPLOAD || k.type == CMD_BUF_FREE) continue;
             if (k.type == CMD_TEX_UPLOAD) { if (k.arg < buf.uploads.size() && buf.uploads[k.arg].texId == c.texId) break; continue; }
             if (k.type != CMD_DRAW) {
-                if (k.type == CMD_TEX_FREE && k.arg == c.texId) break;
-                if (k.type == CMD_COPY_TEX && vgx::copyguard::At(buf, k.arg).texId == c.texId && !vgx::copyguard::At(buf, k.arg).skip) break;   // (written again: nothing after reads this copy)
-                // anything else ends the run; a later draw that samples the copy then makes it unprovable
-                for (int q = j + 1; q < n && ok; ++q) {
-                    const Cmd& z = buf.cmds[static_cast<size_t>(q)];
-                    if (z.type == CMD_COPY_TEX && vgx::copyguard::At(buf, z.arg).texId == c.texId && !vgx::copyguard::At(buf, z.arg).skip) break;
-                    if (z.type == CMD_TEX_UPLOAD && z.arg < buf.uploads.size() && buf.uploads[z.arg].texId == c.texId) break;
-                    if (z.type == CMD_DRAW) {
-                        const DrawRec& r = drawRecs[z.arg];
-                        for (int m = 0; m < 8; ++m)
-                            if ((r.texMask & (1u << m)) && r.tex[m].texId == c.texId) ok = false;
-                        if (!ok) why(i, "sampled after another command", q);
-                    }
-                }
+                ok = !copyguard::NeedsStoredCopy(buf, drawRecs, static_cast<size_t>(j), c.texId);
+                if (!ok) why(i, "copy needed after the alpha run", j);
                 break;
             }
             const DrawRec& r = drawRecs[k.arg];
             bool samples = false;
-            for (int m = 0; m < 8 && ok; ++m) {
-                if (!(r.texMask & (1u << m)) || r.tex[m].texId != c.texId) continue;
+            for (unsigned mask = r.texMask; mask && ok; mask &= mask - 1) {
+                const int m = __builtin_ctz(mask);
+                if (r.tex[m].texId != c.texId) continue;
                 samples = true;
                 const TexBind& tb = r.tex[m];
                 const bool linear = tb.magFilter == FILT_LINEAR && (tb.minFilter == FILT_LINEAR || tb.minFilter == FILT_LIN_MIP_NEAR || tb.minFilter == FILT_LIN_MIP_LIN);
@@ -12413,6 +12601,10 @@ bool EfbSwapRefused(const char* why, const CopyTexCmd& c) {
     return false;
 }
 bool EfbSwap(const CopyTexCmd& c) {
+#ifdef __VGX_VITA__
+    // Do not leak the tiled attachment into the general copy/readback pool.
+    if (g_nativeTileColor && g_nativeTileColor == g_efbColor) return false;
+#endif
     const bool viaNext = !c.clear.enable && !WarbleHalf() && std::find(g_swapNext.begin(), g_swapNext.end(), &c) != g_swapNext.end();   // (MSC_VGX_EFBSWAP_NEXT: the next command is a clear of the whole target)
     if (!(EfbSwapOn() || viaNext) || g_inPass || g_pass >= 0 || g_skipDraws || g_fxOpen) return false;
     if (c.skip || c.fromPass || c.depth || c.fill || c.srcTex || c.dstTexW || c.texId == 0 || !g_efbColor) return false;
@@ -13034,6 +13226,14 @@ bool HudBegin(const CopyDispCmd& c) {
     if (y + h > g_rtH) h = g_rtH - y;
     if (w <= 0 || h <= 0) return false;
     BindFbo(g_efbFbo);
+#ifdef __VGX_VITA__
+    // PresentSplitBegin rejects this size without changing GL state. Keep the
+    // bound uniforms, textures and depth state intact for the native HUD.
+    if (w >= floors::kScreenW && h >= floors::kScreenH) {
+        g_ppaaClean = false;
+        return false;
+    }
+#endif
     int dx = 0, dw = 0, dh = 0;
     if (!g_presentSplit(g_efbFbo, x, y, w, h, &dx, &dw, &dh)) {
         g_ppaaClean = false;   // (aa24 MSC_VGX_PPAA: the HUD run stays in the picture)
@@ -13399,6 +13599,12 @@ int MsaaProbe(const char*& why) {
 bool Init(int renderWidth, int renderHeight) {
     g_anisoScope = EnvInt("MSC_VITA_ANISO_SCOPE", 0) != 0;
 #ifdef __VGX_VITA__
+    // The display stays linear. Raw EFB shots and capture sessions need
+    // linear guest memory too, regardless of the selected picture mode.
+    g_nativeTileColor = 0;
+    g_tileNative = EnvInt("MSC_VGX_EFB_TILE", 0) == 1 && !std::getenv("MSC_VITA_SHOT") &&
+                   !std::getenv("MSC_VGX_CAPTURE") && !std::getenv("MSC_DUMP_DIR") &&
+                   !std::getenv("MSC_VGX_SCREEN") && !std::getenv("MSC_VGX_TEXDUMP");
     g_tiledRt = EnvInt("MSC_VGX_TILED_RT", 0) != 0;
     const int tiledMode = EnvInt("MSC_VGX_TILED_RT", 0) == 2 ? 2 : 1;
     if (g_tiledRt && (!vglSetTiledTargets || !vglTexMakeTiledTarget)) { g_tiledRt = false; std::fprintf(stderr, "[vgx] MSC_VGX_TILED_RT: this vitaGL has no tiled targets (patch 0057): off\n"); }
@@ -13882,7 +14088,9 @@ bool FloorsEnabled() { static const bool v = EnvInt("MSC_PICTURE_FLOORS", 1) != 
 bool g_smoothFloors = false;
 bool g_qualityFloors = false;   // (the Quality table of DynBuildLevels is in force: the hold ladder is not)
 void DynBuildLevels() {
-    if (floors::LadderFor(FloorsEnabled(), g_userFixedW != 0, EnvInt("MSC_LOCK60", 0) != 0) == floors::kLadderQuality) {
+    const int mode = EnvInt("MSC_LOCK60", 0);
+    const int ladder = floors::LadderFor(FloorsEnabled() || mode == 2, g_userFixedW != 0, mode != 0);
+    if (ladder == floors::kLadderQuality) {
         // 18 Nov (F1): the other ladders (MSC_FPS=30, DYNAMIC RESOLUTION off, MSC_VITA_MSAA named, MSC_PICTURE_HOLD=0, no hold at all) get a Quality table with the floor in it, never the old one that started at the game's own
         // 640x448 and went down to 0.50. DYNAMIC RESOLUTION off sits at rung 0 (960x544); every named floor (MIN, MIN60, paced, SEVERE, heavy stadium, Mega Strike) is an index into this table.
         floors::SmoothRung tb[floors::kQualityRungs];
@@ -13899,17 +14107,18 @@ void DynBuildLevels() {
                      floors::kQualityRungs, g_msaaTop >= 2 ? " with 2x edge smoothing" : "", tb[1].s, tb[2].s, tb[3].s, floors::MinPixels(floors::kQuality), kDynBaseCount - floors::kQualityRungs);
         return;
     }
-    if (floors::LadderFor(FloorsEnabled(), g_userFixedW != 0, EnvInt("MSC_LOCK60", 0) != 0) == floors::kLadderSmooth) {
+    if (ladder == floors::kLadderSmooth) {
         floors::SmoothRung tb[floors::kSmoothRungs];
-        floors::SmoothTable(g_msaaTop, tb);
-        for (int i = 0; i < floors::kSmoothRungs; ++i) g_lv[i] = DynLevel{tb[i].s, 1.0f, tb[i].ms};
-        g_lvNative = floors::kSmoothRungs - 1;
-        g_lvN = floors::kSmoothRungs;
-        g_lvLast = floors::kSmoothRungs - 1;
-        g_lvFloor = floors::kSmoothRungs - 1;
-        g_lvMegaStart = floors::kSmoothRungs - 1;
+        g_native60 = mode == 2;
+        g_lvN = floors::SmoothTable(g_msaaTop, tb, mode);
+        for (int i = 0; i < g_lvN; ++i) g_lv[i] = DynLevel{tb[i].s, 1.0f, tb[i].ms};
+        g_lvNative = g_lvLast = g_lvFloor = g_lvMegaStart = g_lvN - 1;
         g_smoothFloors = true;
-        g_floorCut += static_cast<uint32_t>(kDynBaseCount - floors::kSmoothRungs);
+        g_floorCut += static_cast<uint32_t>(kDynBaseCount - g_lvN);
+        if (g_native60) {
+            std::fprintf(stderr, "[vgx] NATIVE 60: 960x544 scene, adaptive effects and cadence; no subnative rungs\n");
+            return;
+        }
         std::fprintf(stderr, "[vgx] MSC_PICTURE_FLOORS=1 with MSC_LOCK60: the level table has %d rungs, 960x544 with 2x edge smoothing (steady 30, +2040 KiB), 960x544 1x, 768x544 1x and 728x512 1x (60/50 plays between 960x544 1x and 728x512 1x); the %d rungs below the 800x456 floor (down to 0.50 of the game's size, 448x320) and the multisampled rungs at the game's own size are out of the table\n", floors::kSmoothRungs, kDynBaseCount - floors::kSmoothRungs);
         return;
     }
@@ -14170,6 +14379,11 @@ void DynInit() {
 // The render-target size for an EFB size at the level in force (CreateTarget, the RT scan's target-change check).
 int g_shapeDispW = 0, g_shapeDispH = 0;   // (SetRenderShape; 0: the game's own shape)
 void DynLevelSize(int level, int efbW, int efbH, int* w, int* h) {
+    if (g_native60) {
+        *w = floors::kScreenW;
+        *h = floors::kScreenH;
+        return;
+    }
     const float s = g_lv[level].s;
     if (g_shapeDispW) {   // 1.3 MSC_VITA_SHAPE=1: the same pixels in the display's shape (vgx_picture_math.h)
         ShapedSize(efbW, efbH, s, g_shapeDispW, g_shapeDispH, w, h);
@@ -14353,6 +14567,7 @@ void MegaPrewarm() {
     g_megaPending.store(0, std::memory_order_relaxed);
     if (MegaWarmMode() < 2 || !EfbKeepOn() || d.mega || !d.on || d.megaMode != 0 || g_fixedW || !g_efbFbo || !g_efbColor) return;
     const bool fx = FxDiv() > 0 && FxDepthCapable();
+    if (g_native60) return;   // native target is already resident
     const int start = fx ? g_lvNative + 2 : g_lvMegaStart;
     const std::pair<int, int> sz = DynSizeOf(start);
     const int ms = std::min(g_lv[start].ms, g_msaaTop);
@@ -15079,7 +15294,7 @@ void Lock60Init() {
                  lock60::PresetFor(1).start, lock60::PresetFor(1).floor, lock60::PresetFor(5).start, lock60::PresetFor(5).floor, lock60::PresetFor(2).start, lock60::PresetFor(2).floor,
                  lock60::PresetFor(3).start, lock60::PresetFor(3).floor, lock60::PresetFor(4).start, lock60::PresetFor(4).floor, lock60::PresetFor(0).start, lock60::PresetFor(0).floor, L.budgetKib, L.freeKib,
                  g.pixShare, g.downAt * 100.0f, g.lateAt * 100.0f, g.probeAt * 100.0f, g.proofFrames, L.aa);
-    if (g_smoothFloors) std::fprintf(stderr, "[lock60] MSC_PICTURE_FLOORS=1: the presets above are clamped to the floor %.2f of the game's own size (728x512, the pixels of 800x456): no scene starts or ends lower; 60 plays between 960x544 1x and 728x512 1x, a held 30 at 960x544 2x (steady 30 after %d pictures)\n",
+    if (g_smoothFloors && g_lvN == floors::kSmoothRungs) std::fprintf(stderr, "[lock60] MSC_PICTURE_FLOORS=1: the presets above are clamped to the floor %.2f of the game's own size (728x512, the pixels of 800x456): no scene starts or ends lower; 60 plays between 960x544 1x and 728x512 1x, a held 30 at 960x544 2x (steady 30 after %d pictures)\n",
                                      floors::ScaleFloor(floors::kSmooth, g_efbW > 0 ? g_efbW : 640, g_efbH > 0 ? g_efbH : 448), L.fb.enter);
     L.tourDone = false;   // (the first stadium or the menus: the plan runs when a scene that is not a match comes)
     L.walkDone = !RungPremakeOn();
@@ -16236,7 +16451,7 @@ void DynamicResolution() {
             // With the effects at the lower resolution the Mega Strike starts with the scene at the game's own size (also from the
             // ordinary floor of a match); without them at 70 % as before.
             const bool fx = FxDiv() > 0 && FxDepthCapable();
-            const int start = fx ? g_lvNative + 2 : g_lvMegaStart;
+            const int start = fx ? std::min(g_lvNative + 2, g_lvLast) : g_lvMegaStart;
             if (d.on && megaLevels && !g_lock60On && (fx ? d.level != start : d.level < start)) DynSetLevel(start, "a Mega Strike began", true);   // (LOCKED 60: the preset below)
             // 1.1: what an earlier Mega Strike learned (a smaller picture did not help) holds for the next ones: no step down and back
             d.noGainFloor = d.megaNoGain;
@@ -16373,7 +16588,9 @@ void DynamicResolution() {
             }
             const float cur = DynCost(d.level, d.bg);
             auto predB = [&](int l, int b) { return d.ema * DynCost(l, b) / cur; };
-            g_gpuMinMs.store(predB(floor60, g_fgK), std::memory_order_relaxed);
+            // L60Frame publishes its own measurement. Don't briefly tell the
+            // pacing thread it can buy back time with legacy resolution steps.
+            if (!g_lock60On) g_gpuMinMs.store(predB(floor60, g_fgK), std::memory_order_relaxed);
             if (interval != d.interval) {
                 // the frame rate changed: aim for the new budget at once
                 d.interval = interval;
@@ -16453,13 +16670,17 @@ void DynamicResolution() {
             }
             HeldGovFrame(ms);
             const float govFill = g_fxGovFill.load(std::memory_order_relaxed);
+            const bool playKind = g_l60.kind == lock60::kPlay || g_l60.kind == lock60::kHeavy;
             if (d.gov.on) {
                 const int was = d.gov.target;
+                const bool live = g_lock60On && interval == 2 && playKind && !d.mega &&
+                                  NpCrowdLiveRelief && NpCrowdLiveRelief();
+                const double fxBudget = FxBudgetMs(budget, interval, live, g_l60.fb.full);
                 d.gov.absentHold = FxGovHold();
-                d.gov.Frame(d.ema, ms, static_cast<float>(budget), govFill, d.mega && !FxGovMega());   // (Holding below stays blocked in a Mega Strike: its ladder is as before)
+                d.gov.Frame(d.ema, ms, static_cast<float>(fxBudget), govFill, d.mega && !FxGovMega());
                 g_fxGovLevel.store(d.gov.level, std::memory_order_relaxed);
                 g_fxAccumStep = d.gov.accum;
-                if (d.gov.target != was) std::fprintf(stderr, "[vgx] fill governor: frame %llu level %d -> %d: GPU mean %.1f ms, this frame %.1f, budget %.1f ms, large sprites %.1f screens\n", static_cast<unsigned long long>(d.seq), was, d.gov.target, d.ema, ms, budget, govFill);
+                if (d.gov.target != was) std::fprintf(stderr, "[vgx] fill governor: frame %llu level %d -> %d: GPU mean %.1f ms, this frame %.1f, budget %.1f ms, large sprites %.1f screens\n", static_cast<unsigned long long>(d.seq), was, d.gov.target, d.ema, ms, fxBudget, govFill);
             }
             if (g_lock60On) {
                 // 1.3 MSC_LOCK60: the 60 budget in every state of the frame-rate controller (its relief at 30 does not change what the picture is sized for), the effects governor first (Holding)
@@ -16468,7 +16689,6 @@ void DynamicResolution() {
                 static const bool fb30 = L60Fb30();
                 static bool fb30Logged = false;
                 if (fb30 && !fb30Logged) { fb30Logged = true; std::fprintf(stderr, "[lock60] MSC_LOCK60_FB30=1: a steady 30 in live play (90 pictures) takes the full-size picture, 240 pictures back at 60 return to the 60 rungs\n"); }
-                const bool playKind = g_l60.kind == lock60::kPlay || g_l60.kind == lock60::kHeavy;
                 static const bool heldFull = EnvInt("MSC_LOCK60_HELD_FULL", 0) != 0;
                 // int26/int34: non-gameplay held-30 scenes (menu, mega, cut-scene, replay) use the 30-Hz budget (33.3 ms) under MSC_LOCK60_HELD_FULL=1 whenever held at 30 Hz (budget > 25 ms); live play keeps strict 16.683 ms (or 20 ms at 50 Hz).
                 const double l60Budget = (!playKind && heldFull && budget > 25.0) ? std::max(budget, 1001.0 / 30.0)

@@ -3,6 +3,12 @@
 
 namespace vgx {
 
+// During a live 60 -> 30 recovery it is still the next 60 Hz frame we
+// need to fit. A 20 ms storm is not headroom to restore more particles.
+inline double FxBudgetMs(double actual, int interval, bool liveRelief, bool full30) {
+    return liveRelief && !full30 && interval == 2 && actual > 25.0 ? 1001.0 / 60.0 : actual;
+}
+
 // Blended fill is the largest GPU cost and a tile GPU cannot reject it, so the cheapest thing to shed is large sprites: thinning additive haze to one in two with twice the alpha
 // looks much the same, a smaller picture is seen everywhere. Level: 0 none, 256 one sprite in two, 512 one in four (np/scenecut.h NpSceneGovWeight, chosen by pool slot, no
 // random numbers). The value moves `ramp` a frame so sprites fade rather than pop. One measured frame at a time, on the frame's GPU time, render only. It only acts when the

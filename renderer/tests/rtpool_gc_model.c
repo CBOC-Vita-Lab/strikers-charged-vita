@@ -21,6 +21,9 @@ typedef enum { SCE_GXM_MULTISAMPLE_NONE = 0, SCE_GXM_MULTISAMPLE_2X = 1, SCE_GXM
 typedef struct SceGxmRenderTarget { int id, alive, inuse, w, h, refs, mode; } SceGxmRenderTarget;
 typedef struct { uint16_t width, height, scenesPerFrame; SceGxmMultisampleMode multisampleMode; uint32_t multisampleLocations; void *hostMem; uint32_t hostMemSize; int driverMemBlock; } SceGxmRenderTargetParams;
 #define FRAME_PURGE_FREQ 4
+#define FRAME_PURGE_SLOTS 7
+#define GC_MAX_PENDING 3
+#define GC_JOB_CREDITS GC_MAX_PENDING
 #define FRAME_PURGE_RENDERTARGETS_LIST_SIZE 128
 #define FRAME_PURGE_LIST_SIZE 16384
 #define SCE_KERNEL_ERROR_WAIT_TIMEOUT ((int)0x80028005)
@@ -58,7 +61,7 @@ static int setup_render_target_ms(SceGxmRenderTarget **rt, int w, int h, int ref
 }
 // the two collector semaphores (the model of the request / credit semaphores of gxm.c): credits start at FRAME_PURGE_FREQ
 static SceUID gc_mutex[2] = {10, 11};
-static int g_requests, g_credits = FRAME_PURGE_FREQ;
+static int g_requests, g_credits = GC_JOB_CREDITS;
 static jmp_buf g_idle;
 static int sceKernelWaitSema(SceUID s, int need, unsigned *timeout) {
     (void)need; (void)timeout;
@@ -70,10 +73,10 @@ static int sceKernelSignalSema(SceUID s, int n) { if (s == gc_mutex[0]) g_reques
 static uint32_t vgl_gc_pause_ms = 16;
 static void vgl_gc_note_legacy(void) {}
 
-void *frame_purge_list[FRAME_PURGE_FREQ][1];
-void *frame_rt_purge_list[FRAME_PURGE_FREQ][FRAME_PURGE_RENDERTARGETS_LIST_SIZE];
+void *frame_purge_list[FRAME_PURGE_SLOTS][1];
+void *frame_rt_purge_list[FRAME_PURGE_SLOTS][FRAME_PURGE_RENDERTARGETS_LIST_SIZE];
 int frame_purge_idx = 0, frame_elem_purge_idx = 0, frame_rt_purge_idx = 0;
-static int frame_purge_clean_idx = 1;
+static int frame_purge_clean_idx = FRAME_PURGE_SLOTS - FRAME_PURGE_FREQ + 1;
 #undef FRAME_PURGE_LIST_SIZE
 #define FRAME_PURGE_LIST_SIZE 1
 #define mark_rt_as_dirty(x) frame_rt_purge_list[frame_purge_idx][frame_rt_purge_idx++] = x   /* utils/mem_utils.h, the build without shared render targets (checked by the runner) */
@@ -97,16 +100,20 @@ static void release(SceGxmRenderTarget *rt) { rt->inuse = 0; mark_rt_as_dirty(rt
 static int g_job_destroys[1024], g_job;
 static void swap_end(void) {
     const int before = g_destroyed;
+#ifdef HAVE_SINGLE_THREADED_GC
+    garbage_collector(0, NULL);
+#else
     assert(gc_enqueue(NULL) == 1);
     if (!setjmp(g_idle)) garbage_collector(0, NULL);
     assert(g_requests == 0);
+#endif
     if (g_job < 1024) g_job_destroys[g_job] = g_destroyed - before;
     ++g_job;
 }
 static void frames(int n) { for (int i = 0; i < n; ++i) swap_end(); }
 static int fails;
 #define CHECK(c, what) do { if (!(c)) { ++fails; printf("FAIL %s\n", what); } else printf("ok   %s\n", what); } while (0)
-static void reset(void) { vglSetRenderTargetPool(0, 0); memset(vgl_rtp, 0, sizeof vgl_rtp); memset(vgl_rtp_stat, 0, sizeof vgl_rtp_stat); vgl_gcj_jobs = vgl_gcj_destroys = vgl_gcj_destroy_total_us = vgl_gcj_wait_total_us = vgl_gcj_job_max_us = vgl_gcj_destroy_max_us = vgl_gcj_wait_max_us = 0; memset(g_rt, 0, sizeof g_rt); g_rtN = g_created = g_destroyed = g_alive = 0; g_job = 0; memset(g_job_destroys, 0, sizeof g_job_destroys); g_now_us = 0; g_requests = 0; g_credits = FRAME_PURGE_FREQ; memset(frame_rt_purge_list, 0, sizeof frame_rt_purge_list); frame_rt_purge_idx = 0; }
+static void reset(void) { vglSetRenderTargetPool(0, 0); memset(vgl_rtp, 0, sizeof vgl_rtp); memset(vgl_rtp_stat, 0, sizeof vgl_rtp_stat); vgl_gcj_jobs = vgl_gcj_destroys = vgl_gcj_destroy_total_us = vgl_gcj_wait_total_us = vgl_gcj_job_max_us = vgl_gcj_destroy_max_us = vgl_gcj_wait_max_us = 0; memset(g_rt, 0, sizeof g_rt); g_rtN = g_created = g_destroyed = g_alive = 0; g_job = 0; memset(g_job_destroys, 0, sizeof g_job_destroys); g_now_us = 0; g_requests = 0; g_credits = GC_JOB_CREDITS; memset(frame_purge_list, 0, sizeof frame_purge_list); memset(frame_rt_purge_list, 0, sizeof frame_rt_purge_list); frame_purge_idx = frame_elem_purge_idx = frame_rt_purge_idx = 0; frame_purge_clean_idx = FRAME_PURGE_SLOTS - FRAME_PURGE_FREQ + 1; }
 
 int main(int argc, char **argv) {
     const char *sc = argc > 1 ? argv[1] : "all";

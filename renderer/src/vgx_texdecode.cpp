@@ -149,6 +149,21 @@ void DecodeTexture(const uint8_t* s, uint32_t w, uint32_t h, uint32_t fmt, const
     uint8_t c[4];
     switch (fmt) {
     case 0x0: // I4
+        if ((w & 7u) == 0 && (h & 7u) == 0) {
+            const size_t rowBytes = static_cast<size_t>(w) * 4;
+            for (uint32_t ty = 0; ty < h; ty += 8)
+                for (uint32_t tx = 0; tx < w; tx += 8) {
+                    uint8_t* tile = d + static_cast<size_t>(ty) * rowBytes + static_cast<size_t>(tx) * 4;
+                    for (uint32_t y = 0; y < 8; ++y) {
+                        uint8_t* out = tile + static_cast<size_t>(y) * rowBytes;
+                        for (uint32_t x = 0; x < 8; x += 2, ++s) {
+                            const uint8_t a = static_cast<uint8_t>((*s >> 4) * 17), b = static_cast<uint8_t>((*s & 0xF) * 17);
+                            for (uint32_t c = 0; c < 4; ++c) { out[x * 4 + c] = a; out[(x + 1) * 4 + c] = b; }
+                        }
+                    }
+                }
+            break;
+        }
         for (uint32_t ty = 0; ty < h; ty += 8)
             for (uint32_t tx = 0; tx < w; tx += 8)
                 for (uint32_t y = 0; y < 8; ++y)
@@ -284,14 +299,16 @@ inline void StoreGray2(uint8_t* d, uint8x8_t v) {
     vst2_u8(d, q);
 }
 // GXD_TEXNEON (Galaxy's LA88 tile decoders): a size made of whole tiles, one vector store per row of a tile. The same bytes as the loops below.
-template <uint32_t fmt>
+template <uint32_t fmt, bool single = false>
 bool DecodeLA88TilesNeon(const uint8_t* s, uint32_t w, uint32_t h, uint8_t* d) {
+    static_assert(!single || fmt == 0, "single-channel specialization is for I4");
     const TileInfo t = Tile(fmt);
     if ((w & (t.tw - 1)) || (h & (t.th - 1))) return false;
-    const size_t stride = static_cast<size_t>(w) * 2;
+    constexpr size_t channels = single ? 1 : 2;
+    const size_t stride = static_cast<size_t>(w) * channels;
     for (uint32_t ty = 0; ty < h; ty += t.th)
         for (uint32_t tx = 0; tx < w; tx += t.tw, s += t.bytes) {
-            uint8_t* row = d + static_cast<size_t>(ty) * stride + tx * 2;
+            uint8_t* row = d + static_cast<size_t>(ty) * stride + tx * channels;
             if constexpr (fmt == 0) { // I4: two rows of eight texels from 8 bytes (high nibble first), L = A = n * 17
                 for (uint32_t y = 0; y < 8; y += 2) {
                     const uint8x8_t packed = vld1_u8(s + y * 4);
@@ -299,8 +316,13 @@ bool DecodeLA88TilesNeon(const uint8_t* s, uint32_t w, uint32_t h, uint8_t* d) {
                     hi = vorr_u8(hi, vshl_n_u8(hi, 4));
                     lo = vorr_u8(lo, vshl_n_u8(lo, 4));
                     const uint8x8x2_t pixels = vzip_u8(hi, lo);
-                    StoreGray2(row + y * stride, pixels.val[0]);
-                    StoreGray2(row + (y + 1) * stride, pixels.val[1]);
+                    if constexpr (single) {
+                        vst1_u8(row + y * stride, pixels.val[0]);
+                        vst1_u8(row + (y + 1) * stride, pixels.val[1]);
+                    } else {
+                        StoreGray2(row + y * stride, pixels.val[0]);
+                        StoreGray2(row + (y + 1) * stride, pixels.val[1]);
+                    }
                 }
             } else if constexpr (fmt == 1) { // I8: L = A = the byte
                 for (uint32_t y = 0; y < 4; ++y) StoreGray2(row + y * stride, vld1_u8(s + y * 8));
@@ -362,6 +384,30 @@ bool DecodeTextureI8(const uint8_t* s, uint32_t w, uint32_t h, uint8_t* d) {
             uint8_t* row = d + static_cast<size_t>(ty) * w + tx;
             for (uint32_t y = 0; y < 4; ++y) std::memcpy(row + static_cast<size_t>(y) * w, s + y * 8, 8);
         }
+    return true;
+}
+
+bool DecodeIntensity(const uint8_t* s, uint32_t w, uint32_t h, uint32_t fmt, uint8_t* d) {
+    if (fmt > 1 || !s || !d || !w || !h) return false;
+    if (fmt == 1 && DecodeTextureI8(s, w, h, d)) return true;
+#ifdef VGX_TEXDEC_NEON
+    if (fmt == 0 && Gxd(GXD_TEXNEON) && DecodeLA88TilesNeon<0, true>(s, w, h, d)) return true;
+#endif
+    const uint32_t rows = fmt == 0 ? 8 : 4;
+    for (uint32_t ty = 0; ty < h; ty += rows) {
+        for (uint32_t tx = 0; tx < w; tx += 8, s += 32) {
+            const uint32_t cols = std::min(8u, w - tx);
+            for (uint32_t y = 0; y < rows && ty + y < h; ++y) {
+                uint8_t* row = d + static_cast<size_t>(ty + y) * w + tx;
+                if (fmt == 1) {
+                    std::memcpy(row, s + y * 8, cols);
+                } else {
+                    for (uint32_t x = 0; x < cols; ++x)
+                        row[x] = static_cast<uint8_t>(((s[y * 4 + x / 2] >> ((x & 1) ? 0 : 4)) & 15) * 17);
+                }
+            }
+        }
+    }
     return true;
 }
 

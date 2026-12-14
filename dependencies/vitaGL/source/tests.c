@@ -612,6 +612,10 @@ void glScissor(GLint x, GLint y, GLsizei width, GLsizei height) {
 	}
 #endif
 
+	// A framebuffer or enable transition dirties the mask separately.
+	// Leave that dirty bit intact but do not request an identical redraw.
+	if (region.gl_x == x && region.gl_y == y && region.gl_w == width && region.gl_h == height)
+		return;
 	region.gl_x = x;
 	region.gl_y = y;
 	region.gl_w = width;

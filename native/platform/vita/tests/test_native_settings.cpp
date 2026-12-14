@@ -116,7 +116,7 @@ int main() {
     for (const char* gone : {"RESOLUTION", "SMOOTH 60 MODE", "ANTI-ALIASING", "INPUT DELAY", "TOUCH POINTER", "TOUCH MEGA SAVE", "MULTIPLAYER LINK", "LIVE SHADOWS", "PICTURE FORMAT", "NEARBY PAIRING"}) CHECK(NpSettings::OptionIndex(gone) < 0);
     CHECK(NpSettings::OptionCount() == 20);   // (19 in the game menu, CORE PLAN on SAFE START)
     CHECK(!NN::IsAllSettingsRow(0, 2) && !NN::IsAllSettingsRow(5, 5) && !NN::IsAllSettingsRow(-1, 0) && !NN::IsResetRow(4, 1) && NN::Option(9, 0) == -1);
-    char buf[64];
+    char buf[160];
     CHECK(NN::Label(0, 2, buf, sizeof buf) > 0 && std::strcmp(buf, frameDefault) == 0);
     CHECK(NN::Label(1, 0, buf, sizeof buf) > 0 && std::strcmp(buf, "CROWD: SHOW") == 0);
     CHECK(NN::Label(1, 2, buf, sizeof buf) > 0 && std::strcmp(buf, "BLUR: OFF") == 0);   // "OFF (DEFAULT)" cut at " (" (ship26)
@@ -136,7 +136,7 @@ int main() {
     CHECK(NN::Label(0, 4, buf, sizeof buf) > 0 && std::strcmp(buf, "LANGUAGE: AUTOMATIC") == 0);
     CHECK(NN::DoneLabel(buf, sizeof buf) > 0 && std::strcmp(buf, "DONE") == 0);
     CHECK(NN::Label(0, 2, buf, 8) == 7 && std::strlen(buf) == 7);   // a small buffer is cut and terminated
-    CHECK(NN::Help(0, 2, buf, sizeof buf) > 0 && std::strncmp(buf, "SMOOTH 60 aims for 60", 21) == 0);
+    CHECK(NN::Help(0, 2, buf, sizeof buf) > 0 && std::strstr(buf, "60 fps target") && std::strstr(buf, "NATIVE 60") && std::strstr(buf, "960x544"));
 
     // ---- set18: the help line under the panel (np_settings_help.h): the row under the cursor's help, nothing over MORE / DONE / an empty bar / none, nothing while the
     // panel is not in place; the same text as Help, in the open language
@@ -256,7 +256,8 @@ int main() {
         {"", {{1, 0, 1}}},                                              // CROWD HIDE
         {"", {{0, 2, 1}}},                                              // FRAME RATE: the next mode
         {"", {{0, 2, 1}, {0, 2, -1}}},                                  // ... and back
-        {"", {{0, 2, -1}}},                                             // FRAME RATE backwards: 30 LOCKED
+        {"", {{0, 2, -1}}},                                             // FRAME RATE backwards: NATIVE 60
+        {"MSC_LOCK60=2\n", {{0, 2, -1}}},                                // NATIVE 60 -> 30 LOCKED
         {"", {{0, 3, 1}, {0, 4, 1}, {0, 4, 1}}},                        // CONTROLS CLASSIC, LANGUAGE ENGLISH, SPANISH
         {"", {{2, 0, 1}, {3, 0, 1}, {1, 1, 1}}},                        // REAR TOUCH, LESS SHAKE, SHARPNESS
         {"", {{2, 1, 1}, {2, 1, 1}}},                                   // MEGA SAVE: REAR + CROSS, then STICK ONLY
@@ -279,7 +280,8 @@ int main() {
         const std::string t = Model("", on, 1);
         CHECK(t.find(smoothDefault ? "MSC_FPS=30" : "MSC_LOCK60=1") != std::string::npos);   // AUTO -> SMOOTH 60 (or, with SMOOTH 60 the default, SMOOTH 60 -> 30 LOCKED)
         const Step back[] = {{0, 2, -1}};
-        CHECK(Model("", back, 1).find("MSC_FPS=30") != std::string::npos);                     // the last choice is 30 LOCKED either way
+        CHECK(Model("", back, 1).find("MSC_LOCK60=2") != std::string::npos);
+        CHECK(Model("MSC_LOCK60=2\n", back, 1).find("MSC_FPS=30") != std::string::npos);
         const Step crowd[] = {{1, 0, 1}};
         const std::string c = Model("# my note\nFOO_BAR=1\n", crowd, 1);
         CHECK(c.find("FOO_BAR=1") != std::string::npos && c.find("# my note") != std::string::npos && c.find("MSC_PERFORMANCE_MODE=1") != std::string::npos);
@@ -306,14 +308,15 @@ int main() {
         }
         NN::Label(0, 2, buf, sizeof buf);
         CHECK(std::strcmp(buf, frameDefault) == 0);
-        CHECK(seen.size() == (smoothDefault ? 2u : 3u));
-        bool smooth = false, locked = false;
+        CHECK(seen.size() == (smoothDefault ? 3u : 4u));
+        bool smooth = false, locked = false, native = false;
         for (const std::string& v : seen) {
             smooth |= v == "FRAME RATE: SMOOTH 60";
             locked |= v == "FRAME RATE: 30 LOCKED";
+            native |= v == "FRAME RATE: NATIVE 60";
             CHECK(v.find("45") == std::string::npos);   // (the 45 cadence as a mode of its own was rejected on 18 Nov)
         }
-        CHECK(smooth && locked);
+        CHECK(smooth && locked && native);
     }
     NN::Discard();
 
@@ -443,7 +446,7 @@ int main() {
         CHECK(NN::LeaveAction(0, true) == NN::kActSave && NN::LeaveAction(1, true) == NN::kActDiscard && NN::LeaveAction(2, true) == NN::kActKeep);
         NN::LeaveLabel(0, false, l0, sizeof l0);                  // front-end entry, only a live row changed: the match list
         CHECK(!std::strcmp(l0, "SAVE") && NN::LeaveAction(0, false) == NN::kActSave && NN::LeaveNote(false, note, sizeof note) == 0);
-        CHECK(NN::Press(0, 2, -1) == NN::kChanged);                 // FRAME RATE: 30 LOCKED (next start)
+        CHECK(NN::Press(0, 2, -1) == NN::kChanged);                 // FRAME RATE: NATIVE 60 (next start)
         CHECK(NN::NextStartChanged() && NN::RestartNeeded());
         CHECK(NN::LeaveNote(true, note, sizeof note) > 0 && std::strstr(note, "next time the game starts") && !std::strstr(note, "RESTART"));
         for (int i = 0; i < 3; ++i) CHECK(NN::LeaveAction(i, true) != NN::kActSaveRestart);   // never a restart in a match
@@ -502,17 +505,17 @@ int main() {
         std::remove(g_path.c_str());
         WriteRaw("");
         const int r0 = NpNativeSettingsHostRestarts();
-        // OPTIONS, a next-start row changed (FRAME RATE 30): SAVE AND START AGAIN writes the file, asks for ONE restart, and the screen may be left
+        // OPTIONS, a next-start row changed (NATIVE 60): SAVE AND START AGAIN writes the file, asks for ONE restart, and the screen may be left
         NN::Open(NpText::kEnglish);
         CHECK(NN::Press(0, 2, -1) == NN::kChanged && NN::NextStartChanged());
         CHECK(NN::LeaveAction(0, false) == NN::kActSaveRestart);
         CHECK(NN::Apply(NN::kActKeep) == NN::kStay && NN::Changed() && NpNativeSettingsHostRestarts() == r0);   // KEEP EDITING: nothing written, nothing asked
-        CHECK(ReadRaw().find("MSC_FPS=30") == std::string::npos);
+        CHECK(ReadRaw().find("MSC_LOCK60=2") == std::string::npos);
         CHECK(NN::Apply(NN::kActDiscard) == NN::kLeft && !NN::Changed() && NpNativeSettingsHostRestarts() == r0);   // DON'T SAVE: nothing written, nothing asked
-        CHECK(ReadRaw().find("MSC_FPS=30") == std::string::npos);
+        CHECK(ReadRaw().find("MSC_LOCK60=2") == std::string::npos);
         NN::Press(0, 2, -1);
         CHECK(NN::Apply(NN::kActSaveRestart) == NN::kLeft && !NN::Changed() && NpNativeSettingsHostRestarts() == r0 + 1);
-        CHECK(ReadRaw().find("MSC_FPS=30") != std::string::npos);
+        CHECK(ReadRaw().find("MSC_LOCK60=2") != std::string::npos);
         // a match (or OPTIONS with only a live row changed): SAVE writes and asks for no restart
         WriteRaw("");
         NN::Open(NpText::kEnglish);

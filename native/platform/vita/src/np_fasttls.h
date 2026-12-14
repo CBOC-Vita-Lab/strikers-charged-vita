@@ -22,6 +22,10 @@
 
 namespace npfasttls {
 
+// One word holds both the enable bit (nonzero) and the lookup key. Keys
+// are unsigned; reserve zero and the OS error value, not the whole high half.
+constexpr bool UsableKey(uint32_t key) { return key != 0 && key != UINT32_MAX; }
+
 struct TlsNode {   // vitasdk's per-thread key node: next @0, key @4, value @8 on the Vita
     TlsNode* next;
     uint32_t key;
@@ -50,9 +54,12 @@ static inline void* EmutlsPeek(void* arrv, size_t offset) {
 #if defined(__vita__)
 #include <psp2/kernel/threadmgr.h>
 extern "C" volatile uintptr_t np_tls_fast_word;
+static inline uintptr_t NpTlsFastWord() {
+    return __atomic_load_n(&np_tls_fast_word, __ATOMIC_RELAXED);
+}
 // The address of this thread's TLS slot 0x89 (what sceKernelGetTLSAddr(0x89) returns; a thread's identity token): two instructions once np_tls_fast_init() proved the offset.
 static inline void* NpTlsSlot89() {
-    const uintptr_t f = np_tls_fast_word;
+    const uintptr_t f = NpTlsFastWord();
     if (f != 0) {
         uint32_t tp;
         __asm__ volatile("mrc p15, 0, %0, c13, c0, 3" : "=r"(tp));

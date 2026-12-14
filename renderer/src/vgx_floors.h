@@ -55,11 +55,15 @@ inline float ScaleFloor(int mode, int ownW, int ownH) {
 // Rung 0 is the steady 30's FULL picture (960x544 2x when multisampling is on); rung 1 is full native 960x544 1x (zero upscale blur when GPU fits); rungs 2-3 are 768x544 and 728x512.
 struct SmoothRung { float s; int ms; };
 constexpr int kSmoothRungs = 4;
-inline void SmoothTable(int msaaTop, SmoothRung out[kSmoothRungs]) {
+// NATIVE 60 keeps the pacing, fill and crowd governors, but has no smaller EFB
+// to build or switch to. A fixed MSC_VITA_RENDER would disable those governors.
+inline int SmoothTable(int msaaTop, SmoothRung out[kSmoothRungs], int lock60 = 1) {
     out[0] = {1.50f, msaaTop >= 2 ? 2 : 1};
     out[1] = {1.50f, 1};
+    if (lock60 == 2) return 2;
     out[2] = {1.20f, 1};
     out[3] = {1.13f, 1};
+    return kSmoothRungs;
 }
 // The Quality level table of the dynamic ladder when the hold ladder is not in force (MSC_FPS=30, DYNAMIC RESOLUTION off, MSC_VITA_MSAA named, MSC_PICTURE_HOLD=0, LOCKED 30, PERFORMANCE; 18 Nov, F1 of
 // fable-review25): the game's own size was the old table's start (640x448, 286,720 pixels) and its floor went down to 0.86 / 0.70 / 0.50 (552x384 ... 320x224). Four rungs, best first, in the game's own

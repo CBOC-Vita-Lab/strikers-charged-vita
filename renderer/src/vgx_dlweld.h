@@ -26,17 +26,22 @@ struct Totals {
 inline Totals g_t;
 // The distinct vertices of one group: an open-addressing table of slots in the new buffer, emptied by a stamp per group.
 struct Welder {
-    std::vector<uint32_t> stamp, slot;
-    uint32_t mask = 0, cur = 0, nextSlot = 0;
+    // Low hash bits choose the bucket. Keep the upper bits beside the
+    // generation and index so a collision rarely needs the vertex bytes.
+    struct Bucket { uint16_t stamp, tag; uint32_t slot; };
+    static_assert(sizeof(Bucket) == 8, "Keep the original two-word table budget");
+    std::vector<Bucket> buckets;
+    uint32_t mask = 0, nextSlot = 0;
+    uint16_t cur = 0;
     void Init(uint32_t maxVerts) {
         uint32_t cap = 256;
         while (cap < maxVerts * 2u) cap <<= 1;
-        if (stamp.size() < cap) { stamp.assign(cap, 0); slot.assign(cap, 0); cur = 0; }
+        if (buckets.size() < cap) { buckets.assign(cap, Bucket{}); cur = 0; }
         // int28: cap-sized mask keeps small display lists inside L1/L2 cache instead of scattering across a 512 KiB table grown by a giant list.
         mask = cap - 1u;
     }
     void NewGroup() {
-        if (++cur == 0) { std::fill(stamp.begin(), stamp.end(), 0u); cur = 1; }
+        if (++cur == 0) { std::fill(buckets.begin(), buckets.end(), Bucket{}); cur = 1; }
         nextSlot = 0;
     }
     static inline uint32_t HashVert(const uint8_t* v, uint32_t stride) {
@@ -60,32 +65,34 @@ struct Welder {
     }
     // Fast pre-sized cursor path (int28): zero software __aeabi_uidiv and zero per-vertex vector::insert().
     uint32_t Find(uint8_t* outData, size_t& outPos, size_t block, const uint8_t* v, uint32_t stride) {
-        uint32_t h = HashVert(v, stride) & mask;
+        const uint32_t hv = HashVert(v, stride);
+        uint32_t h = hv & mask;
         for (;;) {
-            if (stamp[h] != cur) {
+            Bucket& b = buckets[h];
+            if (b.stamp != cur) {
                 const uint32_t n = nextSlot++;
                 std::memcpy(outData + outPos, v, stride);
                 outPos += stride;
-                stamp[h] = cur;
-                slot[h] = n;
+                b = {cur, static_cast<uint16_t>(hv >> 16), n};
                 return n;
             }
-            if (std::memcmp(outData + block + static_cast<size_t>(slot[h]) * stride, v, stride) == 0) return slot[h];
+            if (b.tag == (hv >> 16) && std::memcmp(outData + block + static_cast<size_t>(b.slot) * stride, v, stride) == 0) return b.slot;
             h = (h + 1u) & mask;
         }
     }
     // Legacy vector-append overload kept for unit tests.
     uint32_t Find(std::vector<uint8_t>& out, size_t block, const uint8_t* v, uint32_t stride) {
-        uint32_t h = HashVert(v, stride) & mask;
+        const uint32_t hv = HashVert(v, stride);
+        uint32_t h = hv & mask;
         for (;;) {
-            if (stamp[h] != cur) {
+            Bucket& b = buckets[h];
+            if (b.stamp != cur) {
                 const uint32_t n = nextSlot++;
                 out.insert(out.end(), v, v + stride);
-                stamp[h] = cur;
-                slot[h] = n;
+                b = {cur, static_cast<uint16_t>(hv >> 16), n};
                 return n;
             }
-            if (std::memcmp(out.data() + block + static_cast<size_t>(slot[h]) * stride, v, stride) == 0) return slot[h];
+            if (b.tag == (hv >> 16) && std::memcmp(out.data() + block + static_cast<size_t>(b.slot) * stride, v, stride) == 0) return b.slot;
             h = (h + 1u) & mask;
         }
     }

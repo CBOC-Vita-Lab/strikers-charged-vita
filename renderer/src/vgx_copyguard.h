@@ -24,4 +24,25 @@ inline const CopyTexCmd& At(const CmdBuf& buf, size_t arg) {
     return __builtin_expect(arg < buf.copyTex.size(), 1) ? buf.copyTex[arg] : Bad(buf.copyTex.size(), arg);
 }
 
+// After an in-place alpha run the normal texture has not been populated.
+// A read before its next complete overwrite therefore needs the real copy.
+// A read and write in the same command consumes the old contents first.
+inline bool NeedsStoredCopy(const CmdBuf& buf, const DrawRec* draws, size_t start, uint32_t id) {
+    for (size_t i = start; i < buf.cmds.size(); ++i) {
+        const Cmd& cmd = buf.cmds[i];
+        if (cmd.type == CMD_DRAW) {
+            const DrawRec& draw = draws[cmd.arg];
+            for (unsigned mask = draw.texMask; mask; mask &= mask - 1)
+                if (draw.tex[__builtin_ctz(mask)].texId == id) return true;
+        } else if (cmd.type == CMD_COPY_TEX) {
+            const CopyTexCmd& copy = At(buf, cmd.arg);
+            if (copy.skip) continue;
+            if (copy.srcTex == id) return true;
+            if (copy.texId == id) return copy.dstTexW != 0; // an atlas update only replaces part
+        } else if (cmd.type == CMD_TEX_FREE && cmd.arg == id) return false;
+        else if (cmd.type == CMD_TEX_UPLOAD && cmd.arg < buf.uploads.size() && buf.uploads[cmd.arg].texId == id) return false;
+    }
+    return false;
+}
+
 } // namespace vgx::copyguard

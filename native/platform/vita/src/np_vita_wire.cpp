@@ -395,15 +395,27 @@ int StallWatch(SceSize, void*) {
 // the boot loading screen is up, before frame 2, while a Cg shader is actively compiling, or during an unattended harness run — preventing VitaOS's ~15 s
 // foreground auto-suspend without preventing normal OLED dimming/sleep during idle player sessions. MSC_AUDIO_RESUME=0 skips only the audio reopen.
 extern "C" unsigned np_vita_wake_epoch(void) { return g_wakeEpoch.load(std::memory_order_relaxed); }   // (wave 14: the disc layer's longer retry window after a resume, dvd_native.cpp)
+extern "C" void NpVitaClockResume(void);
+// Only the PowerWatch thread runs this callback. Coalesce notices until its
+// callback-aware wait returns, keeping stdio locks out of the callback.
+static unsigned g_pendingSuspend = 0, g_pendingResume = 0;
+static bool g_clockResumeSent = false;
 static int PowerCallback(int, int, int powerInfo, void*) {
     if (powerInfo & (SCE_POWER_CB_APP_SUSPEND | SCE_POWER_CB_SYSTEM_SUSPEND | SCE_POWER_CB_THERMAL_SUSPEND | SCE_POWER_CB_LOW_BATTERY_SUSPEND)) {
         NpVitaStopAllRumble();
-        std::fprintf(stderr, "[vita] power suspend (0x%08X)\n", static_cast<unsigned>(powerInfo));
+        g_pendingSuspend |= static_cast<unsigned>(powerInfo);
+        g_clockResumeSent = false;
     }
     if (powerInfo & (SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_APP_RESUMING | SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_SYSTEM_RESUMING | SCE_POWER_CB_AFTER_SYSTEM_RESUME)) {
         g_wakeEpoch.fetch_add(1, std::memory_order_relaxed);   // (StallWatch: the quiet time of a console that slept is not a stall)
-        std::fprintf(stderr, "[vita] power resume (0x%08X)\n", static_cast<unsigned>(powerInfo));
+        g_pendingResume |= static_cast<unsigned>(powerInfo);
         if (g_audioResumeOn.load(std::memory_order_relaxed)) VitaAudio::NotifyResume();
+        // A single wake can report several application and system events.
+        // Do not spend KeepLook's bounded retries on a burst or on RESUMING.
+        if (!g_clockResumeSent && (powerInfo & (SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_AFTER_SYSTEM_RESUME))) {
+            g_clockResumeSent = true;
+            NpVitaClockResume();
+        }
     }
     return 0;
 }
@@ -426,6 +438,10 @@ static int PowerWatch(SceSize, void*) {
     for (;;) {
         sceKernelDelayThreadCB(1000 * 1000);
         if (KeepAwakeNow()) sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+        if (g_pendingSuspend) std::fprintf(stderr, "[vita] power suspend (0x%08X)\n", g_pendingSuspend);
+        if (g_pendingResume) std::fprintf(stderr, "[vita] power resume (0x%08X)\n", g_pendingResume);
+        else g_clockResumeSent = false;   // rearm after a quiet interval even if a suspend callback was missed
+        g_pendingSuspend = g_pendingResume = 0;
     }
     return 0;
 }

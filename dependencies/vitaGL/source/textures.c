@@ -2798,6 +2798,52 @@ GLboolean vglTexMakeTiledTarget(void) {
 	vgl_tiled_made++;
 	return GL_TRUE;
 }
+// Re-describe the renderer's freshly allocated native EFB color texture in-place. The
+// renderer clears it as soon as it is attached; keeping its allocation avoids a second
+// full-size surface and is valid only while no framebuffer owns the texture yet.
+GLboolean vglTileNativeEfb(void) {
+	THREAD_SAFE()
+	texture_unit *tex_unit = &texture_units[server_texture_unit];
+	if (!tex_unit->tex_id[0])
+		return GL_FALSE;
+	texture *tex = &texture_slots[tex_unit->tex_id[0]];
+	if (tex->status != TEX_VALID || !tex->data || tex->ref_counter != 0 || tex->faces_counter != 0 ||
+	    tex->dirty || tex->palette_data || tex->mip_count != 1 || tex->use_mips)
+		return GL_FALSE;
+	if (sceGxmTextureGetType(&tex->gxm_tex) != SCE_GXM_TEXTURE_LINEAR || vglGetTexData(&tex->gxm_tex) != tex->data)
+		return GL_FALSE;
+	const SceGxmTextureFormat fmt = vglGetTexFormat(&tex->gxm_tex);
+	if (fmt != SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR)
+		return GL_FALSE;
+	uint32_t w, h;
+	vglGetTexSizes(&tex->gxm_tex, &w, &h);
+	if (w != 960 || h != 544 || (w & 31) || (h & 31) || ((uintptr_t)tex->data & 15u))
+		return GL_FALSE;
+
+	// Validate both GXM views against the existing allocation before changing the live descriptor.
+	SceGxmTexture tiled;
+	if (sceGxmTextureInitTiled(&tiled, tex->data, fmt, w, h, 0) < 0)
+		return GL_FALSE;
+	vglSetTexUMode(&tiled, tex->u_mode);
+	vglSetTexVMode(&tiled, tex->v_mode);
+	vglSetTexMinFilter(&tiled, tex->min_filter);
+	vglSetTexMagFilter(&tiled, tex->mag_filter);
+	vglSetTexMipFilter(&tiled, tex->mip_filter);
+	vglSetTexLodBias(&tiled, tex->lod_bias);
+	if (vglGetTexData(&tiled) != tex->data || sceGxmTextureGetType(&tiled) != SCE_GXM_TEXTURE_TILED)
+		return GL_FALSE;
+	SceGxmColorSurface surface;
+	if (sceGxmColorSurfaceInit(&surface, get_color_from_texture(fmt), SCE_GXM_COLOR_SURFACE_TILED,
+	                           SCE_GXM_COLOR_SURFACE_SCALE_NONE, SCE_GXM_OUTPUT_REGISTER_SIZE_32BIT,
+	                           w, h, w, tex->data) < 0)
+		return GL_FALSE;
+	if (sceGxmColorSurfaceGetData(&surface) != tex->data || sceGxmColorSurfaceGetFormat(&surface) != get_color_from_texture(fmt))
+		return GL_FALSE;
+
+	tex->gxm_tex = tiled;
+	++vgl_tiled_made;
+	return GL_TRUE;
+}
 // 1 when the texture on the active unit is tiled (vglTexMakeTiledTarget made it)
 GLboolean vglTexIsTiled(void) {
 	texture_unit *tex_unit = &texture_units[server_texture_unit];

@@ -2366,7 +2366,7 @@ static void NoteListProgram(uint16_t vsId, uint16_t fsId, uint32_t layoutMask, c
 // MSC_FIRSTUSE_LOG=1 (wave 7, diagnostic, reads only): the first draw of every program (vertex + fragment shader pair) and of every variant (layout, blend) after the log has been on, with the frame,
 // the view layer and the first texture's size: what a console builds or links at first use in play, to be moved to the loading screen. One line each.
 static void FirstUseNote(uint16_t vsId, uint16_t fsId, uint32_t layoutMask, int layer, int cls, uint32_t texMask, int tw, int th, const RenderState& rs) {
-    static const int on = EnvInt("MSC_FIRSTUSE_LOG", 0) != 0 ? 1 : 0;
+    const bool on = VGX_KNOB(EnvInt("MSC_FIRSTUSE_LOG", 0) != 0);
     if (!on) return;
     static std::set<uint32_t> progs;
     static std::set<uint64_t> vars;
@@ -2381,16 +2381,12 @@ static void FirstUseNote(uint16_t vsId, uint16_t fsId, uint32_t layoutMask, int 
 
 // Fills a new record with the resolved state (everything except the geometry).
 static DrawRec* NewDrawRec(uint8_t prim, uint32_t layoutMask) {
-    g_buf.draws.emplace_back();
-    DrawRec* rec = &g_buf.draws.back();
+    DrawRec* rec = &g_buf.draws.emplace_back(g_blockOff, cur.rs, cur.tex);
     rec->vsId = cur.vsId; rec->fsId = cur.fsId;
     rec->prim = prim;
     rec->texMask = cur.texMask;
     rec->layoutMask = layoutMask;
-    std::memcpy(rec->ublock, g_blockOff, sizeof g_blockOff);
     rec->skinBlock = (layoutMask & VL_SKIN) ? g_skinBlockOff : kNoBlock;
-    rec->rs = cur.rs;
-    std::memcpy(rec->tex, cur.tex, sizeof cur.tex);
     rec->fx = g_fxDraws ? 1 : 0;
     rec->cls = g_layerCls;
     rec->layer = g_layerId;

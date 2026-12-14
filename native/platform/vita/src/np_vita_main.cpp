@@ -32,12 +32,14 @@
 #include <psp2/io/dirent.h>
 #include <psp2/io/fcntl.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/error.h>
 #include <psp2/kernel/modulemgr.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -94,6 +96,14 @@ extern "C" const char* NpVitaSystemLanguageCode(void) {
     if (lang == SCE_SYSTEM_PARAM_LANG_SPANISH) return "es";
     if (lang == SCE_SYSTEM_PARAM_LANG_FRENCH) return "fr";
     return "en";
+}
+
+// Published only by the process-lifetime keeper. An early resume or failure
+// to create the flag leaves the existing two-second check in charge.
+static std::atomic<SceUID> g_clockResumeEvent{-1};
+extern "C" void NpVitaClockResume(void) {
+    const SceUID event = g_clockResumeEvent.load(std::memory_order_acquire);
+    if (event >= 0) sceKernelSetEventFlag(event, 1);
 }
 
 namespace {
@@ -331,8 +341,13 @@ void ApplyClocks(int affinity, long deferredMs) {
         kept[3] = NpVitaClock::KeepOther(clocks.xbarRequest, clocks.reportedXbar);
         const SceUID keep = sceKernelCreateThread("np_clock_keep", [](SceSize, void*) -> int {
             static const char* const kName[4] = {"ARM", "GPU", "bus", "xbar"};
+            const SceUID event = sceKernelCreateEventFlag("np_clock_resume", 0, 0, nullptr);
+            if (event >= 0) g_clockResumeEvent.store(event, std::memory_order_release);
             for (;;) {
-                sceKernelDelayThread(2000000);
+                constexpr unsigned periodUs = 2000000;
+                unsigned timeout = periodUs;
+                const int rcWait = event < 0 ? -1 : sceKernelWaitEventFlag(event, 1, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR_PAT, nullptr, &timeout);
+                if (rcWait < 0 && rcWait != static_cast<int>(SCE_KERNEL_ERROR_WAIT_TIMEOUT)) sceKernelDelayThread(periodUs);
                 const int now[4] = {scePowerGetArmClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetBusClockFrequency(), scePowerGetGpuXbarClockFrequency()};
                 for (int i = 0; i < 4; ++i) {
                     bool fell = false, back = false;

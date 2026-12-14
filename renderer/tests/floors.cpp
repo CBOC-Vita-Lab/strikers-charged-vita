@@ -41,6 +41,27 @@ int WorstStepPixels(const Policy& p, int heldW, int heldH, int* worstW, int* wor
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) if (!std::strncmp(argv[i], "--break=", 8)) g_break = std::atoi(argv[i] + 8);
     const int W = 960, H = 544;
+    {
+        vgx::floors::SmoothRung table[vgx::floors::kSmoothRungs];
+        for (int aa : {0, 2, 4}) {
+            const int n = vgx::floors::SmoothTable(aa, table, 2);
+            Check(n == 2 && table[1].ms == 1 && table[0].ms == (aa >= 2 ? 2 : 1), "Native 60: only the native and fallback rungs");
+            for (int l = 0; l < n; ++l) {
+                int w, h;
+                vgx::floors::LevelSize(640, 448, table[l].s, &w, &h);
+                Check(w == W && h == H, "Native 60: 960x544 on every rung");
+            }
+            vgx::lock60::Gov gov;
+            gov.Start(1, 1, n - 1);
+            bool moved = false;
+            for (int i = 0; i < 1000; ++i) {
+                const int next = gov.Frame(i < 500 ? 25.0f : 8.0f, 16.683f, [](int) { return 1.f; }, [](int) { return true; }, false, false);
+                moved |= next != -1 || !gov.no_room;
+            }
+            Check(!moved, "Native 60: no mid-play resize, overload reaches normal cadence relief");
+            Check(vgx::floors::SmoothTable(aa, table, 1) == 4 && table[3].s == 1.13f, "Smooth 60: original floor retained");
+        }
+    }
 
     // ---- the named constants: one per mode
     Check(vgx::floors::kQualityMinW == 864 && vgx::floors::kQualityMinH == 488, "the Quality floor constant is 864x488");

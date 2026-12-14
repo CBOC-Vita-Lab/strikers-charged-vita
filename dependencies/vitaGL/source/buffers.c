@@ -304,8 +304,13 @@ inline __attribute__((always_inline)) void glGenBuffers(GLsizei n, GLuint *res) 
 		if (!gpu_buf)
 			vgl_log("%s:%d glGenBuffers failed to alloc a buffer (%d/%lu).\n", __FILE__, __LINE__, i, n);
 #endif
-		gpu_buf->ptr = NULL;
-		gpu_buf->last_frame = OBJ_NOT_USED;
+		if (!gpu_buf) {
+			res[i] = 0;
+			continue;
+		}
+		// A recycled object must not inherit size, mapping or scratch-pool
+		// ownership before its first glBufferData (vitaGL 1f96f13d/a226645a).
+		*gpu_buf = (vbo){ .last_frame = OBJ_NOT_USED };
 		res[i] = (GLuint)gpu_buf;
 	}
 }

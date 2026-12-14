@@ -692,6 +692,7 @@ int Apply(const char** names, int maxNames) {
                                                   // - SKIN_POSE_PAR=1 + SKIN_POSE_PAR_AVOID=12 (6446/6447: exact Core 0+3 parallel skin-mesh posing avoiding Core 1/2, 0 mismatches, -1.6 to -2.1 ms Core 0).
                                                   // - VGX_LA88=2 (6447: exact 1-byte I8 / 2-byte IA8 self-test passed, saves 1.4-5 MiB CDRAM) + VGX_HSR_PROVEN=1 + VGX_ZERODRAW=1 (exact alpha=1 HSR & no-op draw skip).
                                                   ,{"MSC_VITA_QUEUE_FIXED60", "2"}, {"MSC_HOLD60_WALLSIM", "1"}, {"MSC_VITA_STREAM_CACHED", "1"}, {"MSC_VGX_BEPREFETCH", "2"}
+                                                  ,{"MSC_VITA_QUEUE_WAIT", "event"}   // The watcher signals completion; missing events fall back to polling.
                                                   ,{"MSC_SKIN_POSE_PAR", "1"}, {"MSC_SKIN_POSE_PAR_AVOID", "12"}
                                                   ,{"MSC_VGX_LA88", "2"}, {"MSC_VGX_HSR_PROVEN", "1"}, {"MSC_VGX_ZERODRAW", "1"}};
         char line[4096];   // r16: was 1024, which cut the list after ~MSC_HDTEX_FADE (the later defaults were set but never printed)
@@ -702,8 +703,14 @@ int Apply(const char** names, int maxNames) {
             const int w = std::snprintf(line + n, sizeof(line) - n, "%s%s=%s", n ? " " : "", name, value);
             if (w > 0 && n + static_cast<size_t>(w) < sizeof(line)) n += static_cast<size_t>(w);
         };
-        for (const auto& s : kQuality)
+        for (const auto& s : kQuality) {
+#if defined(NP_LOGGING) && !NP_LOGGING
+            // No hitch ledger or percentile histograms when the player build
+            // discards their output. GPU timers for pacing stay enabled.
+            if (!std::strcmp(s[0], "MSC_HITCH_MS") || !std::strcmp(s[0], "MSC_PACE_LOG")) continue;
+#endif
             if (!Has(s[0])) add(s[0], s[1]);
+        }
         const char* dyn = std::getenv("MSC_DYNRES");
         const bool dynamicResolution = !(dyn && (std::strcmp(dyn, "0") == 0 || std::strcmp(dyn, "off") == 0));
         // 1.3 MSC_PICTURE_HOLD (the FULL picture policy for live play, renderer/src/vgx_hold.h) is the build's default picture: 960x544 held, edge smoothing on, and a late frame gives up the least

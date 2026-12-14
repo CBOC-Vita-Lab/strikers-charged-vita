@@ -155,6 +155,7 @@ struct State {
     int sceneNoPause;          // MSC_FPS_SCENE_PAUSE=0 clears it: 1 (default) = pausing or the home-button menu does not start a new scene for the controller
     int hyst;                  // MSC_FPS_HYST: 2 = the 1.2 thresholds (default), 1 = the 1.1 ones
     bool lock60;               // 1.3 MSC_LOCK60: the LOCKED 60 controller (np_fps_ctl.h Config::Lock60); only under auto
+    bool native60;             // MSC_LOCK60=2 selects the separate Native 60 mode
     int betweenMode;           // MSC_FPS_BETWEEN: 0 = held 30 (default), 1 = paced (see NpFpsPaced)
     npfps::Between* between;   // ... when (np_fps_between.h)
     bool cadMenus;             // wave 7 MSC_CADENCE_MENUS: the menus (front end, stadium viewer, pause) are a held class too
@@ -425,6 +426,13 @@ npfps::Config MakeAutoConfig()
     const char* h = getenv("MSC_FPS_HYST");
     g.hyst = (h && *h && atoi(h) == 1) ? 1 : 2;
     npfps::Config c = g.lock60 ? (g45.tiers ? (g45.hold ? npfps::Config::Lock60Hold() : npfps::Config::Lock60Tiered()) : npfps::Config::Lock60()) : (g.hyst == 1 ? npfps::Config::V11() : npfps::Config());
+    if (c.hold60 && g.lock60 && g.native60)
+    {
+        const bool nativeRecovery = EnvDouble("MSC_NATIVE_RECOVERY", 1.0) != 0.0;
+        if (nativeRecovery) c.holdFirstMin = 8.0;
+        fprintf(stderr, "[hold60] Native 60 recovery: MSC_NATIVE_RECOVERY=%d; first wait %.0f s, failed climbs retain %.0f/%.0f/%.0f s backoff (MSC_NATIVE_RECOVERY=0 restores the common first wait); full 240-picture fit proof unchanged\n",
+                nativeRecovery ? 1 : 0, nativeRecovery ? c.holdFirstMin : c.holdMin, c.holdMin, c.holdMin * 2.0, c.holdMin * 4.0);
+    }
     if (c.lock60) { if (const char* st = getenv("MSC_LOCK60_STICKY")) c.sticky = atoi(st) != 0; c.stickyMinHold = EnvDouble("MSC_LOCK60_STICKY_HOLD", c.stickyMinHold); c.stickyProof = EnvDouble("MSC_LOCK60_STICKY_PROOF", c.stickyProof); fprintf(stderr, "[fps] MSC_LOCK60_STICKY=%d (after a relief to the full-size 30 a gameplay scene stays there at least %.0f s, doubled per relief in %.0f s, latched %.0f s after %d; 60 returns only after %.0f s of headroom under %.0f %% of a refresh)\n", c.sticky ? 1 : 0, c.stickyMinHold, c.stickyWindow, c.stickyLatchSecs, c.stickyLatchAfter, c.stickyProof, c.stickyMargin * 100.0); }
     if (c.hold60)
     {   // held30 (23 Nov; owner: everything outside live play at a steady 30): a held scene starts at 30 under the hold; MSC_LOCK60_HELD30=0 = as before (starts at 60)
@@ -527,6 +535,7 @@ void Init()
         // (MSC_FPS_REPLAY and MSC_FPS_MEGA are ignored: the renderer's presets and the ladder's floor decide, the relief is the controller's), no "between" pacing. A host build keeps its
         // deterministic 30 unless MSC_FPS is named. MSC_FPS=30 / 60 / unlocked / game named by hand wins over the mode.
         const char* lk = getenv("MSC_LOCK60");
+        g.native60 = lk && *lk && atoi(lk) == 2;
         g.lock60 = lk && *lk && atoi(lk) != 0 && (!e || !*e || IEqual(e, "auto")) && g.mode != kMode45;
         if (g.lock60) g.mode = kModeAuto;
         {   // Fable: MSC_LOCK60_TIERS (code default 1 with LOCKED 60, owner 18 Nov: Smooth 60 defends 60 and degrades gently; =0 is Smooth 60 as it was): three tiers (np_fps_tier.h)
@@ -712,7 +721,7 @@ void Init()
         if (g45.hold)
             fprintf(stderr, "[hold60] on (MSC_LOCK60_HOLD=1; =0 the tiers above): 60 is kept while it delivers 50 pictures a second over 5 s (not judged in the first 6 s after a cut into play) and 36 over 2 s "
                     "(a repeated refresh is shown on the vblank its game time stands for); a core or the GPU over budget only counts while the pictures do not come; 45 -> 60 after 8 s and the last 240 pictures with at most 6 %% whose WORK at 60 "
-                    "(game thread less waits with one step, front end, back end, GPU at the floor) is over 97 %% of a refresh; the wait after a fall 10 s, doubled per failed try in 180 s, at most 120 s, "
+                    "(game thread less waits with one step, front end, back end, GPU at the floor) is over 97 %% of a refresh; the common first wait is 10 s (Native 60 may use 8 s; failed climbs retain 10/20/40 s backoff), at most 120 s, "
                     "no latch; the 45 falls to 30 on 15 %% of 90 or 5 %% of 360 pictures off their slot and comes back after 10 s (doubling, at most 120) and 8 s / 120 pictures with at most 10 %% "
                     "not fitting; a [hold60] line with every [tier] line\n");
     }

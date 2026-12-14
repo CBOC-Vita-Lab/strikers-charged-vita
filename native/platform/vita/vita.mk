@@ -90,6 +90,7 @@ LAB ?= $(if $(filter 1,$(NP_RELEASE) $(NP_PLAYER)),0,1)
 
 NP_VDEFS := -DNP_VITA=1 $(if $(filter 1,$(NP_PLAYER)),-DNP_PLAYER=1) -DNP_TITLE_ID='"$(NP_TITLE_ID)"' $(if $(filter 1,$(LAB)),-DMSC_LAB=1 '-DMSC_LAB_BUILD_ID="np-$(shell git -C $(NPV_DIR) rev-parse --short HEAD 2>/dev/null)-$(shell date +%m%d.%H%M%S)"')
 NP_VDEFS += -DNP_LOGGING=$(NP_LOGGING)
+NP_VDEFS += $(if $(NP_ONLINE_APP_VERSION),-DNP_ONLINE_APP_VERSION='"$(NP_ONLINE_APP_VERSION)"')
 # The build's identity in the LAN fingerprint (so_net.cpp): source hash plus the options that can change what the game computes, unless the build names one.
 # Two consoles pair only with the same identity. Exported so that sub-makes do not hash again.
 NP_BUILD_ROOTDIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))../../..)
