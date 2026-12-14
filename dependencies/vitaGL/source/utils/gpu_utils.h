@@ -154,7 +154,16 @@ void gpu_alloc_paletted_texture(int32_t level, uint32_t w, uint32_t h, SceGxmTex
 void gpu_alloc_planar_texture(uint32_t w, uint32_t h, SceGxmTextureFormat format, const void *data, texture *tex);
 
 // Dealloc a texture data
+#ifdef VP28_DIRECT_DISPLAY
+extern int vgl_dd_n;
+int vgl_dd_forget(texture *tex);
+#endif
 static inline __attribute__((always_inline)) void gpu_free_texture_data(texture *tex) {
+#ifdef VP28_DIRECT_DISPLAY
+	const int was_dd = vgl_dd_n ? vgl_dd_forget(tex) : 0;
+#else
+	const int was_dd = 0;
+#endif
 	// Deallocating texture
 	if (tex->data != NULL) {
 #ifdef HAVE_TEX_CACHE
@@ -183,7 +192,7 @@ static inline __attribute__((always_inline)) void gpu_free_texture_data(texture 
 		}
 #endif
 #ifndef TEXTURES_SPEEDHACK
-		if (vgl_framecount - tex->last_frame > FRAME_PURGE_FREQ) {
+		if (!was_dd && vgl_framecount - tex->last_frame > FRAME_PURGE_FREQ) {
 			vgl_free(tex->data);
 		} else
 #endif

@@ -95,12 +95,12 @@ extern "C" void* __wrap_pte_osTlsGetValue(unsigned int key) {
 }
 
 extern "C" void* __wrap___emutls_get_address(void* obj) {
-    const uint32_t ek = __atomic_load_n(&g_emu, __ATOMIC_RELAXED);
+    const uint32_t ek = __atomic_load_n(&g_emu, __ATOMIC_ACQUIRE);
     const uintptr_t f = NpTlsFastWord();
     if (__builtin_expect(ek != 0 && f != 0, 1)) {
         void* r = ReentAt(f);
         if (__builtin_expect(r != nullptr, 1)) {
-            const size_t slot = __atomic_load_n(&reinterpret_cast<const size_t*>(obj)[2], __ATOMIC_RELAXED);
+            const size_t slot = __atomic_load_n(&reinterpret_cast<const size_t*>(obj)[2], __ATOMIC_ACQUIRE);
             void* p = npfasttls::EmutlsPeek(npfasttls::PteGet(r, ek), slot);
             if (__builtin_expect(p != nullptr, 1)) {
                 if (__builtin_expect(g_verify != 0, 0)) {
@@ -243,7 +243,7 @@ extern "C" int np_tls_fast_init(void) {
     // of two calls which could both have silently forwarded to libgcc.
     void* const observed = g_learnObj;
     if (seen == 1 && again == realB && observed && npfasttls::UsableKey(key)) {
-        const size_t slot = __atomic_load_n(&reinterpret_cast<const size_t*>(observed)[2], __ATOMIC_RELAXED);
+        const size_t slot = __atomic_load_n(&reinterpret_cast<const size_t*>(observed)[2], __ATOMIC_ACQUIRE);
         void* const arr = npfasttls::PteGet(ReentAt(word), key);
         if (arr && arr == __real_pte_osTlsGetValue(key) && npfasttls::EmutlsPeek(arr, slot) == realB) {
             __atomic_store_n(&g_emu, key, __ATOMIC_RELEASE);

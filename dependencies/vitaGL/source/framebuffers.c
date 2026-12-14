@@ -225,6 +225,8 @@ inline __attribute__((always_inline)) void glGenFramebuffers(GLsizei n, GLuint *
 		if (!framebuffers[i].active) {
 			ids[j++] = (GLuint)&framebuffers[i];
 			framebuffers[i].active = GL_TRUE;
+			framebuffers[i].depth_sampled = GL_FALSE;
+			framebuffers[i].depth_tiled = GL_FALSE;
 			framebuffers[i].depthbuffer_state = DEPTHBUFFER_MISSING;
 			framebuffers[i].depthbuffer_ptr = NULL;
 			framebuffers[i].target = NULL;
@@ -311,6 +313,8 @@ void glDeleteFramebuffers(GLsizei n, const GLuint *ids) {
 			fb->target = NULL;
 			fb->depthbuffer_ptr = NULL;
 			fb->depthbuffer_state = DEPTHBUFFER_MISSING;
+			fb->depth_tiled = GL_FALSE;
+			fb->depth_sampled = GL_FALSE;
 		}
 	}
 }
@@ -396,6 +400,7 @@ void glFramebufferRenderbuffer(GLenum target, GLenum attachment, GLenum renderbu
 #endif
 	}
 	fb->depthbuffer_ptr = NULL;
+	fb->depth_tiled = GL_FALSE;
 
 	switch (attachment) {
 	case GL_DEPTH_STENCIL_ATTACHMENT:
@@ -428,6 +433,7 @@ void glNamedFramebufferRenderbuffer(GLuint target, GLenum attachment, GLenum ren
 #endif
 		fb->depthbuffer_ptr = NULL;
 	}
+	fb->depth_tiled = GL_FALSE;
 
 	switch (attachment) {
 	case GL_DEPTH_STENCIL_ATTACHMENT:
@@ -463,6 +469,7 @@ void glRenderbufferStorage(GLenum target, GLenum internalformat, GLsizei width, 
 	case GL_DEPTH_COMPONENT24:
 	case GL_DEPTH_COMPONENT32:
 	case GL_DEPTH_COMPONENT32F:
+		active_rb->wants_stencil = GL_FALSE;
 		break;
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, internalformat)
@@ -483,6 +490,7 @@ void glNamedRenderbufferStorage(GLuint target, GLenum internalformat, GLsizei wi
 	case GL_DEPTH_COMPONENT24:
 	case GL_DEPTH_COMPONENT32:
 	case GL_DEPTH_COMPONENT32F:
+		rb->wants_stencil = GL_FALSE;
 		break;
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, internalformat)
@@ -995,6 +1003,10 @@ void vglTexImageDepthBuffer(GLenum target) {
 	switch (target) {
 	case GL_TEXTURE_2D: {
 		if (active_read_fb) {
+			const GLboolean was_tiled = active_read_fb->depth_tiled;
+			vglSetFramebufferDepthSampled((GLuint)active_read_fb, GL_TRUE);
+			if (was_tiled)
+				return;
 			sceGxmDepthStencilSurfaceSetForceStoreMode(active_read_fb->depthbuffer_ptr, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
 			sceGxmTextureInitLinear(&tex->gxm_tex, active_read_fb->depthbuffer_ptr->depthData, SCE_GXM_TEXTURE_FORMAT_DF32M, active_read_fb->width, active_read_fb->height, 0);
 		} else {
@@ -1019,6 +1031,10 @@ int vglStrikersBindFramebufferDepth(GLuint fb_id) {
 		return 0;
 	if (FB_MSAA(fb) != SCE_GXM_MULTISAMPLE_NONE)
 		return 0; // (a multisampled depth buffer is not laid out as a linear texture)
+	const GLboolean was_tiled = fb->depth_tiled;
+	vglSetFramebufferDepthSampled(fb_id, GL_TRUE);
+	if (was_tiled)
+		return 0; // (cannot sample a tiled depth buffer as a linear texture; next scene allocates linear)
 	texture_unit *tex_unit = &texture_units[server_texture_unit];
 	texture *tex = &texture_slots[tex_unit->tex_id[0]];
 	if (tex->data)

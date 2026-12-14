@@ -177,7 +177,7 @@ extern "C" int NpJobsCore3Busy(void) __attribute__((weak));   // np_jobs.cpp (la
 int Core3WatchMain(SceSize, void*) {
     NpVitaCore3::Watch watch;
     const char* deferEnv = std::getenv("MSC_VITA_CORE3_WATCH_DEFER");
-    const bool deferWanted = deferEnv && *deferEnv && *deferEnv != '0';
+    const bool deferWanted = !(deferEnv && *deferEnv == '0');   // v2.1: default ON so 3 ms watch spin defers around active core-3 jobs
     unsigned deferred = 0, zeroStreak = 0;
     const uint64_t started = sceKernelGetSystemTimeWide();
     for (;;) {
@@ -188,8 +188,8 @@ int Core3WatchMain(SceSize, void*) {
                 std::fprintf(stderr, "[vita] fourth core: launch marker removed after %u s\n", kMarkerClearS);
             }
         }
-        if (g_core3Held) continue;   // (T8) the 3 ms spell is a spin on core 3: not while an online session is up
-        if (deferWanted && NpJobsCore3Busy) {   // (lane24 FIX-09, MSC_VITA_CORE3_WATCH_DEFER=1, default off) the spell runs above the job lane's priority: not while that lane is inside a job (it would delay the job by the spell's 3 ms);
+        if (__atomic_load_n(&g_core3Held, __ATOMIC_ACQUIRE)) continue;   // (T8) the 3 ms spell is a spin on core 3: not while an online session is up
+        if (deferWanted && NpJobsCore3Busy) {   // (lane24 FIX-09, MSC_VITA_CORE3_WATCH_DEFER=1, default ON in v2.1) the spell runs above the job lane's priority: not while that lane is inside a job (it would delay the job by the spell's 3 ms);
             int tries = 0;                      // look again in 5 ms, up to 20 times (100 ms), then spin anyway: the check must still happen, and a lane that is always busy is the load the check is about
             while (NpJobsCore3Busy() && tries < 20) { sceKernelDelayThread(5000); ++tries; }
             if (tries) { ++deferred; if (deferred <= 3 || deferred % 100 == 0) std::fprintf(stderr, "[vita] fourth core watch: spell %u waited %d x 5 ms for the job lane on core 3 to leave its job%s\n", deferred, tries, tries >= 20 ? " (gave up waiting, spinning anyway)" : ""); }
@@ -218,7 +218,7 @@ int Core3WatchMain(SceSize, void*) {
         if (res == NpVitaCore3::Watch::kLow)
             std::fprintf(stderr, "[vita] fourth core watch: a spell on core 3 ran %.0f %% of its time (limit %.0f %%), once\n", 100.0 * run / wall, 100.0 * NpVitaCore3::kLowShare);
         if (res != NpVitaCore3::Watch::kMove) continue;
-        g_core3Lost = 1;
+        __atomic_store_n(&g_core3Lost, 1, __ATOMIC_RELEASE);
         if (__atomic_exchange_n(&g_markerSet, 0, __ATOMIC_ACQ_REL)) {
             sceIoRemove(kCore3Marker);   // (int26b: active eviction is not a boot freeze; leaving the marker poisoned the next launch onto 3 cores)
         }
@@ -343,11 +343,11 @@ bool Core3ProbeOnce() {
 } // namespace
 
 // MSC_VITA_CORE3=1: audio, mixer, disc and save workers, log writer (proven core only).
-bool Core3Active() { return EnvOne("MSC_VITA_CORE3") && !g_core3Lost && Core3ProbeOnce(); }
+bool Core3Active() { return EnvOne("MSC_VITA_CORE3") && !__atomic_load_n(&g_core3Lost, __ATOMIC_ACQUIRE) && Core3ProbeOnce(); }
 // (T8) Active and not held by an online session: where a thread that is made now may go.
-bool Core3Open() { return Core3Active() && !g_core3Held; }
+bool Core3Open() { return Core3Active() && !__atomic_load_n(&g_core3Held, __ATOMIC_ACQUIRE); }
 // Either key, and the core proven.
-bool Core3Proven() { return !g_core3Lost && Core3KeysWant() && Core3ProbeOnce(); }   // (c3def18: no probe, and nothing cached, while no key asks)
+bool Core3Proven() { return !__atomic_load_n(&g_core3Lost, __ATOMIC_ACQUIRE) && Core3KeysWant() && Core3ProbeOnce(); }   // (c3def18: no probe, and nothing cached, while no key asks)
 // MSC_VITA_CORE3_SHADERS=1 (1.3): the shader compile worker asks for the fourth core.
 bool EnvOneShaders() {   // r16 (Galaxy core_layout.h, hitch33 11: its console powered off seconds after the compile worker ran libshacccg on the system core): refused
     static bool told = false;
@@ -451,15 +451,15 @@ static int Core3MoveListed(int mask) {
 void Core3OnlineStep(bool online) {
 #if defined(__vita__)
     const bool wanted = CachedFlag(g_slotWanted, [] { return (CurrentRules().on || JobsWantCore3() || WorkBitsNow()) ? 1 : 0; }) != 0;   // (c3crash18: no guard)
-    if (!wanted || g_core3Lost) return;
+    if (!wanted || __atomic_load_n(&g_core3Lost, __ATOMIC_ACQUIRE)) return;
     if (!Core3Proven()) return;   // (not proven: nothing is on the core)
     const NpVitaCore3::OnlineGuard::Action a = g_guard.Step(online, static_cast<unsigned>(sceKernelGetSystemTimeWide() / 1000u));
     if (a == NpVitaCore3::OnlineGuard::kRetreat) {
-        g_core3Held = 1;
+        __atomic_store_n(&g_core3Held, 1, __ATOMIC_RELEASE);
         const int moved = Core3MoveListed(kUser0 << 1 | kUser0 << 2);
         std::fprintf(stderr, "[vita] core 3 rules: an online or LAN session is up: %d thread(s) moved off the system core (they come back %u ms after the session ends)\n", moved, NpVitaCore3::kReturnAfterMs);
     } else if (a == NpVitaCore3::OnlineGuard::kReturn) {
-        g_core3Held = 0;
+        __atomic_store_n(&g_core3Held, 0, __ATOMIC_RELEASE);
         const int moved = Core3MoveListed(kSystem);
         std::fprintf(stderr, "[vita] core 3 rules: no online session any more: %d thread(s) back on the system core\n", moved);
     }
@@ -502,8 +502,8 @@ static void Core3SweepStrays() {
 #endif
 }
 
-bool g_core3LostNow() { return g_core3Lost != 0; }
-bool g_core3HeldNow() { return g_core3Held != 0; }
+bool g_core3LostNow() { return __atomic_load_n(&g_core3Lost, __ATOMIC_ACQUIRE) != 0; }
+bool g_core3HeldNow() { return __atomic_load_n(&g_core3Held, __ATOMIC_ACQUIRE) != 0; }
 NpVitaCore3::Rules CurrentRulesNow() { return CurrentRules(); }
 
 int PlainMask(Role role) { return DefaultMask(role); }
@@ -566,7 +566,7 @@ int PinCurrentThread(Role role, bool log) {
     int result = 0;
 #if defined(__vita__)
     if (role == kGame) g_gameUid = sceKernelGetThreadId();
-    if ((g_core3Lost || g_core3Held) && (mask & kSystem)) mask = g_planMask[role] ? g_planMask[role] : DefaultMask(role);   // (pace18) the watch gave the system core up, or (T8) an online session is up: a thread started later goes to the plan's core
+    if ((__atomic_load_n(&g_core3Lost, __ATOMIC_ACQUIRE) || __atomic_load_n(&g_core3Held, __ATOMIC_ACQUIRE)) && (mask & kSystem)) mask = g_planMask[role] ? g_planMask[role] : DefaultMask(role);   // (pace18) the watch gave the system core up, or (T8) an online session is up: a thread started later goes to the plan's core
     result = sceKernelChangeThreadCpuAffinityMask(sceKernelGetThreadId(), mask);
     if (result < 0 && (mask & kSystem)) {   // (1.3) the fourth core was refused after all: the plan's core, never a thread left on "any"
         const int plan = NpVitaCore3::AfterRefusal(mask, g_planMask[role] ? g_planMask[role] : DefaultMask(role));

@@ -663,6 +663,8 @@ enum {
 typedef struct {
 	GLboolean active;
 	GLboolean is_float;
+	GLboolean depth_sampled;
+	GLboolean depth_tiled;
 	uint8_t depthbuffer_state;
 	SceGxmRenderTarget *target;
 	SceGxmColorSurface colorbuffer;
@@ -1319,6 +1321,7 @@ void init_gxm(void); // Inits sceGxm
 void init_gxm_context(SceGxmContext **ctx, uint8_t ctx_slot); // Inits sceGxm context
 void create_display_render_target(void); // Creates render target for the display
 void init_display_color_surfaces(GLboolean is_swap); // Creates color surfaces for the display
+GLboolean init_depth_stencil_buffer_ex(uint32_t w, uint32_t h, SceGxmDepthStencilSurface *surface, GLboolean has_stencil, SceGxmMultisampleMode mode, GLboolean tiled);
 GLboolean init_depth_stencil_buffer_ms(uint32_t w, uint32_t h, SceGxmDepthStencilSurface *surface, GLboolean has_stencil, SceGxmMultisampleMode mode); // ... for a given multisample mode
 GLboolean init_depth_stencil_buffer(uint32_t w, uint32_t h, SceGxmDepthStencilSurface *surface, GLboolean has_stencil); // Creates depth and stencil surfaces
 void init_display_depth_stencil_surfaces(void); // Creates depth and stencil surfaces for the display
@@ -1340,7 +1343,7 @@ GLboolean change_stencil_func_config(SceGxmStencilFunc *cfg, GLenum new_cfg); //
 void update_alpha_test_settings(void); // Changes current in use alpha test operation value
 void update_scissor_test(void); // Changes current in use scissor test region
 void vgl_mk_scene_begin(SceGxmDepthStencilSurface *ds); // 1.3 MASK_KEEP (patch 0026): a scene began on `ds` (NULL: none)
-GLboolean vgl_depth_share_get(int cw, int ch, SceGxmMultisampleMode mode, SceGxmDepthStencilSurface *out, const void *fb); // 0044 (mem_utils.c)
+GLboolean vgl_depth_share_get(int cw, int ch, SceGxmMultisampleMode mode, GLboolean has_stencil, SceGxmDepthStencilSurface *out, const void *fb); // 0044+v2.1 (mem_utils.c)
 void vgl_depth_share_scene(const void *mem, const void *fb); // 0044
 void vgl_mk_forget(const void *surface); // 1.3 MASK_KEEP: new depth/stencil memory at `surface`
 void vgl_mk_touch(void); // 1.3 MASK_KEEP: the open scene's mask may have changed outside update_scissor_test
@@ -1495,7 +1498,7 @@ static inline __attribute__((always_inline)) void _glFramebufferTexture2D(frameb
 		fb->format = tex->format;
 
 		// Clearing previously attached texture
-		if (fb->tex) {
+		if (fb->tex && (fb->tex != tex || tex_id == 0)) {
 			fb->tex->ref_counter--;
 			if (fb->tex->dirty && fb->tex->ref_counter == 0) {
 				gpu_free_texture(fb->tex);
@@ -1524,12 +1527,15 @@ static inline __attribute__((always_inline)) void _glFramebufferTexture2D(frameb
 #endif
 				fb->depthbuffer_ptr = NULL;
 				fb->depthbuffer_state &= ~DEPTHBUFFER_READY;
+				fb->depth_tiled = GL_FALSE;
 			}
 		}
 
 		// Increasing texture reference counter
-		fb->tex = tex;
-		tex->ref_counter++;
+		if (fb->tex != tex) {
+			fb->tex = tex;
+			tex->ref_counter++;
+		}
 
 		// Checking if the framebuffer requires extended register size
 		fb->is_float = tex->format == SCE_GXM_TEXTURE_FORMAT_F16F16F16F16_RGBA;

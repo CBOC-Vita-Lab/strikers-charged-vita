@@ -755,7 +755,8 @@ void GameRenderTask::RenderFrame(float fDeltaT, bool bPictureInPicture)
     NP_GS(NPGS_R_SHADOW);
     WorldDarkening::Instance().Update(fDeltaT);
     WorldDarkening::Instance().Render();
-    RenderShadowVolumeBlend(GetLayerView(eCLV_ShadowVolumeBlend));
+    if (HasShadowVolumesThisFrame())
+        RenderShadowVolumeBlend(GetLayerView(eCLV_ShadowVolumeBlend));
     }
     // (Vita port, MSC_MEGA_SHARP) the Mega Strike's own cut-scenes (the captain's launch, the result: the presentation functions "MegastrikeIntro" and
     // "MegastrikeEnd"). Level 1: the renderer keeps the ball's edge whole there (cut hint: the nearest-depth copy of the effects pass only, the scene stays a

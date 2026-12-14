@@ -138,8 +138,9 @@ void ApplyLayerVisibilityTweaks()
     sLayerViews[eCLV_HighRangeChain]->m_Visible = eCLV_HighRangeChainEnabled.GetValue();
     sLayerViews[eCLV_HighRange2D]->m_Visible = eCLV_HighRange2DEnabled.GetValue();
     sLayerViews[eCLV_BigBlackPolygon]->m_Visible = eCLV_BigBlackPolygonEnabled.GetValue();
-    sLayerViews[eCLV_ShadowVolume]->m_Visible = eCLV_ShadowVolumeEnabled.GetValue();
-    sLayerViews[eCLV_ShadowVolumeBlend]->m_Visible = eCLV_ShadowVolumeBlendEnabled.GetValue();
+    const bool hasSvol = HasShadowVolumesThisFrame();
+    sLayerViews[eCLV_ShadowVolume]->m_Visible = hasSvol && eCLV_ShadowVolumeEnabled.GetValue();
+    sLayerViews[eCLV_ShadowVolumeBlend]->m_Visible = hasSvol && eCLV_ShadowVolumeBlendEnabled.GetValue();
     sLayerViews[eCLV_UnsortedPerspective]->m_Visible = eCLV_UnsortedPerspectiveEnabled.GetValue();
     sLayerViews[eCLV_DepthOfField]->m_Visible = eCLV_DepthOfFieldEnabled.GetValue();
     sLayerViews[eCLV_LingeringParticles]->m_Visible = eCLV_LingeringParticlesEnabled.GetValue();
@@ -516,6 +517,12 @@ void SetupViews()
     sLayerViews[eCLV_DepthOfField]->mFogEnabled = false;
     sLayerViews[eCLV_BigBlackPolygon]->mFogEnabled = false;
     sLayerViews[eCLV_MegastrikeBackground]->mFogEnabled = false;
+    sLayerViews[eCLV_ShadowVolumeBlend]->mFogEnabled = false;
+    sLayerViews[eCLV_HighRangeChain]->mFogEnabled = false;
+    sLayerViews[eCLV_HighRange2D]->mFogEnabled = false;
+    sLayerViews[eCLV_FrontEnd]->mFogEnabled = false;
+    sLayerViews[eCLV_HomeButtonFadeOut]->mFogEnabled = false;
+    sLayerViews[eCLV_Debug]->mFogEnabled = false;
     sLayerViews[eCLV_CoPlanar]->mCoPlanarEnabled = true;
 
     CreateRenderTargets();

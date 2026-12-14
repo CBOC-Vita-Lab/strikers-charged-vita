@@ -296,7 +296,7 @@ char g_startError[512] = "";
 int g_startCause = 0;   // (1.3) why the start failed, as a VGXN_START_* code the platform can name in the player's language (vgxn_vita_start_failure)
 
 // ---- present state. The flags are set by the game thread (debug controls).
-std::atomic<bool> g_flipY{false}, g_stretch{false}, g_showConsole{false};
+std::atomic<bool> g_flipY{false}, g_stretch{false}, g_showConsole{false}, g_bootComposing{true};
 int g_vglBuffers = 3, g_vglFboScenes = 8, g_vglDisplayScenes = 1;   // what StartGl gave vitaGL (the run header of the logs)
 int g_upscaleMode = 4;       // vgx::backend::PictureMode; 0 = glBlitFramebuffer, 4 = PIC_SMOOTH (default)
 bool g_sharpenSet = false;   // MSC_VITA_SHARPEN given: Mega Strike scenes keep it too
@@ -683,7 +683,9 @@ void DisplayCallback(void* framebuffer) {
         empty=tail==head;
         NpDiagEvent(NPD_CALLBACK,g_diagFifoGeneration.load()<<16,tag,(uintptr_t)framebuffer,(uint32_t)sceDisplayGetVcount(),head,tail,0);
     }
-    if (BootCompose(framebuffer)) {
+    const bool bootOn = BootCompose(framebuffer);
+    g_bootComposing.store(bootOn, std::memory_order_relaxed);
+    if (bootOn) {
         // (the loading screen: nothing else goes on top)
     } else if (g_showConsole.load(std::memory_order_relaxed)) {
         const uint32_t* console = VitaConsole::Pixels();
@@ -1016,8 +1018,8 @@ void PaceRenderNote(uint64_t t0, uint64_t t1) {
 // be25 MSC_VGX_BEPH: the time the render thread spends inside the swap (display queue, collector credit) and the GPU queue limit, cumulative us; read by the back end's profiler line.
 const bool g_bephWait = [] { const char* e = std::getenv("MSC_VGX_BEPH"); return e && std::atoi(e) > 0; }();
 std::atomic<uint64_t> g_bephWaitUs{0};
-void SwapDisplay(uint64_t latTag = 0) {
-    if (np_vita_radio_dialog_render) np_vita_radio_dialog_render();
+void SwapDisplay(uint64_t latTag = 0, bool dialogRendered = false) {
+    if (!dialogRendered && np_vita_radio_dialog_render) np_vita_radio_dialog_render();
     {
         const uint32_t h = g_latFifo.head.load(std::memory_order_relaxed);
         if (h - g_latFifo.tail.load(std::memory_order_acquire) < 32) {
@@ -2740,11 +2742,11 @@ void ShotHoldNow() {
 bool g_presentHold = false, g_presentHeld = false;   // MSC_VGX_HUDNATIVE
 unsigned g_heldEfb = 0;
 int g_heldRect[2] = {0, 0};
-void PresentSwap(unsigned efb) {
+void PresentSwap(unsigned efb, bool dialogRendered = false) {
     const uint64_t execTag = vgx::backend::ExecutingLatencyTag();
     const uint64_t latTag = execTag ? execTag : LatTagOf(vgx::backend::ExecutingFrame());
     if (latTag && NpLatPresented) NpLatPresented(latTag);
-    SwapDisplay(latTag);
+    SwapDisplay(latTag, dialogRendered);
     // Back to what the back end had: it clears the EFB next.
     glBindFramebuffer(GL_FRAMEBUFFER, efb);
     if (g_scissorOn) { UnparkScissor(); glEnable(GL_SCISSOR_TEST); }
@@ -2809,12 +2811,50 @@ void PresentDisplayCopy(unsigned efb, int x, int y, int w, int h) {
     // A fatal-error screen has taken the display back: leave it alone.
     if (VitaConsole::OwnsDisplay()) return;
     if (efb == 0 || w <= 0 || h <= 0) return;
-    if (!g_presentHold && !ShotHold() && ShotWanted(g_presented)) TakeShot(g_presented, x, y, w, h);
+    const bool wantShot = !g_presentHold && !ShotHold() && ShotWanted(g_presented);
+    if (wantShot) TakeShot(g_presented, x, y, w, h);
     const auto display = vgxvita::GetDisplayRect(g_stretch.load(std::memory_order_relaxed));   // 117..842 of 960 in the 4:3 box
     const int dx0 = display.x, dx1 = display.x + display.width;
     // Source rows are given bottom-up so the picture comes out upright.
     const bool flip = !g_flipY.load(std::memory_order_relaxed);
     const int sy0 = flip ? y + h : y, sy1 = flip ? y : y + h;
+    // v2.1 Domino #4 (MSC_VGX_DIRECT_DISPLAY): step CommonDialog ONCE before deciding direct flip vs FB 0 blit (eliminates race with vglSwapBuffers).
+    if (np_vita_radio_dialog_render) np_vita_radio_dialog_render();
+    const bool dialogUp = np_vita_radio_dialog_active && np_vita_radio_dialog_active();
+    const bool ddHostOk = !g_presentHold && !g_vitaMsaa && !g_sharpenSet && flip && !dialogUp &&
+                          !g_showConsole.load(std::memory_order_relaxed) &&
+                          !g_bootComposing.load(std::memory_order_relaxed) &&
+                          !ShotHold() && !wantShot &&
+                          dx0 == 0 && dx1 == kScreenW && x == 0 && y == 0 && w == kScreenW && h == kScreenH &&
+                          (g_upscaleMode == 0 ||
+                           (g_upscaleMode != 4 && vgx::PictureIsPlainCopy(vgx::PictureUpscale(w, h, dx1 - dx0, kScreenH)) &&
+                            (SharpEase() <= 0 || !vgx::sharpramp::StillSharpening(g_sharpRamp))));
+    if (vgx::backend::DirectDisplayMode() == 1) {
+        if (ddHostOk) vgx::backend::SetPictureSize(dx1 - dx0, kScreenH);
+        const unsigned ddTex = vgx::backend::DirectDisplayOffer(x, y, w, h, dx0, dx1, kScreenW, kScreenH, ddHostOk);
+        if (ddTex != 0) {
+            if (vglSetNextFlip(ddTex) != 0) {
+                vgx::backend::DirectDisplayResult(true);
+                directNative = true;
+                static bool firstDdLogged = false;
+                if (!firstDdLogged) {
+                    firstDdLogged = true;
+                    std::fprintf(stderr, "[direct-display] first picture flipped directly from EFB texture %u (zero display blit scene)\n", ddTex);
+                }
+                if (g_scissorOn) { glDisable(GL_SCISSOR_TEST); ParkScissor(); }
+                goto presented;
+            }
+            vgx::backend::DirectDisplayResult(false);
+            static int ddRefusedLogged = 0;
+            if (ddRefusedLogged < 3) {
+                ++ddRefusedLogged;
+                uint32_t d[10] = {};
+                const uint32_t n = vglGetDisplayFailure(d);
+                std::fprintf(stderr, "[direct-display] vglSetNextFlip(%u) refused (#%u): reason=%u status=%u data=0x%08x fmt=0x%08x type=0x%08x stride=%u %ux%u n=%u\n",
+                             ddTex, n, d[0], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9]);
+            }
+        }
+    }
     if (g_scissorOn) { glDisable(GL_SCISSOR_TEST); ParkScissor(); }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, efb);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
@@ -2871,7 +2911,7 @@ presented:
         g_heldRect[1] = dx1 - dx0;
         return;
     }
-    PresentSwap(efb);
+    PresentSwap(efb, true);
     if (ShotHold() && ShotWanted(g_presented)) ShotHoldNow();
 }
 // MSC_VGX_HUDNATIVE: the two steps of a present (vgx_cmd.h SetPresentSplit).

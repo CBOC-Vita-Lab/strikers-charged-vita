@@ -8,5 +8,7 @@ void CreateShadowVolumeTarget();
 void SetShadowVolumeTarget(GLView* view, GLView* farView);
 void AttachShadowVolumeModels(glModel* firstModel, glModel* secondModel, GLView* view, GLView* farView);
 void RenderShadowVolumeBlend(GLView* view);
+void ResetShadowVolumeCount();
+bool HasShadowVolumesThisFrame();
 
 #endif // GAME_RENDER_SHADOW_VOLUME_H

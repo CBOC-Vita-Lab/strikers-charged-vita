@@ -534,6 +534,11 @@ int PrewarmPicturePrograms(int mode);
 int PictureModeFromString(const char* text);   // -1: not a mode name
 // After SetPictureSize: a zero-gain COMBINED pass that is exactly a 1:1 copy of the whole EFB.
 bool CanBlitNativePicture(int x, int y, int w, int h, int mode, float sharpen);
+// v2.1 Domino #4 (MSC_VGX_DIRECT_DISPLAY): offer the EFB's own 960x544 linear display texture
+// directly to vglSetNextFlip so no separate display blit scene runs.
+int DirectDisplayMode();
+unsigned DirectDisplayOffer(int x, int y, int w, int h, int dx0, int dx1, int screenW, int screenH, bool hostOk);
+void DirectDisplayResult(bool flipped);
 // Draws the display copy rectangle (x, y, w, h in render-target pixels, as in PresentHook) of the EFB into
 // the rectangle (dx, dy, dw, dh) of framebuffer object `fbo` (0: the display). flipY: the picture's top
 // row goes to the top of an upright GL framebuffer (the display) instead of GL row 0 (a read-back).

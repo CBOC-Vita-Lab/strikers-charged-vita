@@ -348,6 +348,12 @@ void glDeleteBuffers(GLsizei n, const GLuint *gl_buffers) {
 	for (int j = 0; j < n; j++) {
 		if (gl_buffers[j]) {
 			vbo *gpu_buf = (vbo *)gl_buffers[j];
+			if (vertex_array_unit == gl_buffers[j])
+				vertex_array_unit = 0;
+			if (uniform_array_unit == gl_buffers[j])
+				uniform_array_unit = 0;
+			if (cur_vao && cur_vao->index_array_unit == gl_buffers[j])
+				cur_vao->index_array_unit = 0;
 #if defined(HAVE_SCRATCH_MEMORY) && !defined(DISABLE_CIRCULAR_POOL)
 			if (gpu_buf->ptr && !gpu_buf->scratch) {
 #else
@@ -358,6 +364,7 @@ void glDeleteBuffers(GLsizei n, const GLuint *gl_buffers) {
 				} else {
 					vgl_free(gpu_buf->ptr);
 				}
+				gpu_buf->ptr = NULL;
 			}
 			vgl_free(gpu_buf);
 		}

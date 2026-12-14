@@ -36,6 +36,7 @@ constexpr uint32_t kChain = 64;   // dependent additions per loop iteration
 // n iterations of 64 dependent adds (+ a loop counter that issues beside them): 64 cycles an iteration.
 __attribute__((noinline)) uint32_t Chain(uint32_t acc, uint32_t n) {
     __asm__ volatile(
+        ".balign 8\n\t"
         "1:\n\t"
         ".rept 64\n\t"
         "add %0, %0, #1\n\t"
@@ -53,6 +54,7 @@ uint64_t NowUs() { return sceKernelGetSystemTimeWide(); }
 // The VitAdhoc session's measurement (read 496 MHz under the 500 MHz profile): 2,000,000 iterations of subs / bne, one cycle each on the A9, best of three.
 __attribute__((noinline)) void SubsLoop(uint32_t n) {
     __asm__ volatile(
+        ".balign 8\n\t"
         "1:\n\t"
         "subs %0, %0, #1\n\t"
         "bne 1b\n\t"

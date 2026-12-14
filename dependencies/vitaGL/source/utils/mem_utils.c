@@ -1364,8 +1364,20 @@ void vgl_depth_release(void *p) {
 	mark_as_dirty(p);
 }
 
-GLboolean vgl_depth_share_get(int cw, int ch, SceGxmMultisampleMode mode, SceGxmDepthStencilSurface *out, const void *fb) {
-	int i = vgl_ds_find(&vgl_dshare, (int)mode, cw, ch);
+void vgl_depth_release_ds(void *depth, void *stencil) {
+	if (depth) {
+		if (vgl_ds_release(&vgl_dshare, depth) == 0)
+			return; // other users still share both depthData and stencilData
+		mark_as_dirty(depth);
+	}
+	if (stencil) {
+		mark_as_dirty(stencil);
+	}
+}
+
+GLboolean vgl_depth_share_get(int cw, int ch, SceGxmMultisampleMode mode, GLboolean has_stencil, SceGxmDepthStencilSurface *out, const void *fb) {
+	const int key_mode = (int)mode | (has_stencil ? 0x100 : 0);
+	int i = vgl_ds_find(&vgl_dshare, key_mode, cw, ch);
 	if (i < 0) {
 		i = vgl_ds_free_slot(&vgl_dshare);
 		if (i < 0) {
@@ -1374,13 +1386,15 @@ GLboolean vgl_depth_share_get(int cw, int ch, SceGxmMultisampleMode mode, SceGxm
 		}
 		SceGxmDepthStencilSurface s;
 		vgl_memset(&s, 0, sizeof(s));
-		if (!init_depth_stencil_buffer_ms(cw, ch, &s, GL_FALSE, mode) || !s.depthData) {
+		if (!init_depth_stencil_buffer_ms(cw, ch, &s, has_stencil, mode) || !s.depthData || (has_stencil && !s.stencilData)) {
+			if (s.depthData) mark_as_dirty(s.depthData);
+			if (s.stencilData) mark_as_dirty(s.stencilData);
 			vgl_dshare.failed++;
 			return GL_FALSE;
 		}
-		vgl_ds_add(&vgl_dshare, i, s.depthData, (int)mode, cw, ch);
+		vgl_ds_add(&vgl_dshare, i, s.depthData, key_mode, cw, ch);
 		vgl_dshare_surf[i] = s;
-		vgl_log("%s:%d 0044 depth block %dx%d (mode %d) made\n", __FILE__, __LINE__, cw, ch, (int)mode);
+		vgl_log("%s:%d 0044 depth%s block %dx%d (mode %d) made\n", __FILE__, __LINE__, has_stencil ? "+stencil" : "", cw, ch, (int)mode);
 	}
 	*out = vgl_dshare_surf[i];
 	vgl_ds_join(&vgl_dshare, i);

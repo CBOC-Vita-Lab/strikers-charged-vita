@@ -13,6 +13,17 @@
 static char sShadowVolumeTargetName[] = "shadowvolume";
 static char sShadowVolumeTextureName[] = "target/shadowvolume";
 static GLRenderPair sShadowVolumeTarget;
+static int sShadowVolumeCountThisFrame = 0;
+
+void ResetShadowVolumeCount()
+{
+    sShadowVolumeCountThisFrame = 0;
+}
+
+bool HasShadowVolumesThisFrame()
+{
+    return sShadowVolumeCountThisFrame > 0;
+}
 
 void CreateShadowVolumeTarget()
 {
@@ -34,6 +45,7 @@ void SetShadowVolumeTarget(GLView* view, GLView*)
 void AttachShadowVolumeModels(
     glModel* firstModel, glModel* secondModel, GLView* view, GLView*)
 {
+    ++sShadowVolumeCountThisFrame;
     glSetDefaultState(false);
     glSetRasterState(GLS_Culling, 1);
     glSetRasterState(GLS_DepthTest, 1);

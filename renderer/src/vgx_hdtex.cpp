@@ -32,6 +32,10 @@
 #include <utility>
 #include <vector>
 
+#if defined(__vita__)
+extern "C" unsigned long long sceKernelGetProcessTimeWide(void);
+#endif
+
 #if defined(__vita__) || defined(__VGX_VITA__)
 extern "C" FILE* np_boot_fopen(const char* path, const char* mode, const char* what) __attribute__((weak));   // platform/vita/include/np_boot_io.h
 #endif
@@ -94,7 +98,11 @@ inline uint64_t HdKey(const uint8_t* level0, uint32_t bytes, uint32_t fmt, uint3
 }
 
 inline uint64_t NowNs() {
+#if defined(__vita__)
+    return static_cast<uint64_t>(sceKernelGetProcessTimeWide()) * 1000ull;   // (steady_clock is ~6 us on the console; Replace() reads it twice per candidate upload)
+#else
     return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+#endif
 }
 
 inline uint32_t BlockBytes(uint8_t format) { return format == kPackDxt5 ? 16u : 8u; }

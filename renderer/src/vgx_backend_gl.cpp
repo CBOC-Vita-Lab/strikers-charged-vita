@@ -85,6 +85,17 @@ extern "C" void vglSetTiledTargets(int mode) __attribute__((weak));
 extern "C" unsigned char vglTexIsTiled(void) __attribute__((weak));
 extern "C" void vglTiledStats(uint32_t* made, uint32_t* refused) __attribute__((weak));
 extern "C" void vglTexAnisoOff(unsigned char off) __attribute__((weak));   // tile24 (vitaGL 0057): the texture on the active unit samples trilinear (off) or anisotropic again
+extern "C" int vglMakeDisplayTexture(unsigned int name) __attribute__((weak));
+extern "C" int vglIsDisplayTexture(unsigned int name) __attribute__((weak));
+extern "C" int vglSetNextFlip(unsigned int name) __attribute__((weak));
+extern "C" uint32_t vglGetDirectFlips(void) __attribute__((weak));
+extern "C" uint32_t vglGetDirectRefusals(void) __attribute__((weak));
+extern "C" uint32_t vglGetDisplayTextures(void) __attribute__((weak));
+extern "C" uint32_t vglGetDisplayFailure(uint32_t* out) __attribute__((weak));
+extern "C" uint32_t vglGetSceneBeginFailures(void) __attribute__((weak));
+extern "C" void vglSetTiledOffscreenDepth(unsigned char enable) __attribute__((weak));
+extern "C" void vglSetFramebufferDepthSampled(unsigned int fb, unsigned char sampled) __attribute__((weak));
+extern "C" unsigned char vglSetNextSceneValidRegion(int xMax, int yMax) __attribute__((weak));
 #endif
 extern "C" int NpFpsPlatformProbe(void* out) __attribute__((weak));
 bool NpLanActiveShared() __attribute__((weak));   // nxr3a MSC_LOCK60_NET_HOLD: a LAN or online session exists, as the game thread last published it (platform/sdk/net/np_lan.h; weak: the renderer tools link this file alone; nxr6b: not NpLanActive(), which follows a core 0 pointer)
@@ -435,6 +446,55 @@ bool g_native60 = false;
 bool g_tileNative = false;
 GLuint g_nativeTileColor = 0;
 #endif
+// v2.1 Domino #4 (MSC_VGX_DIRECT_DISPLAY): 4-buffer (or 3-buffer fallback) 960x544 linear A8B8G8R8 EFB display texture ring.
+// Each texture has its own SceGxmSyncObject (vitaGL VP28_DIRECT_DISPLAY) and is flipped directly to sceDisplaySetFrameBuf
+// with zero display blit scene when full-screen 1:1 960x544 x1 and no sharpening/CommonDialog/console/capture is active.
+namespace dd {
+constexpr int kW = 960, kH = 544, kMaxRing = 4;
+struct Ring {
+    GLuint tex[kMaxRing] = {};
+    int count = 0;
+    int cur = 0;
+    bool off = false;
+    bool baseSet = false;
+    uint32_t baseSceneFail = 0;
+    bool clearWhole = false;
+    bool offered = false;
+    bool flipped = false;
+    uint64_t offers = 0, flips = 0, fallbacks = 0, rotations = 0;
+};
+Ring g_ring;
+inline int Mode() {
+#ifdef __VGX_VITA__
+    static const int m = static_cast<int>(std::clamp<long>(EnvInt("MSC_VGX_DIRECT_DISPLAY", 1), 0, 1));
+    return m;
+#else
+    return 0;
+#endif
+}
+inline int WantRingCount() {
+    static const int f = static_cast<int>(std::clamp<long>(EnvInt("MSC_VGX_DIRECT_DISPLAY_FLIGHT", 3), 2, 3));
+    return f + 1; // 4 buffers by default (flight 3 = zero display-sync GPU wait); 3 buffers minimum (flight 2)
+}
+inline bool Api() {
+#ifdef __VGX_VITA__
+    return vglMakeDisplayTexture && vglIsDisplayTexture && vglSetNextFlip && vglGetSceneBeginFailures;
+#else
+    return false;
+#endif
+}
+inline bool Enabled() { return Mode() == 1 && Api() && !g_ring.off; }
+inline bool IsRingTex(GLuint id) {
+    if (!id || g_ring.count <= 0) return false;
+    for (int i = 0; i < g_ring.count; ++i)
+        if (g_ring.tex[i] == id) return true;
+    return false;
+}
+inline void SyncCur(GLuint id) {
+    for (int i = 0; i < g_ring.count; ++i)
+        if (g_ring.tex[i] == id) { g_ring.cur = i; return; }
+}
+} // namespace dd
 bool g_fgMega = false;   // a Mega Strike scene is on: its characters are drawn in the far-scenery layer, which then counts as foreground
 uint32_t g_fgBiasSets = 0;
 
@@ -850,6 +910,48 @@ void LogScene(uint8_t op) {
 // ---- 1.3 wave 13 (gpudiag13), vgx_gpudiag13.h: MSC_VGX_SCENE_PROBE, MSC_VGX_DROP_CLASS, MSC_VGX_GPU_BISECT (diagnostics, default off) and MSC_VGX_MASKFULL, MSC_VGX_TAILFOLD (census), MSC_VGX_RTCHECK (census).
 // The state is read once, at the first buffer (Gd13Read); before that every field is 0 and nothing acts.
 #include "vgx_gpudiag13.h"
+#include "vgx_svol_stencil.h"
+#ifndef GL_DEPTH24_STENCIL8
+#define GL_DEPTH24_STENCIL8 0x88F0
+#endif
+#ifndef GL_DEPTH_STENCIL
+#define GL_DEPTH_STENCIL 0x84F9
+#endif
+#ifndef GL_UNSIGNED_INT_24_8
+#define GL_UNSIGNED_INT_24_8 0x84FA
+#endif
+#ifndef GL_DEPTH_STENCIL_ATTACHMENT
+#define GL_DEPTH_STENCIL_ATTACHMENT 0x821A
+#endif
+#ifndef GL_STENCIL_TEST
+#define GL_STENCIL_TEST 0x0B90
+#endif
+#ifndef GL_KEEP
+#define GL_KEEP 0x1E00
+#endif
+#ifndef GL_REPLACE
+#define GL_REPLACE 0x1E01
+#endif
+#ifndef GL_INCR
+#define GL_INCR 0x1E02
+#endif
+#ifndef GL_DECR
+#define GL_DECR 0x1E03
+#endif
+inline bool SvolStencilOn() {
+#if defined(__VGX_VITA__)
+    static const bool on = EnvInt("MSC_VGX_STENCIL_SVOL", 1) != 0;
+#else
+    static const bool on = EnvInt("MSC_VGX_STENCIL_SVOL", 0) != 0;
+#endif
+    return on;
+}
+svol::Plan g_svol;
+GLuint g_svolProg = 0;
+GLint g_svolColLoc = -1;
+bool g_svolStencilActive = false;
+bool g_svolSceneStencilClean = false;
+uint64_t g_svolFramesUsed = 0, g_svolCopiesSkipped = 0;
 extern bool g_drawReplay;   // (defined with the draw state below)
 struct Gd13 {
     bool read = false;
@@ -1174,6 +1276,7 @@ void RtSceneBegin(uint8_t op) {
         }
     }
     g_rt.curHints = hints;
+    if (sc.kind == 0) g_svolSceneStencilClean = ((hints & kHintNoLoad) != 0);
     if (g_gd.rtcheck && sc.kind == 0 && !g_drawReplay && !g_hidden) {   // (gpudiag13 MSC_VGX_RTCHECK)
         ++g_gd.rtScenes;
         if (!(mode > 0 && g_rt.scanned)) ++g_gd.rtNoPlan;
@@ -2329,6 +2432,91 @@ inline float HostDepthWinU() { return 1.0f; }
 inline float HostDepthWinV() { return 1.0f; }
 #endif
 extern "C" int vgx_tex_has_storage(void) __attribute__((weak));
+#ifdef __VGX_VITA__
+namespace dd {
+bool MakeDisplayTex(GLuint id, int w, int h) {
+    if (!Enabled() || w != kW || h != kH) return false;
+    const uint32_t bytes = (static_cast<uint32_t>(w) * 4u * static_cast<uint32_t>(h) + 0xFFFFFu) & ~0xFFFFFu;
+    void* mem = vglForceAllocAligned(4096, bytes, 1);
+    if (!mem) {
+        std::fprintf(stderr, "[direct-display] vglForceAllocAligned(4096, %u) failed for tex %u (%dx%d)\n", bytes, id, w, h);
+        return false;
+    }
+    BindTexForEdit(id);
+    vglSetupTexture(GL_TEXTURE_2D, mem, SCE_GXM_TEXTURE_FORMAT_A8B8G8R8, SCE_GXM_TEXTURE_LINEAR, w, h, 1);
+    if (vglGetTexDataPointer(GL_TEXTURE_2D) != mem) {
+        std::fprintf(stderr, "[direct-display] vglSetupTexture rejected tex %u\n", id);
+        vglFree(mem);
+        return false;
+    }
+    if (!vglMakeDisplayTexture(id)) {
+        uint32_t d[10] = {};
+        if (vglGetDisplayFailure) vglGetDisplayFailure(d);
+        std::fprintf(stderr, "[direct-display] vglMakeDisplayTexture(%u) refused: reason=%u status=%u data=0x%08x fmt=0x%08x type=0x%08x stride=%u %ux%u n=%u\n",
+                     id, d[0], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9]);
+        return false;
+    }
+    SetupNewTexture(GL_LINEAR);
+    return true;
+}
+void DestroyRing(GLuint keepDeleted = 0) {
+    for (int i = 0; i < g_ring.count; ++i) {
+        GLuint t = g_ring.tex[i];
+        g_ring.tex[i] = 0;
+        if (t && t != keepDeleted) {
+            G(glDeleteTextures(1, &t));
+            ForgetTex(t);
+        }
+    }
+    g_ring.count = 0;
+    g_ring.cur = 0;
+    g_ring.offered = false;
+    g_ring.flipped = false;
+}
+bool EnsureRing(GLuint firstTex, int w, int h) {
+    if (!Enabled() || w != kW || h != kH || !firstTex) return false;
+    if (g_ring.count >= 4 && IsRingTex(firstTex)) { SyncCur(firstTex); return true; }
+    if (g_ring.count > 0) DestroyRing(firstTex);
+    g_ring.tex[0] = firstTex;
+    g_ring.count = 1;
+    g_ring.cur = 0;
+    // Carbon #2: require 4 ring buffers (flight=3) so displayQueueMaxPendingCount<=2 + 1 scanout never stalls VGL_FBO_SYNC on GPU.
+    for (int i = 1; i < kMaxRing; ++i) {
+        GLuint t = 0;
+        G(glGenTextures(1, &t));
+        if (!t || !MakeDisplayTex(t, w, h)) {
+            if (t) { G(glDeleteTextures(1, &t)); ForgetTex(t); }
+            break;
+        }
+        g_ring.tex[g_ring.count++] = t;
+    }
+    if (g_ring.count < kMaxRing) {
+        std::fprintf(stderr, "[direct-display] only %d display buffers fit (need 4 for stall-free flight=3): disabling direct display\n", g_ring.count);
+        for (int i = 1; i < g_ring.count; ++i) {
+            GLuint t = g_ring.tex[i];
+            g_ring.tex[i] = 0;
+            if (t) { G(glDeleteTextures(1, &t)); ForgetTex(t); }
+        }
+        g_ring.tex[0] = 0;
+        g_ring.count = 0;
+        g_ring.off = true;
+        return false;
+    }
+    std::fprintf(stderr, "[direct-display] ready: %d linear 960x544 display buffers (flight %d) on EFB\n", g_ring.count, g_ring.count - 1);
+    return true;
+}
+} // namespace dd
+#else
+namespace dd {
+inline void DestroyRing(GLuint = 0) { g_ring.count = 0; g_ring.cur = 0; }
+} // namespace dd
+#endif
+void DeleteEfbColor(GLuint t) {
+    if (!t) return;
+    if (dd::IsRingTex(t)) { dd::DestroyRing(); return; }
+    G(glDeleteTextures(1, &t));
+    ForgetTex(t);
+}
 // false: no memory for the new colour target (the console reports no error); nothing was attached, g_rtW/g_rtH are unchanged.
 // forceW / forceH (MSC_MEGA_WARM, a target made ahead for a size the dynamic resolution has not asked for yet): that size, whatever the level.
 bool CreateTarget(int forceW = 0, int forceH = 0) {
@@ -2344,6 +2532,7 @@ bool CreateTarget(int forceW = 0, int forceH = 0) {
         G(glGenFramebuffers(1, &g_efbFbo));
 #ifdef __VGX_VITA__
         if (g_efbFbo && DualRtMode() >= 1) vglFramebufferDualRT(g_efbFbo, 1);   // (nxr4b MSC_VITA_FBO_DUALRT: before its first scene; both targets are made with the first one)
+        if (g_efbFbo && vglSetFramebufferDepthSampled) vglSetFramebufferDepthSampled(g_efbFbo, 1);   // EFB depth is sampled by BeginFx: always linear
 #endif
         G(glGenTextures(1, &g_efbColor));
         if (AllocGuard() && (!g_efbFbo || !g_efbColor)) {
@@ -2356,7 +2545,15 @@ bool CreateTarget(int forceW = 0, int forceH = 0) {
         }
     }
     BindTexForEdit(g_efbColor);
-    G(glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr));
+    bool ddPremade = false;
+#ifdef __VGX_VITA__
+    if (dd::Enabled() && !g_capture && w == dd::kW && h == dd::kH && g_wantSamples == 1 && !FboSamplesFollow()) {
+        ddPremade = dd::MakeDisplayTex(g_efbColor, w, h);
+        if (!ddPremade) dd::g_ring.off = true;
+    }
+#endif
+    if (!ddPremade)
+        G(glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr));
     if (vgx_tex_has_storage && !vgx_tex_has_storage()) {
         VGX_ERR("no GPU memory for a %dx%d render target: the size stays %dx%d\n", w, h, g_rtW, g_rtH);
         QuietNote(kNoteTarget, "no GPU memory for a %dx%d render target: the size stays %dx%d", w, h, g_rtW, g_rtH);
@@ -2368,10 +2565,11 @@ bool CreateTarget(int forceW = 0, int forceH = 0) {
     BindFbo(g_efbFbo);
     EfbSetSamples(freshFbo);   // (the console: before the colour is attached, so its surface is set up for the mode)
 #ifdef __VGX_VITA__
+    if (ddPremade && g_efbSamples == 1) dd::EnsureRing(g_efbColor, w, h);
     // Single-sample native play only. This is a fresh blank allocation;
     // the very first EFB operation below clears the whole surface.
     if (g_nativeTileColor == g_efbColor) g_nativeTileColor = 0;
-    if (g_tileNative && g_native60 && !g_capture && w == 960 && h == 544 &&
+    if (!ddPremade && g_tileNative && g_native60 && !g_capture && w == 960 && h == 544 &&
         g_wantSamples == 1 && g_efbSamples == 1 && !FboSamplesFollow()) {
         BindTexForEdit(g_efbColor);
         const bool tiled = vglTileNativeEfb && vglTileNativeEfb();
@@ -2381,27 +2579,32 @@ bool CreateTarget(int forceW = 0, int forceH = 0) {
     if (vglFramebufferDepthShare && LadderAliasOn() && g_holdOn && g_holdSzW[0] > 0 && w <= g_holdSzW[0] && h <= g_holdSzH[0]) vglFramebufferDepthShare(g_efbFbo, g_holdSzW[0], g_holdSzH[0]);
 #endif
     AttachColor(g_efbColor);
+    const bool efbWantStencil = SvolStencilOn() && g_efbSamples == 1;
     if (g_hasDepthTex) {
         // A depth *texture* lets EFB depth copies be sampled.
 #if !defined(__VGX_VITA__) && !defined(VGX_GL_STUB)
-        if (HostAliasUse(w, h)) {   // (MSC_VGX_LADDER_ALIAS, host model: the shared block; a target that has it keeps it across a size change)
+        if (!efbWantStencil && HostAliasUse(w, h)) {   // (MSC_VGX_LADDER_ALIAS, host model: the shared block; a target that has it keeps it across a size change)
             if (!HostAliasIs(g_efbDepthTex)) { if (g_efbDepthTex) HostDepthTexDrop(g_efbDepthTex); g_efbDepthTex = HostAliasJoin(); }
         } else {
             if (HostAliasIs(g_efbDepthTex)) { HostDepthTexDrop(g_efbDepthTex); g_efbDepthTex = 0; }   // (a size over the capacity: a texture of its own)
 #endif
         if (!g_efbDepthTex) G(glGenTextures(1, &g_efbDepthTex));
         BindTexForEdit(g_efbDepthTex);
-        G(glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr));
+        if (efbWantStencil) {
+            G(glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, w, h, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, nullptr));
+        } else {
+            G(glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, w, h, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr));
+        }
         SetupNewTexture(GL_NEAREST);
 #if !defined(__VGX_VITA__) && !defined(VGX_GL_STUB)
         }
 #endif
-        G(glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g_efbDepthTex, 0));
+        G(glFramebufferTexture2D(GL_FRAMEBUFFER, efbWantStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g_efbDepthTex, 0));
     } else {
         if (!g_efbDepthRb) G(glGenRenderbuffers(1, &g_efbDepthRb));
         G(glBindRenderbuffer(GL_RENDERBUFFER, g_efbDepthRb));
-        G(glRenderbufferStorage(GL_RENDERBUFFER, g_hasDepth24 ? GL_DEPTH_COMPONENT24_OES : GL_DEPTH_COMPONENT16, w, h));
-        G(glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_efbDepthRb));
+        G(glRenderbufferStorage(GL_RENDERBUFFER, efbWantStencil ? GL_DEPTH24_STENCIL8 : (g_hasDepth24 ? GL_DEPTH_COMPONENT24_OES : GL_DEPTH_COMPONENT16), w, h));
+        G(glFramebufferRenderbuffer(GL_FRAMEBUFFER, efbWantStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_efbDepthRb));
     }
     const GLenum st = G(glCheckFramebufferStatus(GL_FRAMEBUFFER));
     if (st != GL_FRAMEBUFFER_COMPLETE) VGX_ERR("EFB framebuffer incomplete: 0x%X\n", st);
@@ -2417,7 +2620,14 @@ bool CreateTarget(int forceW = 0, int forceH = 0) {
     SetClearDepth(1.0f);
     TouchTarget(OP_CLEAR_FULLDEPTH);
     CenClear(SITE_EFB_NEW, true, true, true, false);
-    G(glClear(HostAliasClearBits()));
+    GLbitfield clearMask = HostAliasClearBits();
+    if (efbWantStencil) {
+        G(glClearStencil(0));
+        G(glStencilMask(0xFF));
+        clearMask |= GL_STENCIL_BUFFER_BIT;
+    }
+    G(glClear(clearMask));
+    if (efbWantStencil) g_svolSceneStencilClean = true;
     ++C.clears;
     ++g_cc.efbMade;
     ResTrace("efb-target", 0, g_efbW, g_efbH, w, h, g_efbSamples);
@@ -2495,7 +2705,7 @@ void EfbDrop(EfbSlot& k) {
     ++g_cc.efbDropped;
     if (S.fbo == k.fbo) { G(glBindFramebuffer(GL_FRAMEBUFFER, 0)); S.fbo = 0; g_fbDirty = true; }
     if (g_inUseFbo == k.fbo) g_inUseFbo = ~0u;
-    if (k.color) { GLuint t = k.color; G(glDeleteTextures(1, &t)); ForgetTex(t); }
+    if (k.color) DeleteEfbColor(k.color);
     if (k.depthTex) HostDepthTexDrop(k.depthTex);
     if (k.depthRb) G(glDeleteRenderbuffers(1, &k.depthRb));
     G(glDeleteFramebuffers(1, &k.fbo));
@@ -2544,7 +2754,15 @@ void ClearTargetDepth() {
     SetClearDepth(1.0f);
     TouchTarget(OP_CLEAR_FULLDEPTH);
     CenClear(SITE_TARGET, true, true, true, false);
-    G(glClear(HostAliasClearBits()));
+    GLbitfield clearMask = HostAliasClearBits();
+    const bool efbHasStencil = SvolStencilOn() && g_efbSamples == 1;
+    if (efbHasStencil) {
+        G(glClearStencil(0));
+        G(glStencilMask(0xFF));
+        clearMask |= GL_STENCIL_BUFFER_BIT;
+    }
+    G(glClear(clearMask));
+    if (efbHasStencil) g_svolSceneStencilClean = true;
     ++C.clears;
 }
 
@@ -7937,14 +8155,14 @@ void DrawOne(const CmdBuf& buf, const DrawRec& r) {
         const uint8_t dcl = gd13::DrawClass(r.rs, dfs && dfs->cAlphaOn);
         if (dcl & g_gd.drop) { const int di = dcl == gd13::DC_T ? 0 : (dcl == gd13::DC_B ? 1 : 2); ++g_gd.dropped[di]; g_gd.droppedV[di] += r.vtxCount; return; }
     }
-    if (PxNoopOn() && PxNoopDraw(r.rs)) { ++C.pxNoop; return; }   // (MSC_VGX_PX_NOOP: writes nothing)
-    if (!g_drawReplay && DeadDrawOn() && DeadDraw(buf, r)) { if (!g_czPre) FxCountDead(); return; }
+    if (!g_svolStencilActive && PxNoopOn() && PxNoopDraw(r.rs)) { ++C.pxNoop; return; }   // (MSC_VGX_PX_NOOP: writes nothing; stencil volume writes S8)
+    if (!g_svolStencilActive && !g_drawReplay && DeadDrawOn() && DeadDraw(buf, r)) { if (!g_czPre) FxCountDead(); return; }
     // 1.3 MSC_VGX_ASYNC_SHADERS: only a colour draw of the main scene that no later copy of this frame reads may be left out while its shader compiles
     vgx::async::DrawClass dc;
     dc.inPass = g_inPass;
     dc.fxTarget = g_fxOpen;
-    dc.writesColor = r.rs.colorWrite || r.rs.alphaWrite;
-    dc.copyLater = g_rt.cmd < asyncsh::St().lastCopyTexCmd;
+    dc.writesColor = r.rs.colorWrite || r.rs.alphaWrite || g_svolStencilActive;
+    dc.copyLater = g_svolStencilActive || (g_rt.cmd < asyncsh::St().lastCopyTexCmd);
     dc.warmup = g_czPre || g_czUse;
     asyncsh::St().skippableDraw = vgx::async::Skippable(dc);
     uint16_t fsUse = r.fsId;
@@ -9031,6 +9249,130 @@ void DrawQuad(GLuint srcTex, float rx, float ry, float rw, float rh, const float
     G(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
 }
 
+// v2.1 Domino #1 (MSC_VGX_STENCIL_SVOL): 2-instruction constant-color quad used for both
+// hardware stencil-tested ShadowVolumeBlend and MASK_KEEP-safe stencil zeroing.
+bool EnsureSvolProgram() {
+    if (g_svolProg) return true;
+    static const char* vs =
+        "attribute vec4 a_pos;\n"
+        "void main() { gl_Position = vec4(a_pos.xy, 0.0, 1.0); }\n";
+    static const char* fs =
+        "precision mediump float;\n"
+        "uniform vec4 u_col;\n"
+        "void main() { gl_FragColor = u_col; }\n";
+    const GLuint v = Compile(GL_VERTEX_SHADER, vs, "svol vertex"), f = Compile(GL_FRAGMENT_SHADER, fs, "svol fragment");
+    if (!v || !f) {
+        if (v) G(glDeleteShader(v));
+        if (f) G(glDeleteShader(f));
+        return false;
+    }
+    g_svolProg = G(glCreateProgram());
+    if (!g_svolProg || g_svolProg == 0xFFFFFFFFu) {
+        g_svolProg = 0;
+        G(glDeleteShader(v));
+        G(glDeleteShader(f));
+        return false;
+    }
+    G(glAttachShader(g_svolProg, v));
+    G(glAttachShader(g_svolProg, f));
+    G(glBindAttribLocation(g_svolProg, AT_POS, "a_pos"));
+    G(glLinkProgram(g_svolProg));
+    G(glDeleteShader(v));
+    G(glDeleteShader(f));
+    GLint ok = 0;
+    G(glGetProgramiv(g_svolProg, GL_LINK_STATUS, &ok));
+    if (!ok) { G(glDeleteProgram(g_svolProg)); g_svolProg = 0; return false; }
+    UseProgram(g_svolProg);
+    g_svolColLoc = G(glGetUniformLocation(g_svolProg, "u_col"));
+    return true;
+}
+
+void SvolBindQuadVbo() {
+    if (S.layoutVbo != g_quadVbo) {
+        ++C.layoutChanges;
+        BindArrayBuf(g_quadVbo);
+        for (int a = 1; a < AT_COUNT; ++a)
+            if (S.attrEnabled & (1u << a)) {
+                G(glDisableVertexAttribArray(static_cast<GLuint>(a)));
+                S.attrEnabled &= ~(1u << a);
+                S.attrConstSet &= ~(1u << a);
+                ++C.attrToggles;
+            }
+        if (!(S.attrEnabled & 1u)) { G(glEnableVertexAttribArray(AT_POS)); S.attrEnabled |= 1u; ++C.attrToggles; }
+        G(glVertexAttribPointer(AT_POS, 2, GL_FLOAT, GL_FALSE, 0, nullptr));
+        ++C.attrPointers;
+        S.layoutVbo = g_quadVbo;
+        S.layoutMask = 0;
+        S.layoutBase = 0;
+    }
+}
+
+void SvolZeroStencilQuad() {
+    if (!EnsureSvolProgram()) return;
+    SetViewport(0, 0, g_rtW, g_rtH);
+    SetScissor(false);
+    SetDepthTest(false);
+    SetDepthMask(false);
+    SetCull(CULL_NONE);
+    SetBlendOff();
+    SetColorMask(false, false);
+    G(glEnable(GL_STENCIL_TEST));
+    G(glStencilMask(0xFF));
+    G(glStencilFunc(GL_ALWAYS, 0, 0xFF));
+    G(glStencilOp(GL_REPLACE, GL_REPLACE, GL_REPLACE));
+    UseProgram(g_svolProg);
+    G(glUniform4f(g_svolColLoc, 0.0f, 0.0f, 0.0f, 0.0f));
+    g_uniDirtyV = g_uniDirtyF = false;
+    SvolBindQuadVbo();
+    TouchTarget(OP_DRAW);
+    G(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
+    g_svolSceneStencilClean = true;
+    g_rsValid = false;
+}
+
+void SvolDrawBlendQuad(const RenderState& rs, const float col[4]) {
+    if (!EnsureSvolProgram()) {
+        G(glDisable(GL_STENCIL_TEST));
+        G(glStencilMask(0xFF));
+        g_svolStencilActive = false;
+        return;
+    }
+    const float sx = CurScaleX(), sy = CurScaleY();
+    int x0 = Rnd(rs.scX * sx), y0 = Rnd(rs.scY * sy), x1 = Rnd((rs.scX + rs.scW) * sx), y1 = Rnd((rs.scY + rs.scH) * sy);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > g_rtW) x1 = g_rtW;
+    if (y1 > g_rtH) y1 = g_rtH;
+    if (x1 <= x0 || y1 <= y0) {
+        G(glDisable(GL_STENCIL_TEST));
+        G(glStencilMask(0xFF));
+        g_svolStencilActive = false;
+        return;
+    }
+    if (x0 == 0 && y0 == 0 && x1 == g_rtW && y1 == g_rtH) SetScissor(false);
+    else SetScissor(true, x0, y0, x1 - x0, y1 - y0);
+    SetViewport(Rnd(rs.vpX * sx), Rnd(rs.vpY * sy), Rnd(rs.vpW * sx), Rnd(rs.vpH * sy));
+    SetDepthTest(false);
+    SetDepthMask(false);
+    SetCull(CULL_NONE);
+    SetBlend(GL_FUNC_ADD, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    SetColorMask(true, rs.alphaWrite != 0);
+    G(glEnable(GL_STENCIL_TEST));
+    G(glStencilMask(0x00));
+    G(glStencilFunc(GL_NOTEQUAL, 0, 0xFF));
+    G(glStencilOp(GL_KEEP, GL_KEEP, GL_KEEP));
+    UseProgram(g_svolProg);
+    G(glUniform4f(g_svolColLoc, col[0], col[1], col[2], col[3]));
+    g_uniDirtyV = g_uniDirtyF = false;
+    SvolBindQuadVbo();
+    TouchTarget(OP_DRAW);
+    G(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
+    G(glDisable(GL_STENCIL_TEST));
+    G(glStencilMask(0xFF));
+    g_svolStencilActive = false;
+    g_rsValid = false;
+}
+
 // ---------------------------------------------------------------- picture scaling (LOOK, wave 5)
 // DrawPicture (vgx_cmd.h): the display copy to the screen through one of three fragment
 // programs, made when first asked for. The vertex program is the copy program's: a position-only
@@ -9621,10 +9963,18 @@ void ClearNow(const ClearSpec& c0, const EfbRect& r) {
         mask |= GL_DEPTH_BUFFER_BIT;
     }
     if (mask) {
-        TouchTarget((c.depth && S.scissorOn == 0) ? OP_CLEAR_FULLDEPTH : OP_CLEAR);
+        const bool wholeDepth = c.depth && S.scissorOn == 0;
+        const bool clearStencil = wholeDepth && SvolStencilOn() && g_efbSamples == 1;
+        if (clearStencil) {
+            G(glClearStencil(0));
+            G(glStencilMask(0xFF));
+            mask |= GL_STENCIL_BUFFER_BIT;
+        }
+        TouchTarget(wholeDepth ? OP_CLEAR_FULLDEPTH : OP_CLEAR);
         CenClear(SITE_COPYCLR, colorByClear, colorByClear, c.depth, false);
         mask = HostAliasFrameMask(mask);
         G(glClear(mask));
+        if (clearStencil) g_svolSceneStencilClean = true;
         ++C.clears;
     }
 }
@@ -11242,6 +11592,8 @@ void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLeve
     if (comp && any2 && !memberRuns.empty()) {
         double fill = 0.0;
         bool known = true;
+        std::vector<double> runPx;
+        runPx.reserve(memberRuns.size());
         {   // (every buffer: the runs are a few packets of an emitter each, and a fill that changes by the frame - an item's explosion begins - must not be judged by an old one)
             double px = 0.0;
             const bool boxes = FxBoxEnabled();
@@ -11251,6 +11603,7 @@ void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLeve
                 bx.b = r.end;
                 const double v = boxes ? runPixBox(r.start, r.end, bx) : runPixels(r.start, r.end);
                 if (boxes) g_fxBoxes.push_back(bx);
+                runPx.push_back(v);
                 if (v < 0.0) { known = false; if (!boxes) break; continue; }
                 px += v;
             }
@@ -11306,8 +11659,54 @@ void FxDecide(const CmdBuf& buf, const DrawRec* drawRecs, bool mega, int dynLeve
             }
             if (all) share = std::min(1.0, area / (static_cast<double>(g_efbW) * g_efbH));
         }
-        if (!mega && !g_fxAlways && known && fxcomp::Cost(fill, div, share) >= fill) any2 = false;
-        else g_fxDivBuf = div;
+        // v2.1 (Carbon #3.1, MSC_FX_PER_RUN_GATE): each FxRun pays its own BeginFx/EndFx pair (2 EFB scene breaks + depth copy + composite).
+        // Prune individual runs that don't clear profit on their own (e.g. Pipeline Central's cheap secondary Split #2) so they stay crisp full-res in-scene.
+        static const int perRunGate = static_cast<int>(EnvInt("MSC_FX_PER_RUN_GATE", 1));
+        static const double breakPenalty = static_cast<double>(EnvInt("MSC_FX_BREAK_PENALTY", 40)) / 100.0;
+        if (perRunGate && !mega && !g_fxAlways && known && runPx.size() == memberRuns.size()) {
+            const bool boxes = FxBoxEnabled() && g_fxBoxes.size() == memberRuns.size();
+            std::vector<FxBox> keptBoxes;
+            double keptPx = 0.0;
+            double keptArea = 0.0;
+            bool allBoxesKnown = boxes;
+            int keptRuns = 0;
+            for (size_t ri = 0; ri < memberRuns.size(); ++ri) {
+                const double rFill = runPx[ri] / (640.0 * 448.0);
+                double rShare = 1.0;
+                if (boxes && g_fxBoxes[ri].known) {
+                    const double pad = 3.0 * div + 2.0;
+                    const double bw = std::min<double>(g_fxBoxes[ri].x1 - g_fxBoxes[ri].x0 + 2.0 * pad, g_efbW);
+                    const double bh = std::min<double>(g_fxBoxes[ri].y1 - g_fxBoxes[ri].y0 + 2.0 * pad, g_efbH);
+                    rShare = std::min(1.0, (bw * bh) / (static_cast<double>(g_efbW) * g_efbH));
+                }
+                const double rCost = fxcomp::Cost(rFill, div, rShare) + breakPenalty;
+                if (rCost >= rFill) {
+                    for (int k = memberRuns[ri].start; k < memberRuns[ri].end; ++k) g_fxCmd[static_cast<size_t>(k)] = 0;
+                } else {
+                    keptPx += runPx[ri];
+                    ++keptRuns;
+                    if (boxes) {
+                        keptBoxes.push_back(g_fxBoxes[ri]);
+                        if (!g_fxBoxes[ri].known) allBoxesKnown = false;
+                        else {
+                            const double pad = 3.0 * div + 2.0;
+                            const double bw = std::min<double>(g_fxBoxes[ri].x1 - g_fxBoxes[ri].x0 + 2.0 * pad, g_efbW);
+                            const double bh = std::min<double>(g_fxBoxes[ri].y1 - g_fxBoxes[ri].y0 + 2.0 * pad, g_efbH);
+                            keptArea += bw * bh;
+                        }
+                    }
+                }
+            }
+            if (boxes) g_fxBoxes.swap(keptBoxes);
+            if (keptRuns == 0) {
+                any2 = false;
+            } else {
+                fill = keptPx / (640.0 * 448.0);
+                share = (boxes && allBoxesKnown && !g_fxBoxes.empty()) ? std::min(1.0, keptArea / (static_cast<double>(g_efbW) * g_efbH)) : 1.0;
+            }
+        }
+        if (any2 && !mega && !g_fxAlways && known && fxcomp::Cost(fill, div, share) >= fill) any2 = false;
+        else if (any2) g_fxDivBuf = div;
     }
     if (stat && !replay && any2) {
         ++st.bufsCand;
@@ -11702,9 +12101,12 @@ bool CellClearTry(const CmdBuf& buf, size_t cmd, const PassCmd& p) {
     rects.push_back(me);
     // the run of cells after this one: passes into the same atlas with the same values, and the commands of those passes
     bool open = true;
+    bool hitMoreSameAtlas = false;
+    bool hitCellCap = false;
     uint32_t directTex = p.directTex;
     const size_t n = buf.cmds.size();
-    for (size_t k = cmd + 1; k < n && static_cast<int>(rects.size()) < kCellMax; ++k) {
+    for (size_t k = cmd + 1; k < n; ++k) {
+        if (static_cast<int>(rects.size()) >= kCellMax) { hitCellCap = true; break; }
         const Cmd& c = buf.cmds[k];
         bool stop = false;
         switch (c.type) {
@@ -11725,12 +12127,19 @@ bool CellClearTry(const CmdBuf& buf, size_t cmd, const PassCmd& p) {
         }
         case CMD_PASS_BEGIN: {
             const PassCmd& q = buf.passes[c.arg];
-            if (open || q.atlasTex != p.atlasTex || q.atlasW != p.atlasW || q.atlasH != p.atlasH || std::memcmp(q.rgba, p.rgba, sizeof q.rgba) != 0 || q.z != p.z) { stop = true; break; }
+            if (q.atlasTex == p.atlasTex) {
+                if (open || q.atlasW != p.atlasW || q.atlasH != p.atlasH || std::memcmp(q.rgba, p.rgba, sizeof q.rgba) != 0 || q.z != p.z) { hitMoreSameAtlas = true; stop = true; break; }
+            } else {
+                // Carbon #2: if another atlas's BeginPass fails early without rebinding S.fbo, a later pass to p.atlasTex could stay in this scene.
+                hitMoreSameAtlas = true;
+                stop = true;
+                break;
+            }
             CellRect r;
             int aw2 = 0, ah2 = 0;
-            if (!CellRectOf(q, &aw2, &ah2, &r) || aw2 != aw || ah2 != ah) { stop = true; break; }
+            if (!CellRectOf(q, &aw2, &ah2, &r) || aw2 != aw || ah2 != ah) { hitMoreSameAtlas = true; stop = true; break; }
             for (const CellRect& o : rects)
-                if (r.x0 < o.x1 && o.x0 < r.x1 && r.y0 < o.y1 && o.y0 < r.y1) stop = true;
+                if (r.x0 < o.x1 && o.x0 < r.x1 && r.y0 < o.y1 && o.y0 < r.y1) { hitMoreSameAtlas = true; stop = true; }
             if (stop) break;
             r.cmd = static_cast<int>(k);
             rects.push_back(r);
@@ -11751,6 +12160,20 @@ bool CellClearTry(const CmdBuf& buf, size_t cmd, const PassCmd& p) {
     }
     if (static_cast<int>(rects.size()) < (minCells < 1 ? 1 : minCells)) return false;
     if (!EnsureCellProgram()) return false;
+#ifdef __VGX_VITA__
+    // v2.1 Domino #7 (Galaxy 0028 VP26_VALID_REGION): when starting a fresh atlas scene whose entire draw run is contained in
+    // rects (no later pass touches this atlas in the same scene), restrict GXM tile load/store to (0,0)-(maxX1-1, maxY1-1).
+    static const bool atlasVr = EnvInt("MSC_VGX_ATLAS_VALID_REGION", 1) != 0;
+    if (atlasVr && vglSetNextSceneValidRegion && !hitMoreSameAtlas && !hitCellCap && (S.fbo != g_inUseFbo || g_fbDirty)) {
+        int maxX = 0, maxY = 0;
+        for (const CellRect& r : rects) {
+            if (r.x1 > maxX) maxX = r.x1;
+            if (r.y1 > maxY) maxY = r.y1;
+        }
+        if (maxX > 0 && maxY > 0 && ((maxX | 31) < aw - 1 || (maxY | 31) < ah - 1))
+            vglSetNextSceneValidRegion(maxX - 1, maxY - 1);
+    }
+#endif
     // the batch: one draw of all the rectangles
     SetViewport(0, 0, aw, ah);
     SetScissor(false);
@@ -12481,6 +12904,7 @@ void InplaceScan(const CmdBuf& buf, const DrawRec* drawRecs) {
     };
     const int n = static_cast<int>(buf.cmds.size());
     for (int i = 0; i < n; ++i) {
+        if (g_svol.active && i == g_svol.copyCmd) continue;   // v2.1 Domino #1: copy eliminated by HW stencil
         if (buf.cmds[static_cast<size_t>(i)].type != CMD_COPY_TEX) continue;
         const CopyTexCmd& c = vgx::copyguard::At(buf, buf.cmds[static_cast<size_t>(i)].arg);
         if (c.src.x != 0 || c.src.y != 0 || c.src.w != g_efbW || c.src.h != g_efbH || c.dstW != g_efbW || c.dstH != g_efbH) continue;
@@ -12602,8 +13026,9 @@ bool EfbSwapRefused(const char* why, const CopyTexCmd& c) {
 }
 bool EfbSwap(const CopyTexCmd& c) {
 #ifdef __VGX_VITA__
-    // Do not leak the tiled attachment into the general copy/readback pool.
+    // Do not leak the tiled attachment or direct-display ring into the general copy/readback pool.
     if (g_nativeTileColor && g_nativeTileColor == g_efbColor) return false;
+    if (dd::IsRingTex(g_efbColor)) return false;
 #endif
     const bool viaNext = !c.clear.enable && !WarbleHalf() && std::find(g_swapNext.begin(), g_swapNext.end(), &c) != g_swapNext.end();   // (MSC_VGX_EFBSWAP_NEXT: the next command is a clear of the whole target)
     if (!(EfbSwapOn() || viaNext) || g_inPass || g_pass >= 0 || g_skipDraws || g_fxOpen) return false;
@@ -12780,6 +13205,7 @@ void RtScan(const CmdBuf& buf, const DrawRec* drawRecs) {
             break;
         }
         case CMD_COPY_TEX: {
+            if (g_svol.active && i == g_svol.copyCmd) break;   // v2.1 Domino #1: HW stencil eliminates this EFB split
             const CopyTexCmd& ct = vgx::copyguard::At(buf, c.arg);
             if (ct.skip) {
                 if (ct.fromPass) inPass = false;
@@ -12858,6 +13284,7 @@ void MaskFullScan(const CmdBuf& buf, const DrawRec* drawRecs, bool bgActive) {
         const Cmd& c = buf.cmds[static_cast<size_t>(i)];
         switch (c.type) {
         case CMD_DRAW: {
+            if (g_svol.active && i >= g_svol.firstVolCmd && i <= g_svol.lastVolCmd) break;   // v2.1 Domino #1: writes S8 stencil only, never reads/writes EFB alpha
             const DrawRec& dr = drawRecs[c.arg];
             if (!inPass && !FxCmd(i)) {
 #if VGX_MASKFULL_BREAK == 1 || VGX_MASKFULL_BREAK == 3
@@ -12877,6 +13304,7 @@ void MaskFullScan(const CmdBuf& buf, const DrawRec* drawRecs, bool bgActive) {
             break;
         }
         case CMD_COPY_TEX: {
+            if (g_svol.active && i == g_svol.copyCmd) break;   // v2.1 Domino #1: shadowvolume alpha copy eliminated -> unlocks MASKFULL HSR
             const CopyTexCmd& ct = vgx::copyguard::At(buf, c.arg);
             const bool readsEfb = !ct.skip && !ct.srcTex && !ct.depth && !(ct.fromPass && inPass);
 #if VGX_MASKFULL_BREAK == 2 || VGX_MASKFULL_BREAK == 3
@@ -13296,6 +13724,9 @@ void CopyDispImpl(const CopyDispCmd& c) {
         if (y + h > g_rtH) h = g_rtH - y;
         BindFbo(g_efbFbo);
         if (w > 0 && h > 0 && g_presentHook) {
+            dd::g_ring.clearWhole = c.clear.enable && c.clear.color && c.clear.alpha && RtWholeRect(c.src);
+            dd::g_ring.offered = false;
+            dd::g_ring.flipped = false;
             g_presentHook(g_efbFbo, x, y, w, h);
             // Whatever the hook did to the context: nothing cached is trusted any more,
             // and the EFB is the target again.
@@ -13303,6 +13734,14 @@ void CopyDispImpl(const CopyDispCmd& c) {
             g_rsValid = false;
             g_inUseFbo = ~0u; // (the host presented: a new scene whatever comes next)
             BindFbo(g_efbFbo);
+            if (dd::g_ring.flipped && dd::g_ring.count >= 4) {
+                dd::g_ring.cur = (dd::g_ring.cur + 1) % dd::g_ring.count;
+                g_efbColor = dd::g_ring.tex[dd::g_ring.cur];
+                AttachColor(g_efbColor);
+                ++dd::g_ring.rotations;
+            }
+            dd::g_ring.offered = false;
+            dd::g_ring.flipped = false;
         }
         if (w > 0 && h > 0 && g_capture && g_screenW > 0) {
             // MSC_VGX_SCREEN: the picture as the screen would show it (DrawPicture), read back top row first.
@@ -13602,9 +14041,16 @@ bool Init(int renderWidth, int renderHeight) {
     // The display stays linear. Raw EFB shots and capture sessions need
     // linear guest memory too, regardless of the selected picture mode.
     g_nativeTileColor = 0;
-    g_tileNative = EnvInt("MSC_VGX_EFB_TILE", 0) == 1 && !std::getenv("MSC_VITA_SHOT") &&
+    g_tileNative = dd::Mode() == 0 && EnvInt("MSC_VGX_EFB_TILE", 0) == 1 && !std::getenv("MSC_VITA_SHOT") &&
                    !std::getenv("MSC_VGX_CAPTURE") && !std::getenv("MSC_DUMP_DIR") &&
                    !std::getenv("MSC_VGX_SCREEN") && !std::getenv("MSC_VGX_TEXDUMP");
+    if (dd::Mode() == 1)
+        std::fprintf(stderr, "[direct-display] MSC_VGX_DIRECT_DISPLAY=1 (api=%d, ring=%d): 960x544 x1 EFB stays linear for direct flip\n", dd::Api() ? 1 : 0, dd::WantRingCount());
+    const bool tiledDepth = EnvInt("MSC_VGX_TILED_DEPTH", 1) != 0;
+    if (vglSetTiledOffscreenDepth) {
+        vglSetTiledOffscreenDepth(tiledDepth ? 1 : 0);
+        if (tiledDepth) std::fprintf(stderr, "[vgx] MSC_VGX_TILED_DEPTH=1: non-sampled 32x32-aligned offscreen FBO depth surfaces use tiled layout\n");
+    }
     g_tiledRt = EnvInt("MSC_VGX_TILED_RT", 0) != 0;
     const int tiledMode = EnvInt("MSC_VGX_TILED_RT", 0) == 2 ? 2 : 1;
     if (g_tiledRt && (!vglSetTiledTargets || !vglTexMakeTiledTarget)) { g_tiledRt = false; std::fprintf(stderr, "[vgx] MSC_VGX_TILED_RT: this vitaGL has no tiled targets (patch 0057): off\n"); }
@@ -14538,7 +14984,7 @@ bool EfbPrewarm(int w, int h, int samples) {
     const EfbSlot made{g_rtW, g_rtH, g_efbSamples, g_efbFbo, g_efbColor, g_efbDepthRb, g_efbDepthTex, g_poolPresents};
     g_wantSamples = wantSave;
     if (!ok) {   // (CreateTarget made the new objects: drop them)
-        if (g_efbColor) { GLuint t = g_efbColor; G(glDeleteTextures(1, &t)); ForgetTex(t); }
+        if (g_efbColor) DeleteEfbColor(g_efbColor);
         if (g_efbDepthTex) HostDepthTexDrop(g_efbDepthTex);
         if (g_efbDepthRb) G(glDeleteRenderbuffers(1, &g_efbDepthRb));
         if (g_efbFbo) { if (g_inUseFbo == g_efbFbo) g_inUseFbo = ~0u; G(glDeleteFramebuffers(1, &g_efbFbo)); }
@@ -14674,7 +15120,7 @@ bool FxaaWarmDraw(int samples) {
         if (!ks.fbo) { ks = made; ++g_fxaaWarmKept; }
     } else {
         // CreateTarget failed: nothing was drawn into what it made, so these can go at once (the failure branch of EfbPrewarm)
-        if (g_efbColor) { GLuint t = g_efbColor; G(glDeleteTextures(1, &t)); ForgetTex(t); }
+        if (g_efbColor) DeleteEfbColor(g_efbColor);
         if (g_efbDepthTex) HostDepthTexDrop(g_efbDepthTex);
         if (g_efbDepthRb) G(glDeleteRenderbuffers(1, &g_efbDepthRb));
         if (g_efbFbo) { if (g_inUseFbo == g_efbFbo) g_inUseFbo = ~0u; G(glDeleteFramebuffers(1, &g_efbFbo)); }
@@ -16172,6 +16618,7 @@ void DynApplyRenderSize(int fw, int prevLevel, int prevFixedW, int prevFixedH) {
         EfbSlot hit{};
         if (EfbTake(w, h, g_wantSamples, hit)) {
             g_efbFbo = hit.fbo; g_efbColor = hit.color; g_efbDepthRb = hit.depthRb; g_efbDepthTex = hit.depthTex;
+            if (dd::IsRingTex(g_efbColor)) dd::SyncCur(g_efbColor);
             g_rtW = hit.w; g_rtH = hit.h;
             g_efbSamples = hit.samples;
             EfbMsEnsure();
@@ -16185,7 +16632,7 @@ void DynApplyRenderSize(int fw, int prevLevel, int prevFixedW, int prevFixedH) {
             ThrashMade(w, h);
             created = CreateTarget();
             if (!created) {   // (CreateTarget made the new objects: drop them, and back to the old ones)
-                if (g_efbColor) { GLuint t = g_efbColor; G(glDeleteTextures(1, &t)); ForgetTex(t); }
+                if (g_efbColor) DeleteEfbColor(g_efbColor);
                 if (g_efbDepthTex) HostDepthTexDrop(g_efbDepthTex);
                 if (g_efbDepthRb) G(glDeleteRenderbuffers(1, &g_efbDepthRb));
                 if (g_efbFbo) { if (g_inUseFbo == g_efbFbo) g_inUseFbo = ~0u; G(glDeleteFramebuffers(1, &g_efbFbo)); }
@@ -16198,6 +16645,8 @@ void DynApplyRenderSize(int fw, int prevLevel, int prevFixedW, int prevFixedH) {
         }
         if (created) { EfbKeep(cur); keptOld = true; }
     } else {
+        // Carbon #2: detach oldColor from dd::g_ring before CreateTarget so oldColor stays alive for DrawQuad below (no UAF/double-free).
+        if (oldColor && dd::IsRingTex(oldColor)) dd::DestroyRing(oldColor);
         bool haveName = true;
         if (oldColor && g_efbFbo) {
             GLuint fresh = 0;
@@ -16214,9 +16663,7 @@ void DynApplyRenderSize(int fw, int prevLevel, int prevFixedW, int prevFixedH) {
     if (!created && !keptOld) {
         // no memory for the new size: keep the old target and go back to the level of its size
         if (oldColor && g_efbColor != oldColor) {
-            GLuint dead = g_efbColor;
-            G(glDeleteTextures(1, &dead));
-            ForgetTex(dead);
+            DeleteEfbColor(g_efbColor);
             g_efbColor = oldColor;
         }
         g_wantSamples = g_efbSamples;
@@ -16242,10 +16689,8 @@ void DynApplyRenderSize(int fw, int prevLevel, int prevFixedW, int prevFixedH) {
         DrawQuad(oldColor, 0.0f, 0.0f, 1.0f, 1.0f, kIdentity, kZero);
         ++C.copyQuads;
         if (!keptOld) {
-            GLuint dead = oldColor;
-            G(glDeleteTextures(1, &dead));
+            DeleteEfbColor(oldColor);
             ++C.texDeletes;
-            ForgetTex(dead);
         }
     }
     g_rsValid = false;
@@ -17684,9 +18129,20 @@ void ExecuteEx(const CmdBuf& buf, const ExecOpts& opts) {
     if (g_megaSharpBuf && !replay) g_megaSharpBufs.fetch_add(1, std::memory_order_relaxed);
     FxDecide(buf, drawRecs, g_dyn.mega, g_dyn.level, replay);
     beph::Pre(beph::P_FXD);
+    // v2.1 Domino #1 (MSC_VGX_STENCIL_SVOL): hardware 8-bit S8 stencil shadow volume pre-scan (before ShqScan, RtScan, InplaceScan, MaskFullScan).
+    g_svol = svol::Plan{};
+    g_svolStencilActive = false;
+    if (SvolStencilOn() && g_efbSamples == 1 && !g_hidden && !g_skipDraws && EnsureSvolProgram()) {
+        if (svol::PlanBuffer(buf, drawRecs, g_efbW, g_efbH, true, g_svol)) {
+            ++g_svolFramesUsed;
+            if (g_svolFramesUsed == 1)
+                std::fprintf(stderr, "[svol-stencil] active: %d vol draws -> HW DF32M_S8 stencil (skipping EFB split copy, ShqScan, unlocking MASKFULL)\n", g_svol.volDraws);
+        }
+    }
     if (static const bool kindLog = std::getenv("MSC_VGX_KINDLOG") != nullptr; kindLog && !replay)   // (diagnostic, trade9: the renderer's own scene kind of every picture: the label of the held-scene hash proof)
         std::fprintf(stderr, "[kind] f%llu %d\n", static_cast<unsigned long long>(buf.frame), static_cast<int>(lock60::KindOf(buf.scene & 3, g_dyn.mega, HeavyStadium())));
-    ShqScan(buf, drawRecs, vtxBase); // (W12 FILL)
+    if (g_svol.active) { g_shq.clear(); g_alp = AlphaLedger{}; }
+    else ShqScan(buf, drawRecs, vtxBase); // (W12 FILL)
     beph::Pre(beph::P_SHQ);
     if (!replay) BackScanHash(buf, vtxBase);   // (MSC_VGX_BEHASH, diagnostics)
     if (!replay) AtCensus(buf, drawRecs);   // (MSC_VGX_ATCENSUS, diagnostics)
@@ -17711,6 +18167,11 @@ void ExecuteEx(const CmdBuf& buf, const ExecOpts& opts) {
     }
     // 1.3 MSC_BG30 (vgx_bg30.h): the background prefix and its capture, or the light picture's re-projection; the capture ends an EFB scene
     if (bg30::Plan(buf, drawRecs, replay) != 0 && bg30::g.capAt >= 0 && RtMode() > 0) bg30::RtBreakAt(bg30::g.capAt);
+    // Carbon #2: if bg30 injected an EFB break before shadow volumes, force explicit stencil zeroing; if it breaks inside [firstVolCmd, blendCmd], fall back cleanly.
+    if (g_svol.active && bg30::g.kind != 0) {
+        if (bg30::g.capAt >= g_svol.firstVolCmd && bg30::g.capAt <= g_svol.blendCmd) g_svol = svol::Plan{};
+        else g_svol.needPreClear = true;
+    }
     g_hud.planStart = -1;
     if (HudNativeOn() && g_presentSplit && g_presentFinish && !g_capture && !g_hidden && !g_skipDraws) {
         const HudPlan hp = PlanHudRun(buf.cmds.data(), buf.cmds.size(), drawRecs, buf.copyTex.data(), g_efbW, g_efbH, HudNativeLayer());
@@ -17756,6 +18217,7 @@ void ExecuteEx(const CmdBuf& buf, const ExecOpts& opts) {
     asyncsh::St().lastCopyTexCmd = -1;
     for (size_t i = buf.cmds.size(); i-- > 0;)
         if (buf.cmds[i].type == CMD_COPY_TEX) {
+            if (g_svol.active && static_cast<int>(i) == g_svol.copyCmd) continue;
             const CopyTexCmd& ct = vgx::copyguard::At(buf, buf.cmds[i].arg);
             if (ct.skip || ct.fromPass || ct.fill || ct.srcTex) continue;
 #if defined(VGX_ASYNC_BREAK) && VGX_ASYNC_BREAK == 5
@@ -17872,6 +18334,37 @@ void ExecuteEx(const CmdBuf& buf, const ExecOpts& opts) {
         switch (c.type) {
         case CMD_DRAW: {
             const DrawRec& dr = drawRecs[c.arg];
+            // v2.1 Domino #1 (MSC_VGX_STENCIL_SVOL): hardware S8 stencil shadow volume pass + stencil-tested solid blend quad.
+            if (g_svol.active && g_rt.cmd >= g_svol.firstVolCmd && g_rt.cmd <= g_svol.lastVolCmd) {
+                flushPend();
+                prevDraw = nullptr;
+                if (g_rt.cmd == g_svol.firstVolCmd) {
+                    FlushClears();
+                    if (S.fbo != g_efbFbo) BindFbo(g_efbFbo);
+                    const bool openOnEfb = (S.fbo == g_inUseFbo && !g_fbDirty);
+                    const bool freshNoLoad = !g_svol.needPreClear && !openOnEfb && RtMode() > 0 && g_rt.scanned && g_rt.cmd >= 0 && g_rt.cmd < g_rt.n && g_rt.live[g_rt.cmd] == 0;
+                    const bool alreadyClean = !g_svol.needPreClear && openOnEfb && g_svolSceneStencilClean;
+                    if (!(freshNoLoad || alreadyClean)) SvolZeroStencilQuad();
+                }
+                DrawRec volDr = dr;
+                volDr.rs.blend = 0;
+                volDr.rs.colorWrite = 0;
+                volDr.rs.alphaWrite = 0;
+                G(glEnable(GL_STENCIL_TEST));
+                G(glStencilMask(0xFF));
+                G(glStencilFunc(GL_ALWAYS, 0, 0xFF));
+                G(glStencilOp(GL_KEEP, GL_KEEP, dr.rs.blendEq == BE_REVSUB ? GL_DECR : GL_INCR));
+                g_svolStencilActive = true;
+                g_svolSceneStencilClean = false;
+                RtTimedDraw(buf, volDr);
+                break;
+            }
+            if (g_svol.active && g_rt.cmd == g_svol.blendCmd) {
+                flushPend();
+                prevDraw = nullptr;
+                SvolDrawBlendQuad(dr.rs, g_svol.col);
+                break;
+            }
 #if !defined(__VGX_VITA__)
             if (!g_ctClaims.empty() && !replay) CtVerify(buf, g_rt.cmd);   // (W12 CROWDTRIM, MSC_VGX_CROWDTRIM=2)
 #endif
@@ -17971,6 +18464,7 @@ void ExecuteEx(const CmdBuf& buf, const ExecOpts& opts) {
             if (WarmDeferVariant(buf.variants[c.arg], g_rt.cmd)) { FxaaWarmNote(buf.variants[c.arg]); break; }   // (a variant of a queued program is left to first use)
             WarmVariant(buf.variants[c.arg]); FxaaWarmNote(buf.variants[c.arg]); break;
         case CMD_COPY_TEX:
+            if (g_svol.active && g_rt.cmd == g_svol.copyCmd) { ++g_svolCopiesSkipped; break; }   // v2.1 Domino #1: HW stencil eliminates shadowvolume copy & EFB split
             if ((g_huntMask & hunt::COPIES) && !vgx::copyguard::At(buf, c.arg).fromPass && !vgx::copyguard::At(buf, c.arg).srcTex && !vgx::copyguard::At(buf, c.arg).depth && !vgx::copyguard::At(buf, c.arg).skip && g_memoSkipTo != static_cast<size_t>(g_rt.cmd)) { ++hunt::g_dropD[9]; break; }   // (MSC_VGX_HUNT copies: an EFB colour copy that is not made)
             if (g_memoSkipTo == static_cast<size_t>(g_rt.cmd)) { g_memoSkipTo = kNoCmd; MemoSkippedCopy(vgx::copyguard::At(buf, c.arg)); break; }
             CopyTex(vgx::copyguard::At(buf, c.arg));
@@ -18029,6 +18523,12 @@ void ExecuteEx(const CmdBuf& buf, const ExecOpts& opts) {
         }
     }
     flushPend();
+    if (g_svolStencilActive) {
+        G(glDisable(GL_STENCIL_TEST));
+        G(glStencilMask(0xFF));
+        g_svolStencilActive = false;
+        g_rsValid = false;
+    }
     if (g_fxOpen) EndFx();
     FlushClears(); // (MSC_VGX_CLEARDEFER: nothing is left held back at the end of the buffer)
     if (vgx::split17::BufferEnd(g_hud.on)) HudEnd();   // (split17: a buffer never ends with the display standing in for the EFB or a swap held back)
@@ -18244,6 +18744,45 @@ uint32_t DbgExecCmd() { return g_dbgExecCmd.load(std::memory_order_relaxed); }
 bool CaptureRequested() { return g_capture; }
 bool SkipDrawsRequested() { return g_skipDraws; }
 Stats GetStats() { return g_stats; }
+int DirectDisplayMode() { return dd::Mode(); }
+unsigned DirectDisplayOffer(int x, int y, int w, int h, int dx0, int dx1, int screenW, int screenH, bool hostOk) {
+    dd::g_ring.offered = false;
+    dd::g_ring.flipped = false;
+    if (!dd::Enabled()) return 0;
+    ++dd::g_ring.offers;
+#ifdef __VGX_VITA__
+    const uint32_t fails = vglGetSceneBeginFailures();
+    if (!dd::g_ring.baseSet) { dd::g_ring.baseSceneFail = fails; dd::g_ring.baseSet = true; }
+    else if (fails != dd::g_ring.baseSceneFail) {
+        dd::g_ring.off = true;
+        std::fprintf(stderr, "[direct-display] scene-begin failure (%u -> %u): self-disabled\n", dd::g_ring.baseSceneFail, fails);
+        ++dd::g_ring.fallbacks;
+        return 0;
+    }
+    if (!hostOk || g_efbSamples != 1 || g_capture || g_skipDraws || g_hud.on || !dd::g_ring.clearWhole ||
+        PpaaMode() != 0 || (g_huntMask & (hunt::UPSKIP | hunt::UPSCALE)) != 0 ||
+        x != 0 || y != 0 || w != dd::kW || h != dd::kH || g_rtW != dd::kW || g_rtH != dd::kH ||
+        dx0 != 0 || dx1 != screenW || screenW != dd::kW || screenH != dd::kH ||
+        dd::g_ring.count < 4 || !dd::IsRingTex(g_efbColor) || !vglIsDisplayTexture(g_efbColor)) {
+        ++dd::g_ring.fallbacks;
+        return 0;
+    }
+    dd::g_ring.offered = true;
+    return g_efbColor;
+#else
+    (void)x; (void)y; (void)w; (void)h; (void)dx0; (void)dx1; (void)screenW; (void)screenH; (void)hostOk;
+    return 0;
+#endif
+}
+void DirectDisplayResult(bool flipped) {
+    if (flipped && dd::g_ring.offered) {
+        dd::g_ring.flipped = true;
+        ++dd::g_ring.flips;
+    } else if (dd::g_ring.offered) {
+        dd::g_ring.flipped = false;
+        ++dd::g_ring.fallbacks;
+    }
+}
 
 } // namespace vgx::backend
 

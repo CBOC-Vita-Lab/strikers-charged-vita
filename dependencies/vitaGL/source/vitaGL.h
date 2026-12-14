@@ -1611,6 +1611,20 @@ GLboolean vglTileNativeEfb(void); // in-place, no-allocation tiling for a fresh 
 void vglTiledStats(uint32_t *made, uint32_t *refused); // 0057: tiled targets made, glReadPixels from one refused
 GLboolean vglTexIsTiled(void); // 0057: the texture on the active unit is tiled
 void vglFlushStreamArena(void); // 0066: flush cached stream arena before kicking TA mid-scene
+// v2.1: offscreen tiled depth (Galaxy 0047), valid-region scissor tiles (Galaxy 0028), direct-display EFB flip (Galaxy 0030+0032)
+void vglSetTiledOffscreenDepth(GLboolean enable);
+void vglSetFramebufferDepthSampled(GLuint fb, GLboolean sampled);
+GLboolean vglSetNextSceneValidRegion(GLint xMax, GLint yMax);
+uint32_t vglGetValidRegionScenes(void);
+uint32_t vglGetValidRegionRefusals(void);
+uint32_t vglGetSceneBeginFailures(void);
+int vglMakeDisplayTexture(GLuint name);
+int vglIsDisplayTexture(GLuint name);
+int vglSetNextFlip(GLuint name);
+uint32_t vglGetDirectFlips(void);
+uint32_t vglGetDirectRefusals(void);
+uint32_t vglGetDisplayTextures(void);
+uint32_t vglGetDisplayFailure(uint32_t *out);
 
 #ifdef __cplusplus
 }

@@ -694,7 +694,12 @@ int Apply(const char** names, int maxNames) {
                                                   ,{"MSC_VITA_QUEUE_FIXED60", "2"}, {"MSC_HOLD60_WALLSIM", "1"}, {"MSC_VITA_STREAM_CACHED", "1"}, {"MSC_VGX_BEPREFETCH", "2"}
                                                   ,{"MSC_VITA_QUEUE_WAIT", "event"}   // The watcher signals completion; missing events fall back to polling.
                                                   ,{"MSC_SKIN_POSE_PAR", "1"}, {"MSC_SKIN_POSE_PAR_AVOID", "12"}
-                                                  ,{"MSC_VGX_LA88", "2"}, {"MSC_VGX_HSR_PROVEN", "1"}, {"MSC_VGX_ZERODRAW", "1"}};
+                                                  ,{"MSC_VGX_LA88", "3"}, {"MSC_VGX_HSR_PROVEN", "1"}, {"MSC_VGX_HSR_FACTS", "1"}, {"MSC_VGX_ZERODRAW", "1"}
+                                                  // v2.1 Wave 1 (zero-shader-rebuild GPU/CPU/CDRAM wins; paired with HW S8 stencil svol + Direct Display + tiled offscreen depth):
+                                                  ,{"MSC_VGX_MASKFULL", "1"}, {"MSC_VGX_TILED_RT", "1"}, {"MSC_VGX_NODEPTH_PASS", "1"}, {"MSC_VGX_LADDER_ALIAS", "1"}
+                                                  ,{"MSC_VGX_CMPRA", "2"}, {"MSC_VGX_TEX16", "2"}, {"MSC_FX_TIGHT", "8"}, {"MSC_FX_TIGHT_DROP", "1"}
+                                                  ,{"MSC_VGX_LAZYCLEAR", "1"}, {"MSC_VGX_VGL_UNIHIST_CAP", "64"}
+                                                  ,{"MSC_RENDER_NEON", "1"}};
         char line[4096];   // r16: was 1024, which cut the list after ~MSC_HDTEX_FADE (the later defaults were set but never printed)
         size_t n = 0;
         auto add = [&](const char* name, const char* value) {

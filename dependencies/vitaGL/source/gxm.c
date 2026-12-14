@@ -52,6 +52,103 @@ unsigned int gxm_front_buffer_index = 0; // Display front buffer id
 unsigned int gxm_back_buffer_index; // Display back buffer id
 static void (*vgl_display_cb)(void *framebuf) = NULL; // Additional custom callback used inside display queue callback
 
+#ifdef VP28_DIRECT_DISPLAY
+// v2.1 (Galaxy 0030+0032 + Carbon #2 fixes): linear 960x544 A8B8G8R8 EFB display textures queued directly to sceGxmDisplayQueueAddEntry
+#define VGL_DD_MAX 16
+static struct { texture *tex; SceGxmSyncObject *sync; uint32_t rendered_frame; GLboolean has_rendered; } vgl_dd_tab[VGL_DD_MAX];
+int vgl_dd_n = 0;
+static struct { SceGxmSyncObject *sync; uint32_t frame; } vgl_dd_dead[VGL_DD_MAX];
+static int vgl_dd_dead_n = 0;
+static texture *vgl_dd_next_tex = NULL;
+static SceGxmSyncObject *vgl_dd_last_sync = NULL;
+static uint32_t vgl_dd_flips = 0, vgl_dd_refused = 0, vgl_dd_made = 0;
+static uint32_t vgl_dd_fail[10];
+static uint32_t vgl_dd_fail_n = 0;
+static int vgl_dd_find(const texture *t) {
+	for (int i = 0; i < vgl_dd_n; i++)
+		if (vgl_dd_tab[i].tex == t)
+			return i;
+	return -1;
+}
+static SceGxmSyncObject *vgl_dd_sync_for(const texture *t) {
+	const int idx = vgl_dd_find(t);
+	return idx >= 0 ? vgl_dd_tab[idx].sync : NULL;
+}
+static void vgl_dd_mark_rendered(const texture *t) {
+	const int idx = vgl_dd_find(t);
+	if (idx >= 0) {
+		vgl_dd_tab[idx].rendered_frame = vgl_framecount;
+		vgl_dd_tab[idx].has_rendered = GL_TRUE;
+	}
+}
+static uint32_t vgl_dd_stride(const texture *t) {
+	if (sceGxmTextureGetType(&t->gxm_tex) == SCE_GXM_TEXTURE_LINEAR_STRIDED)
+		return sceGxmTextureGetStride(&t->gxm_tex);
+	return VGL_ALIGN(sceGxmTextureGetWidth(&t->gxm_tex), 8) * 4;
+}
+static void vgl_dd_note_fail(uint32_t reason, const texture *t, uint32_t name, uint32_t stride) {
+	vgl_dd_fail[0] = reason;
+	vgl_dd_fail[1] = name;
+	vgl_dd_fail[2] = t ? (uint32_t)t->status : 0;
+	vgl_dd_fail[3] = t ? (uint32_t)(uintptr_t)t->data : 0;
+	vgl_dd_fail[4] = t ? (uint32_t)sceGxmTextureGetFormat(&t->gxm_tex) : 0;
+	vgl_dd_fail[5] = t ? (uint32_t)sceGxmTextureGetType(&t->gxm_tex) : 0;
+	vgl_dd_fail[6] = stride;
+	vgl_dd_fail[7] = t ? sceGxmTextureGetWidth(&t->gxm_tex) : 0;
+	vgl_dd_fail[8] = t ? sceGxmTextureGetHeight(&t->gxm_tex) : 0;
+	vgl_dd_fail[9] = vgl_dd_n;
+	vgl_dd_fail_n++;
+}
+#define VGL_FBO_SYNC(fb) ((fb)->tex && vgl_dd_n ? vgl_dd_sync_for((fb)->tex) : (SceGxmSyncObject *)NULL)
+int vgl_dd_forget(texture *tex);
+static void vgl_dd_collect(void) {
+	for (int i = 0; i < vgl_dd_dead_n;) {
+		if (vgl_framecount - vgl_dd_dead[i].frame >= 8) {
+			sceGxmSyncObjectDestroy(vgl_dd_dead[i].sync);
+			vgl_dd_dead[i] = vgl_dd_dead[vgl_dd_dead_n - 1];
+			vgl_dd_dead_n--;
+		} else
+			i++;
+	}
+}
+#else
+#define VGL_FBO_SYNC(fb) ((SceGxmSyncObject *)NULL)
+#endif
+
+#ifdef VP26_VALID_REGION
+// v2.1 (Galaxy 0028): one-shot SceGxmValidRegion (0,0)-(xMax,yMax) for the next FBO scene begin
+static framebuffer *vgl_vr_fb = NULL;
+static SceGxmValidRegion vgl_vr;
+static GLboolean vgl_vr_broken = GL_FALSE;
+static uint32_t vgl_vr_scenes = 0, vgl_vr_refusals = 0;
+uint32_t vglGetValidRegionScenes(void) { return vgl_vr_scenes; }
+uint32_t vglGetValidRegionRefusals(void) { return vgl_vr_refusals; }
+GLboolean vglSetNextSceneValidRegion(GLint xMax, GLint yMax) {
+	vgl_vr_fb = NULL;
+	framebuffer *fb = active_write_fb;
+	if (vgl_vr_broken || !fb || xMax < 0 || yMax < 0)
+		return GL_FALSE;
+	xMax |= 31;
+	yMax |= 31;
+	if (xMax >= (GLint)fb->width) xMax = fb->width - 1;
+	if (yMax >= (GLint)fb->height) yMax = fb->height - 1;
+	if (xMax == (GLint)fb->width - 1 && yMax == (GLint)fb->height - 1)
+		return GL_FALSE;
+	vgl_vr.xMax = xMax;
+	vgl_vr.yMax = yMax;
+	vgl_vr_fb = fb;
+	return GL_TRUE;
+}
+static const SceGxmValidRegion *vgl_valid_region(framebuffer *fb) {
+	const GLboolean mine = vgl_vr_fb == fb && !vgl_vr_broken;
+	vgl_vr_fb = NULL;
+	return mine ? &vgl_vr : NULL;
+}
+#define VGL_VALID_REGION(fb) vgl_valid_region(fb)
+#else
+#define VGL_VALID_REGION(fb) ((const SceGxmValidRegion *)NULL)
+#endif
+
 static void *gxm_shader_patcher_buffer_addr; // Shader PAtcher buffer memblock starting address
 static void *gxm_shader_patcher_vertex_usse_addr; // Shader Patcher vertex USSE memblock starting address
 static void *gxm_shader_patcher_fragment_usse_addr; // Shader Patcher fragment USSE memblock starting address
@@ -119,6 +216,7 @@ void vglBackendTimingTake(uint32_t *calls, uint64_t *us, uint32_t *max_us) {
 	}
 }
 void vglSetRobustScenes(uint32_t enabled) { vgl_robust_scenes = enabled ? GL_TRUE : GL_FALSE; }
+uint32_t vglGetSceneBeginFailures(void) { return vgl_scene_failures; }
 uint32_t vglRobustFailures(uint32_t *scene_begins, uint32_t *shader_patches) {
 	if (scene_begins)
 		*scene_begins = vgl_scene_failures;
@@ -1025,9 +1123,31 @@ void init_display_color_surfaces(GLboolean is_swap) {
 	}
 }
 
+// v2.1 (Galaxy 0047): tiled offscreen depth for non-sampled 32x32-aligned FBOs
+static GLboolean vgl_tiled_offscreen_depth = GL_FALSE;
+void vglSetTiledOffscreenDepth(GLboolean enable) {
+	vgl_tiled_offscreen_depth = enable ? GL_TRUE : GL_FALSE;
+}
+void vglSetFramebufferDepthSampled(GLuint fb, GLboolean sampled) {
+	if (!fb)
+		return;
+	framebuffer *f = (framebuffer *)fb;
+	f->depth_sampled = sampled ? GL_TRUE : GL_FALSE;
+	if (f->depth_sampled && f->depth_tiled && f->depthbuffer_ptr) {
+#ifndef DEPTH_STENCIL_HACK
+		mark_depth_stencil_as_dirty(f->depthbuffer_ptr);
+#endif
+		f->depthbuffer_ptr = NULL;
+		f->depthbuffer_state &= ~DEPTHBUFFER_READY;
+		f->depth_tiled = GL_FALSE;
+		if (f == in_use_framebuffer)
+			dirty_framebuffer = GL_TRUE;
+	}
+}
+
 // 1.2: false when the surface could not be made (no memory); `surface` is then untouched and nothing allocated is kept. (With vglSetRobustScenes(0) the
 // allocations are not checked, as before.)
-GLboolean init_depth_stencil_buffer_ms(uint32_t w, uint32_t h, SceGxmDepthStencilSurface *surface, GLboolean has_stencil, SceGxmMultisampleMode mode) {
+GLboolean init_depth_stencil_buffer_ex(uint32_t w, uint32_t h, SceGxmDepthStencilSurface *surface, GLboolean has_stencil, SceGxmMultisampleMode mode, GLboolean tiled) {
 	// Calculating sizes for depth and stencil surfaces
 	unsigned int depth_stencil_width = VGL_ALIGN(w, SCE_GXM_TILE_SIZEX);
 #ifndef DEPTH_STENCIL_HACK
@@ -1060,12 +1180,14 @@ GLboolean init_depth_stencil_buffer_ms(uint32_t w, uint32_t h, SceGxmDepthStenci
 		mark_as_dirty(depth_buffer); // (never used by a scene: the collector frees it)
 		return GL_FALSE;
 	}
+	if (stencil_buffer)
+		vgl_memset(stencil_buffer, 0, depth_stencil_samples); // Carbon #2: guarantee clean S8=0 initial state
 #endif
 
 	// Initializing depth and stencil surfaces
 	vglDepthStencilSurfaceInit(surface,
 		has_stencil ? SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M_S8 : SCE_GXM_DEPTH_STENCIL_FORMAT_DF32M,
-		SCE_GXM_DEPTH_STENCIL_SURFACE_LINEAR,
+		tiled ? SCE_GXM_DEPTH_STENCIL_SURFACE_TILED : SCE_GXM_DEPTH_STENCIL_SURFACE_LINEAR,
 		mode == SCE_GXM_MULTISAMPLE_4X ? depth_stencil_width * 2 : depth_stencil_width,
 #ifdef DEPTH_STENCIL_HACK
 		// Vita's GPU can run without actual depth/stencil memory as far as no partial rendering is hit
@@ -1079,6 +1201,10 @@ GLboolean init_depth_stencil_buffer_ms(uint32_t w, uint32_t h, SceGxmDepthStenci
 	sceGxmDepthStencilSurfaceSetForceStoreMode(surface, SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED);
 #endif
 	return GL_TRUE;
+}
+
+GLboolean init_depth_stencil_buffer_ms(uint32_t w, uint32_t h, SceGxmDepthStencilSurface *surface, GLboolean has_stencil, SceGxmMultisampleMode mode) {
+	return init_depth_stencil_buffer_ex(w, h, surface, has_stencil, mode, GL_FALSE);
 }
 
 GLboolean init_depth_stencil_buffer(uint32_t w, uint32_t h, SceGxmDepthStencilSurface *surface, GLboolean has_stencil) {
@@ -1320,17 +1446,21 @@ GLboolean scene_reset(void) {
 				active_write_fb->depthbuffer_ptr = &active_write_fb->depthbuffer;
 				active_write_fb->depthbuffer_state |= DEPTHBUFFER_READY;
 			} else if (!(active_write_fb->depthbuffer_state & DEPTHBUFFER_READY)) {
-				// 0044: a depth surface in the shared block (vglFramebufferDepthShare), when the object fits it and wants no stencil; otherwise its own
+				// 0044+v2.1: a depth (or DF32M_S8 depth+stencil) surface in the shared block (vglFramebufferDepthShare) when the object fits it; otherwise its own
 				GLboolean depth_shared = GL_FALSE;
-				if (active_write_fb->depth_share_w && active_write_fb->depthbuffer_state != DEPTHBUFFER_WANTS_STENCIL && active_write_fb->width <= active_write_fb->depth_share_w && active_write_fb->height <= active_write_fb->depth_share_h)
-					depth_shared = vgl_depth_share_get(active_write_fb->depth_share_w, active_write_fb->depth_share_h, FB_MSAA(active_write_fb), &active_write_fb->depthbuffer, active_write_fb);
+				const GLboolean wants_stencil = (active_write_fb->depthbuffer_state == DEPTHBUFFER_WANTS_STENCIL) ? GL_TRUE : GL_FALSE;
+				if (active_write_fb->depth_share_w && active_write_fb->width <= active_write_fb->depth_share_w && active_write_fb->height <= active_write_fb->depth_share_h)
+					depth_shared = vgl_depth_share_get(active_write_fb->depth_share_w, active_write_fb->depth_share_h, FB_MSAA(active_write_fb), wants_stencil, &active_write_fb->depthbuffer, active_write_fb);
 				active_write_fb->depth_row_w = depth_shared ? active_write_fb->depth_share_w : active_write_fb->width;
-				if (!depth_shared && !init_depth_stencil_buffer_ms(active_write_fb->width, active_write_fb->height, &active_write_fb->depthbuffer, active_write_fb->depthbuffer_state == DEPTHBUFFER_WANTS_STENCIL, FB_MSAA(active_write_fb)) && vgl_robust_scenes) {
+				const GLboolean use_tiled = (!depth_shared && vgl_tiled_offscreen_depth && !active_write_fb->depth_sampled && !active_write_fb->depth_share_w &&
+					!(active_write_fb->width & 31) && !(active_write_fb->height & 31)) ? GL_TRUE : GL_FALSE;
+				if (!depth_shared && !init_depth_stencil_buffer_ex(active_write_fb->width, active_write_fb->height, &active_write_fb->depthbuffer, wants_stencil, FB_MSAA(active_write_fb), use_tiled) && vgl_robust_scenes) {
 					vgl_log("%s:%d Scene reset failed: no depth/stencil surface for framebuffer 0x%08X (%dx%d).\n", __FILE__, __LINE__, active_write_fb, active_write_fb->width, active_write_fb->height);
 					return scene_reset_failed();
 				}
 				active_write_fb->depthbuffer_ptr = &active_write_fb->depthbuffer;
 				active_write_fb->depthbuffer_state |= DEPTHBUFFER_READY;
+				active_write_fb->depth_tiled = use_tiled;
 			}
 
 			// If a rendertarget is not bound to the in use framebuffer, we get one for it
@@ -1381,17 +1511,36 @@ GLboolean scene_reset(void) {
 #ifdef RECYCLE_RENDERTARGETS
 			fbo_rt->last_frame = vgl_framecount;
 #endif
-			const uint32_t rt_bf0 = rt_time ? vgl_rt_now() : 0; // 0065: only the sceGxmBeginScene call below
-			int r = sceGxmBeginScene(gxm_context, 0, fbo_rt->rt,
-					NULL, NULL, NULL,
-					&active_write_fb->colorbuffer,
-					active_write_fb->depthbuffer_ptr);
+			SceGxmRenderTarget *begin_rt = fbo_rt->rt;
 #else
+			SceGxmRenderTarget *begin_rt = scene_rt;
+#endif
+			const SceGxmValidRegion *scene_vr = VGL_VALID_REGION(active_write_fb);
+			SceGxmSyncObject *scene_sync = VGL_FBO_SYNC(active_write_fb);
 			const uint32_t rt_bf0 = rt_time ? vgl_rt_now() : 0; // 0065: only the sceGxmBeginScene call below
-			int r = sceGxmBeginScene(gxm_context, 0, scene_rt,
-					NULL, NULL, NULL,
+			int r = sceGxmBeginScene(gxm_context, 0, begin_rt,
+					scene_vr, NULL, scene_sync,
 					&active_write_fb->colorbuffer,
 					active_write_fb->depthbuffer_ptr);
+#ifdef VP26_VALID_REGION
+			if (r && scene_vr) {
+				const int r0 = r;
+				r = sceGxmBeginScene(gxm_context, 0, begin_rt,
+						NULL, NULL, scene_sync,
+						&active_write_fb->colorbuffer,
+						active_write_fb->depthbuffer_ptr);
+				if (!r) {
+					vgl_vr_broken = GL_TRUE;
+					vgl_vr_refusals++;
+					vgl_log("%s:%d sceGxmBeginScene refused valid region 0,0-%u,%u (%s): whole targets from now on.\n", __FILE__, __LINE__,
+						(unsigned)scene_vr->xMax, (unsigned)scene_vr->yMax, get_gxm_error_literal(r0));
+				}
+			} else if (scene_vr && !r)
+				vgl_vr_scenes++;
+#endif
+#ifdef VP28_DIRECT_DISPLAY
+			if (!r && scene_sync && active_write_fb->tex)
+				vgl_dd_mark_rendered(active_write_fb->tex);
 #endif
 			if (rt_time)
 				vgl_rt_begin_split(1, vgl_rt_now() - rt_bf0);
@@ -1716,12 +1865,37 @@ void vglSwapBuffers(GLboolean has_commondialog) {
 #endif
 		struct display_queue_callback_data queue_cb_data;
 		queue_cb_data.addr = gxm_color_surfaces_addr[gxm_back_buffer_index];
+#ifdef VP28_DIRECT_DISPLAY
+		if (vgl_has_cdlg_support && has_commondialog)
+			vgl_dd_next_tex = NULL; // CommonDialog always composites onto vitaGL's own display buffer
+		SceGxmSyncObject *dd_new_sync = gxm_sync_objects[gxm_back_buffer_index];
+		SceGxmSyncObject *dd_old_sync = vgl_dd_last_sync ? vgl_dd_last_sync : gxm_sync_objects[gxm_front_buffer_index];
+		GLboolean dd_foreign = GL_FALSE;
+		if (vgl_dd_next_tex != NULL) {
+			const int dd_idx = vgl_dd_find(vgl_dd_next_tex);
+			SceGxmSyncObject *so = (dd_idx >= 0) ? vgl_dd_tab[dd_idx].sync : NULL;
+			const GLboolean rendered_this_frame = (dd_idx >= 0 && vgl_dd_tab[dd_idx].has_rendered && vgl_dd_tab[dd_idx].rendered_frame == (vgl_framecount - 1)) ? GL_TRUE : GL_FALSE;
+			if (so && vgl_dd_next_tex->data && rendered_this_frame) {
+				dd_new_sync = so;
+				queue_cb_data.addr = vgl_dd_next_tex->data;
+				vgl_dd_flips++;
+				dd_foreign = GL_TRUE;
+			} else {
+				vgl_dd_refused++;
+			}
+		}
+		vgl_dd_next_tex = NULL;
+#endif
 #ifdef HAVE_PROFILING
 		tick = sceKernelGetProcessTimeLow();
 #endif
 		if (vgl_dq_timing) {
 			const uint32_t dq_t0 = sceKernelGetProcessTimeLow();
+#ifdef VP28_DIRECT_DISPLAY
+			sceGxmDisplayQueueAddEntry(dd_old_sync, dd_new_sync, &queue_cb_data);
+#else
 			sceGxmDisplayQueueAddEntry(gxm_sync_objects[gxm_front_buffer_index], gxm_sync_objects[gxm_back_buffer_index], &queue_cb_data);
+#endif
 			const uint32_t dq_us = sceKernelGetProcessTimeLow() - dq_t0;
 			vgl_dq_last_us = dq_us;
 			vgl_dq_total_us += dq_us;
@@ -1731,15 +1905,28 @@ void vglSwapBuffers(GLboolean has_commondialog) {
 			if (dq_us >= 2000)
 				vgl_dq_slow++;
 		} else
+#ifdef VP28_DIRECT_DISPLAY
+		sceGxmDisplayQueueAddEntry(dd_old_sync, dd_new_sync, &queue_cb_data);
+#else
 		sceGxmDisplayQueueAddEntry(gxm_sync_objects[gxm_front_buffer_index], gxm_sync_objects[gxm_back_buffer_index], &queue_cb_data);
+#endif
 #ifdef HAVE_PROFILING
 		gpu_stall_cnt += sceKernelGetProcessTimeLow() - tick;
 #endif
 #ifdef HAVE_CPU_TRACER
 		sceRazorCpuSync();
 #endif
+#ifdef VP28_DIRECT_DISPLAY
+		vgl_dd_last_sync = dd_foreign ? dd_new_sync : NULL;
+		if (!dd_foreign) {
+#endif
 		gxm_front_buffer_index = gxm_back_buffer_index;
 		gxm_back_buffer_index = (gxm_back_buffer_index + 1) % gxm_display_buffer_count;
+#ifdef VP28_DIRECT_DISPLAY
+		}
+		if (vgl_dd_dead_n)
+			vgl_dd_collect();
+#endif
 	}
 	needs_scene_reset = GL_TRUE;
 	
@@ -1853,3 +2040,124 @@ void vglSetupRenderTargetScenesNum(uint8_t size_main, uint8_t size_fbos) {
 	gxm_display_rt_size = size_main;
 	gxm_fbo_rt_size = size_fbos;
 }
+
+#ifdef VP28_DIRECT_DISPLAY
+int vglMakeDisplayTexture(GLuint name) {
+	if (name == 0 || name >= TEXTURES_NUM || vgl_dd_n >= VGL_DD_MAX || !gxm_initialized) {
+		vgl_dd_note_fail(1, NULL, name, 0);
+		return 0;
+	}
+	texture *t = &texture_slots[name];
+	if (t->status != TEX_VALID || !t->data || ((uintptr_t)t->data & 4095)) {
+		vgl_dd_note_fail(2, t, name, 0);
+		return 0;
+	}
+	if (vgl_dd_sync_for(t))
+		return 1;
+	if (sceGxmTextureGetFormat(&t->gxm_tex) != SCE_GXM_TEXTURE_FORMAT_A8B8G8R8 ||
+		(sceGxmTextureGetType(&t->gxm_tex) != SCE_GXM_TEXTURE_LINEAR && sceGxmTextureGetType(&t->gxm_tex) != SCE_GXM_TEXTURE_LINEAR_STRIDED)) {
+		vgl_dd_note_fail(3, t, name, 0);
+		return 0;
+	}
+	uint32_t stride = vgl_dd_stride(t);
+	if ((stride & 255) || stride / 4 != (uint32_t)DISPLAY_STRIDE ||
+		sceGxmTextureGetWidth(&t->gxm_tex) != (uint32_t)DISPLAY_WIDTH ||
+		sceGxmTextureGetHeight(&t->gxm_tex) != (uint32_t)DISPLAY_HEIGHT) {
+		vgl_dd_note_fail(4, t, name, stride);
+		return 0;
+	}
+	SceGxmSyncObject *so = NULL;
+	if (sceGxmSyncObjectCreate(&so) < 0 || !so) {
+		vgl_dd_note_fail(5, t, name, stride);
+		return 0;
+	}
+	vgl_dd_tab[vgl_dd_n].tex = t;
+	vgl_dd_tab[vgl_dd_n].sync = so;
+	vgl_dd_tab[vgl_dd_n].rendered_frame = 0;
+	vgl_dd_tab[vgl_dd_n].has_rendered = GL_FALSE;
+	vgl_dd_n++;
+	vgl_dd_made++;
+	return 1;
+}
+
+uint32_t vglGetDisplayFailure(uint32_t *out) {
+	if (out)
+		for (int i = 0; i < 10; i++)
+			out[i] = vgl_dd_fail[i];
+	return vgl_dd_fail_n;
+}
+
+int vglIsDisplayTexture(GLuint name) {
+	return name > 0 && name < TEXTURES_NUM && vgl_dd_sync_for(&texture_slots[name]) != NULL;
+}
+
+int vglSetNextFlip(GLuint name) {
+	if (name == 0 || name >= TEXTURES_NUM) {
+		vgl_dd_refused++;
+		vgl_dd_note_fail(6, NULL, name, 0);
+		return 0;
+	}
+	texture *t = &texture_slots[name];
+	const int dd_idx = vgl_dd_find(t);
+	if (dd_idx < 0) {
+		vgl_dd_refused++;
+		vgl_dd_note_fail(6, t, name, 0);
+		return 0;
+	}
+	// Carbon #2: refuse direct flip if no scene rendered into this texture on the current frame (prevents unsignaled sync deadlock).
+	if (!vgl_dd_tab[dd_idx].has_rendered || vgl_dd_tab[dd_idx].rendered_frame != vgl_framecount) {
+		vgl_dd_refused++;
+		vgl_dd_note_fail(7, t, name, 0);
+		return 0;
+	}
+	if (t->status != TEX_VALID || !t->data ||
+		sceGxmTextureGetWidth(&t->gxm_tex) != (uint32_t)DISPLAY_WIDTH ||
+		sceGxmTextureGetHeight(&t->gxm_tex) != (uint32_t)DISPLAY_HEIGHT) {
+		vgl_dd_refused++;
+		vgl_dd_note_fail(8, t, name, 0);
+		return 0;
+	}
+	vgl_dd_next_tex = t;
+	return 1;
+}
+
+uint32_t vglGetDirectFlips(void) { return vgl_dd_flips; }
+uint32_t vglGetDirectRefusals(void) { return vgl_dd_refused; }
+uint32_t vglGetDisplayTextures(void) { return vgl_dd_n; }
+
+int vgl_dd_forget(texture *tex) {
+	for (int i = 0; i < vgl_dd_n; i++) {
+		if (vgl_dd_tab[i].tex != tex)
+			continue;
+		if (vgl_dd_next_tex == tex)
+			vgl_dd_next_tex = NULL;
+		SceGxmSyncObject *so = vgl_dd_tab[i].sync;
+		// Carbon #2: never remove the fence protecting the live scanout buffer or leak a dead sync slot.
+		if (vgl_dd_last_sync == so || vgl_dd_dead_n >= VGL_DD_MAX) {
+			if (gxm_initialized) {
+				if (needs_end_scene) {
+					sceGxmEndScene(gxm_context, NULL, NULL);
+					needs_end_scene = GL_FALSE;
+					needs_scene_reset = GL_TRUE;
+				}
+				sceGxmFinish(gxm_context);
+				sceGxmDisplayQueueFinish();
+			}
+			for (int d = 0; d < vgl_dd_dead_n; d++)
+				sceGxmSyncObjectDestroy(vgl_dd_dead[d].sync);
+			vgl_dd_dead_n = 0;
+			if (vgl_dd_last_sync == so)
+				vgl_dd_last_sync = NULL;
+			sceGxmSyncObjectDestroy(so);
+		} else {
+			vgl_dd_dead[vgl_dd_dead_n].sync = so;
+			vgl_dd_dead[vgl_dd_dead_n].frame = vgl_framecount;
+			vgl_dd_dead_n++;
+		}
+		vgl_dd_tab[i] = vgl_dd_tab[vgl_dd_n - 1];
+		vgl_dd_n--;
+		return 1;
+	}
+	return 0;
+}
+#endif

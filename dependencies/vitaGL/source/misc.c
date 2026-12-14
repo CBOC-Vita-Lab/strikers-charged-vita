@@ -201,48 +201,21 @@ void update_polygon_offset() {
 	}
 }
 
-static enum {
-	GL_CW_BACK = GL_CW + GL_BACK,
-	GL_CCW_BACK = GL_CCW + GL_BACK,
-#ifndef HAVE_UNFLIPPED_FBOS
-	GL_CCW_BACK_DISPLAY = GL_CCW + GL_BACK + 1,
-#endif
-} vglCullMode;
-
 void change_cull_mode() {
 	VGL_LC_SYNC();
-	// Setting proper cull mode in sceGxm depending to current openGL machine state
+	// Setting proper cull mode in sceGxm depending on current OpenGL machine state
 	if (cull_face_state) {
-#ifdef HAVE_UNFLIPPED_FBOS
-		switch (gl_front_face + gl_cull_mode) {
-		case GL_CW_BACK:
-			no_polygons_mode = GL_FALSE;
-			sceGxmSetCullMode(gxm_context, SCE_GXM_CULL_CCW);
-			break;
-		case GL_CCW_BACK:
-			no_polygons_mode = GL_FALSE;
-			sceGxmSetCullMode(gxm_context, SCE_GXM_CULL_CW);
-			break;
-		default:
+		if (gl_cull_mode == GL_FRONT_AND_BACK) {
 			no_polygons_mode = GL_TRUE;
-			break;
-		}
-#else
-		switch (gl_front_face + gl_cull_mode + is_rendering_display) {
-		case GL_CW_BACK:
-		case GL_CCW_BACK_DISPLAY:
+		} else {
 			no_polygons_mode = GL_FALSE;
-			sceGxmSetCullMode(gxm_context, SCE_GXM_CULL_CW);
-			break;
-		case GL_CCW_BACK:
-			no_polygons_mode = GL_FALSE;
-			sceGxmSetCullMode(gxm_context, SCE_GXM_CULL_CCW);
-			break;
-		default:
-			no_polygons_mode = GL_TRUE;
-			break;
+			GLboolean cull_cw = ((gl_front_face == GL_CCW) == (gl_cull_mode == GL_BACK)) ? GL_TRUE : GL_FALSE;
+#ifndef HAVE_UNFLIPPED_FBOS
+			if (!is_rendering_display)
+				cull_cw = !cull_cw;
+#endif
+			sceGxmSetCullMode(gxm_context, cull_cw ? SCE_GXM_CULL_CW : SCE_GXM_CULL_CCW);
 		}
-#endif	
 	} else {
 		no_polygons_mode = GL_FALSE;
 		sceGxmSetCullMode(gxm_context, SCE_GXM_CULL_NONE);

@@ -21,6 +21,7 @@
 #include "Game/Render/RLView.h"
 #include "Game/Render/RLViewLayers.h"
 #include "Game/Render/RenderShadow.h"
+#include "Game/Render/ShadowVolume.h"
 #include "Game/Render/Warble.h"
 #include "Game/Render/depthoffield.h"
 #include "Game/TweakValue.h"
@@ -457,6 +458,7 @@ void BeginFrameTask::Run(float dt)
         }
     }
 
+    ResetShadowVolumeCount();
     HideLayerView(eCLV_ShadowVolume);
     HideLayerView(eCLV_ShadowVolumeBlend);
     gsq.Next(NPGS_BF_FILES);

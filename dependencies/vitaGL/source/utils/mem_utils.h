@@ -66,14 +66,10 @@ extern int frame_rt_purge_idx; // Index for currently populatable purge list ren
 #endif
 // 0022 (upstream fbb190f): a depth/stencil surface goes to the collector with its stencil, which was leaked (0.5 MiB at 960x544, one sample; 2 MiB at 4x) each time a framebuffer object with one was deleted or re-attached
 void vgl_depth_release(void *p); // 0044: a depth surface block that framebuffer objects share is freed with its last user
+void vgl_depth_release_ds(void *depth, void *stencil); // v2.1: shared DF32M_S8 depth+stencil pair freed with its last user
 #define mark_depth_stencil_as_dirty(s) \
 	do { \
-		if ((s)->depthData) { /* 0038: a nodepth surface has no memory */ \
-			vgl_depth_release((s)->depthData); /* 0044: a shared block goes with its last user */ \
-		} \
-		if ((s)->stencilData) { \
-			mark_as_dirty((s)->stencilData); \
-		} \
+		vgl_depth_release_ds((s)->depthData, (s)->stencilData); \
 	} while (0)
 #ifdef HAVE_SHARED_RENDERTARGETS
 typedef struct {

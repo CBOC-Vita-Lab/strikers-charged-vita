@@ -24,12 +24,13 @@ typedef ptrdiff_t GLsizeiptr, GLintptr;
 enum {
     GL_FALSE = 0, GL_TRUE = 1, GL_NO_ERROR = 0, GL_ZERO = 0, GL_ONE = 1,
     GL_POINTS = 0, GL_LINES = 1, GL_TRIANGLES = 4, GL_TRIANGLE_STRIP = 5,
-    GL_DEPTH_BUFFER_BIT = 0x100, GL_COLOR_BUFFER_BIT = 0x4000,
+    GL_DEPTH_BUFFER_BIT = 0x100, GL_STENCIL_BUFFER_BIT = 0x400, GL_COLOR_BUFFER_BIT = 0x4000,
     GL_NEVER = 0x200, GL_LESS, GL_EQUAL, GL_LEQUAL, GL_GREATER, GL_NOTEQUAL, GL_GEQUAL, GL_ALWAYS,
     GL_SRC_COLOR = 0x300, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_DST_COLOR,
     GL_ONE_MINUS_DST_COLOR,
     GL_FRONT = 0x404, GL_BACK = 0x405, GL_FRONT_AND_BACK = 0x408, GL_CW = 0x900, GL_CCW = 0x901,
-    GL_CULL_FACE = 0xB44, GL_DEPTH_TEST = 0xB71, GL_BLEND = 0xBE2, GL_DITHER = 0xBD0, GL_SCISSOR_TEST = 0xC11,
+    GL_CULL_FACE = 0xB44, GL_DEPTH_TEST = 0xB71, GL_STENCIL_TEST = 0xB90, GL_BLEND = 0xBE2, GL_DITHER = 0xBD0, GL_SCISSOR_TEST = 0xC11,
+    GL_KEEP = 0x1E00, GL_REPLACE = 0x1E01, GL_INCR = 0x1E02, GL_DECR = 0x1E03,
     GL_UNPACK_ALIGNMENT = 0xCF5, GL_PACK_ALIGNMENT = 0xD05, GL_TEXTURE_2D = 0xDE1,
     GL_UNSIGNED_BYTE = 0x1401, GL_UNSIGNED_SHORT = 0x1403, GL_UNSIGNED_INT = 0x1405, GL_FLOAT = 0x1406,
     GL_DEPTH_COMPONENT = 0x1902, GL_RED = 0x1903, GL_RGBA = 0x1908, GL_INTENSITY = 0x8049, GL_LUMINANCE_ALPHA = 0x190A,
@@ -41,7 +42,7 @@ enum {
     GL_DEPTH_COMPONENT24_OES = 0x81A6, GL_MIRRORED_REPEAT = 0x8370, GL_COMPRESSED_RGBA_S3TC_DXT1_EXT = 0x83F1, GL_TEXTURE0 = 0x84C0,
     GL_ARRAY_BUFFER = 0x8892, GL_ELEMENT_ARRAY_BUFFER = 0x8893, GL_STREAM_DRAW = 0x88E0, GL_STATIC_DRAW = 0x88E4, GL_DYNAMIC_DRAW = 0x88E8,
     GL_FRAGMENT_SHADER = 0x8B30, GL_VERTEX_SHADER = 0x8B31, GL_COMPILE_STATUS = 0x8B81, GL_LINK_STATUS = 0x8B82, GL_ACTIVE_UNIFORMS = 0x8B86,
-    GL_FRAMEBUFFER_COMPLETE = 0x8CD5, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_DEPTH_ATTACHMENT = 0x8D00, GL_FRAMEBUFFER = 0x8D40,
+    GL_FRAMEBUFFER_COMPLETE = 0x8CD5, GL_COLOR_ATTACHMENT0 = 0x8CE0, GL_DEPTH_ATTACHMENT = 0x8D00, GL_STENCIL_ATTACHMENT = 0x8D20, GL_DEPTH_STENCIL_ATTACHMENT = 0x821A, GL_DEPTH24_STENCIL8 = 0x88F0, GL_DEPTH_STENCIL = 0x84F9, GL_UNSIGNED_INT_24_8 = 0x84FA, GL_FRAMEBUFFER = 0x8D40,
     GL_RENDERBUFFER = 0x8D41,
     // (pace18: the census19 header, which the host GL build compiles in, reads these; the stub answers 0)
     GL_TEXTURE = 0x1702, GL_COLOR_CLEAR_VALUE = 0x0C22, GL_COLOR_WRITEMASK = 0x0C23, GL_TEXTURE_BINDING_2D = 0x8069, GL_FRAMEBUFFER_BINDING = 0x8CA6,
@@ -143,6 +144,9 @@ static inline void glDisable(GLenum) {}
 static inline void glColorMask(GLboolean, GLboolean, GLboolean, GLboolean) {}
 static inline void glDepthMask(GLboolean) {}
 static inline void glDepthFunc(GLenum) {}
+static inline void glStencilFunc(GLenum, GLint, GLuint) {}
+static inline void glStencilOp(GLenum, GLenum, GLenum) {}
+static inline void glStencilMask(GLuint) {}
 static inline void glBlendEquation(GLenum) {}
 static inline void glBlendFunc(GLenum, GLenum) {}
 static inline void glBlendFuncSeparate(GLenum, GLenum, GLenum, GLenum) {}   // (wave 8: the back end had used it for a while; the host tests did not build without it)
@@ -151,6 +155,7 @@ static inline void glFrontFace(GLenum) {}
 static inline void glLineWidth(GLfloat) {}
 static inline void glClearColor(GLfloat, GLfloat, GLfloat, GLfloat) {}
 static inline void glClearDepthf(GLfloat) {}
+static inline void glClearStencil(GLint) {}
 static inline void glClear(GLbitfield) {}
 static inline void glBindBuffer(GLenum target, GLuint name) { vgx_stub_curBuf_[target == GL_ELEMENT_ARRAY_BUFFER] = name; }
 static inline void glBufferData(GLenum target, GLsizeiptr size, const GLvoid*, GLenum usage) {

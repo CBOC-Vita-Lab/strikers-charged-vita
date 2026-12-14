@@ -16,7 +16,10 @@
 
 extern int gNpRenderNeon;     // math.cpp; -1 until read
 int NpRenderNeonInit();
-inline int NpRenderNeon() { return gNpRenderNeon < 0 ? NpRenderNeonInit() : gNpRenderNeon; }
+inline int NpRenderNeon() {
+    const int v = __atomic_load_n(&gNpRenderNeon, __ATOMIC_ACQUIRE);
+    return v < 0 ? NpRenderNeonInit() : v;
+}
 extern unsigned gNpRenderNeonCalls;      // verify mode: kernel calls compared
 extern unsigned gNpRenderNeonMismatch;   // verify mode: results whose bits differ
 

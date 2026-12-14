@@ -108,10 +108,24 @@ ls_read() { curl -sS --max-time 20 -l "ftp://${HOST:-$H}:$FTP_PORT/$(norm "$1")"
 
 vcmd() {  # one of the four allowed lines to the command port
   case "$1" in
-    "version"|"help"|"quit $TID"|"launch $TID") ;;
+    "version"|"help"|"quit $TID"|"launch $TID"|"nosleep on"|"screen off"|"screen on"|"unlock") ;;
     *) die "refusing command: $1";;
   esac
   printf '%s\n' "$1" | nc -w "${2:-8}" "${HOST:-$H}" "$CMD_PORT" 2>&1 | tr -d '\r'
+}
+
+# OLED-safe testing (VITA-SHARED-LOCK.md): nosleep on, screen dark except the few seconds a launch needs, dark again after the launch, every 30 s while waiting, and at the end.
+# OLED_SAFE=0 turns it off. dark is best effort (an old vitacompanion without "screen off" only answers an error).
+DARK_LAST=0
+dark() { [ "${OLED_SAFE:-1}" = 1 ] || return 0; vcmd "screen off" >/dev/null 2>&1; DARK_LAST=$(date +%s); return 0; }
+dsleep() {   # dsleep SECONDS: sleep, with a "screen off" at least every 30 s
+  local left=$1 step
+  while [ "$left" -gt 0 ]; do
+    step=$left; [ "$step" -gt 30 ] && step=30
+    sleep "$step"; left=$((left - step))
+    [ $(( $(date +%s) - DARK_LAST )) -ge 30 ] && dark
+  done
+  return 0
 }
 
 need_host() { [ -n "${HOST:-$H}" ] || die "export VITA_IP=<the Vita's address>"; }
@@ -133,7 +147,7 @@ if [ "${DRY_RUN:-}" = 1 ]; then
   names() { remote_ok "$1" || die "refusing to list $1"; ls -1 "$DRY/$(dry_path "$1")" 2>/dev/null; return 0; }
   ls_read() { ls -1 "$DRY/$(dry_path "$1")" 2>/dev/null; return 0; }
   vcmd() {
-    case "$1" in "version"|"help"|"quit $TID"|"launch $TID") ;; *) die "refusing command: $1";; esac
+    case "$1" in "version"|"help"|"quit $TID"|"launch $TID"|"nosleep on"|"screen off"|"screen on"|"unlock") ;; *) die "refusing command: $1";; esac
     case "$1" in
       version) echo "dry-run console";;
       "launch $TID")
@@ -339,7 +353,7 @@ wait_for_exit() {   # wait_for_exit LOCAL_LOG_PATH FIRST_POLL_S MAX_S -> sets WA
       fi
     done
   else
-    sleep "$first"
+    dsleep "$first"
   fi
   while :; do
     now=$(date +%s)
@@ -353,7 +367,7 @@ wait_for_exit() {   # wait_for_exit LOCAL_LOG_PATH FIRST_POLL_S MAX_S -> sets WA
       if [ $((same * pol)) -ge "$stall" ]; then WAIT_STATUS=stalled; break; fi    # STALL_S (90) seconds without a new byte: the app has stopped or crashed
     fi
     [ $((now - start)) -ge "$max" ] && break
-    sleep "$pol"
+    dsleep "$pol"
   done
   WAIT_S=$(( $(date +%s) - start ))
   rm -f "$out.poll" "$out.poll2"
@@ -421,9 +435,12 @@ cmd_run() {
     local m; m=$(mktemp); printf '%s\n' "$settings" > "$m"; put "$m" "$PRIV/np-settings-open" || die "upload of np-settings-open failed"; rm -f "$m"
   fi
   local dumps0; dumps0=$(dump_names)
+  if [ "${OLED_SAFE:-1}" = 1 ]; then vcmd "nosleep on" >/dev/null 2>&1; fi
   vcmd "quit $TID" >/dev/null; sleep "${NAP:-3}"
+  if [ "${OLED_SAFE:-1}" = 1 ]; then vcmd "screen on" >/dev/null 2>&1; sleep 2; vcmd "unlock" >/dev/null 2>&1; sleep 2; fi
   say "$id: launching ($route route$([ -n "$fbroute" ] && echo ", FAST BOOT"), version $version, executable $(cat "$STATE/eboot" 2>/dev/null || echo installed)): $(grep -v '^#' "$env" | grep -v MSC_INPUT_SCRIPT | grep -v -e MSC_FRAME_TIMING -e MSC_LAT= -e MSC_WATCH | tr '\n' ' ')"
   local reply; reply=$(vcmd "launch $TID"); echo "    $reply"
+  sleep 2; dark
   local est first max stab=0
   case "$route" in cstab|cintro|cend) stab=1;; esac
   est=$(est_seconds "$route"); first=${FIRST_POLL_S:-$est}; max=$(( est * 2 + 120 ))
@@ -459,6 +476,7 @@ cmd_run() {
   if names "$PRIV/" | grep -qx gpucrash.sgx; then get "$PRIV/gpucrash.sgx" "$dir/gpucrash.sgx" && say "GPU crash dump copied: $dir/gpucrash.sgx" && del "$PRIV/gpucrash.sgx"; fi
   # a run that did not end cleanly leaves the app crashed or hung: make sure it is gone before anything else starts
   [ "$WAIT_STATUS" = done ] || { vcmd "quit $TID" >/dev/null; sleep "${NAP:-3}"; }
+  dark
   local route_s=$(( $(date +%s) - launched ))
   local minutes; minutes=$(awk "BEGIN{printf \"%.2f\", ($(date +%s)-$t0)/60}")
   [ -f "$TIMES" ] || echo "id,minutes,route_s,route,status" > "$TIMES"
@@ -693,6 +711,19 @@ cmd_report() {
   done
   return $rc
 }
+
+# The shared Vita lock (VITA-SHARED-LOCK.md): every command that touches the console holds it for the whole session (vitacompanion has only "quit all", two
+# tools at once kill each other's app). LOCK_SH overrides the script, LOCK_OWNER the name, VITA_LOCK=0 skips it (check and report are read-only / local).
+LOCK_SH=${LOCK_SH:-$KIT/../../../../gtavcs-work/tools/hw/vita_lock.sh}
+LOCK_OWNER=${LOCK_OWNER:-claude-strikers}
+case "${1:-}" in
+  stage|swap|eswap|restore|run|lan|all|core|full|night|addon|list)
+    if [ "${VITA_LOCK:-1}" = 1 ] && [ "${DRY_RUN:-}" != 1 ]; then
+      [ -f "$LOCK_SH" ] || die "the shared Vita lock script is missing ($LOCK_SH); set LOCK_SH, or VITA_LOCK=0 if you know the console is yours"
+      bash "$LOCK_SH" acquire "$LOCK_OWNER" "${LOCK_WAIT_S:-7200}" || die "the Vita is in use by another tool (see VITA-SHARED-LOCK.md)"
+      trap 'dark; bash "$LOCK_SH" release "$LOCK_OWNER" >/dev/null 2>&1' EXIT
+    fi;;
+esac
 
 case "${1:-}" in
   check)  shift; cmd_check "$@";;

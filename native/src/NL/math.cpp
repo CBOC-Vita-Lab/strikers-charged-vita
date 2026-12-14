@@ -371,7 +371,7 @@ int NpRenderNeonInit()
     if (m != 0)
         m = 0;   // no NEON on this build
 #endif
-    gNpRenderNeon = m;
+    __atomic_store_n(&gNpRenderNeon, m, __ATOMIC_RELEASE);
     return m;
 }
 
