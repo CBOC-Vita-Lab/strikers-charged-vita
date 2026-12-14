@@ -65,6 +65,7 @@ extern "C" int NpMenuUiPoll() { const int result = answer; answer = -1; if (resu
 extern "C" int NpMenuUiOpen() { return open; }
 extern "C" void NpMenuUiClose() { open = false; }
 extern "C" int NpMenuUiBack() { const bool result = back; back = false; return result; }
+extern "C" int NpMenuUiReady() { return open; }
 extern "C" int NpMenuUiSceneReady(int) { return sceneReady; }
 extern "C" int NpKeyboardOpen(const char*, const char*, int, int) { ++keyboardCalls; return 0; }
 extern "C" int NpKeyboardPoll(char*, size_t) { return kNpKeyboardCancelled; }
