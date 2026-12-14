@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "platform/sdk/dwc/np_dwc.h"
+#include "platform/sdk/include/np/np_text.h"
 #include "np/host_alloc.h"
 #include "platform/sdk/dwc/np_online_name.h"
 #include "platform/sdk/dwc/np_online_queue.h"
@@ -62,7 +63,7 @@ const uint64_t kPollMs = 2000, kQueueLimitMs = 6 * 60 * 1000, kLinkLimitMs = 900
 // held queue polls (PROTOCOL.md "Held polls"): GET /v1/ranked/queue?wait=<kHoldSec> is answered when the pairing happens or after that long
 const uint32_t kHoldSec = 12, kHeldGapMs = 250;
 
-enum class Phase { Idle, Joining, LeavingStale, Queued, Linking, Connected, Closed };
+enum class Phase { Idle, Joining, LeavingStale, Queued, Switching, Linking, Connected, Closed };
 
 struct Match {
     Phase phase;
@@ -74,8 +75,8 @@ struct Match {
     uint8_t* recvBuf[4];
     int recvSize[4];
     int http;                 // the request in flight (NpNet::HttpStart handle)
-    int httpKind;             // 1 join, 2 poll, 3 leave a stale room
-    uint64_t httpAt, nextAt, startedAt, linkAt;
+    int httpKind;             // 1 join, 2 poll, 3 leave a stale room, 4 leave queue for mode switch
+    uint64_t httpAt, nextAt, startedAt, linkAt, lastSwitchAt;
     uint32_t reqTimeoutMs;    // the request in flight may take that long (a held poll: its hold on top)
     int scalePct;             // the service's pollScale in percent (100 = none)
     uint32_t hintWaitSec;     // gxnet14: nextWaitSec from the last answer (MSC_NET_PACE_HINTS=1), 0 = none
@@ -87,7 +88,7 @@ struct Match {
     int failStreak;           // requests in a row that failed without an answer (the gap before the next one grows: FailGapMs)
     Match() { Reset(); recv = 0; closed = 0; closedParam = 0; memset(recvBuf, 0, sizeof recvBuf); memset(recvSize, 0, sizeof recvSize); }
     void Reset() {
-        phase = Phase::Idle; matched = 0; matchedParam = 0; http = 0; httpKind = 0; httpAt = nextAt = startedAt = linkAt = 0; reqTimeoutMs = uint32_t(kRequestMs); scalePct = 100; hintWaitSec = 0;
+        phase = Phase::Idle; matched = 0; matchedParam = 0; http = 0; httpKind = 0; httpAt = nextAt = startedAt = linkAt = lastSwitchAt = 0; reqTimeoutMs = uint32_t(kRequestMs); scalePct = 100; hintWaitSec = 0;
         cancel = retriedStale = retriedAck = retriedAckRejoin = linkStarted = closedSent = false; ticketId.clear(); ticketToken.clear(); room.clear(); staleRoom.clear(); matchId.clear(); slot = -1; quick = false; failStreak = 0;
     }
 };
@@ -96,6 +97,11 @@ pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 Match g_m;
 bool g_pumpSet = false;
 bool g_quickRequested = false;   // NpDwcSetQuickMatch: the next matchmaking is the unranked quick queue
+bool g_lastMatchQuick = false;   // true if the current or just-finished matchmaking session was unranked quick play
+int g_liveHttp = 0;
+uint64_t g_liveAt = 0, g_liveLastReqAt = 0;
+
+extern "C" void NpOnlinePollLiveRefresh(void);
 
 // the end-of-match digest (NpRankedEndOfMatch) and the match it belongs to; one report per match id
 struct EndDigest { bool seen; uint32_t frame, checksum, seed; } g_end = {false, 0, 0, 0};
@@ -160,7 +166,7 @@ void FailLocked(NpOnline::Fail fail, const char* why) {
     DWCMatchedCallback cb = g_m.matched;
     void* param = g_m.matchedParam;
     const bool linked = g_m.linkStarted;
-    const bool leaveQueue = (g_m.phase == Phase::Queued || g_m.phase == Phase::Linking) &&
+    const bool leaveQueue = (g_m.phase == Phase::Queued || g_m.phase == Phase::Switching || g_m.phase == Phase::Linking) &&
                             fail != NpOnline::Fail::Auth && fail != NpOnline::Fail::Upgrade && fail != NpOnline::Fail::Disabled;
     if (g_m.http) NpNet::HttpCancel(g_m.http);
     g_m.Reset();
@@ -193,21 +199,23 @@ bool Start(const char* method, const std::string& path, const std::string& body,
     return g_m.http != 0;
 }
 
+void ParseLiveObject(const NpNet::Json& j, int live) {
+    if (live < 0) return;
+    NpOnline::LiveStats stats;
+    stats.online = int(j.GetNum(live, "online", 0));
+    stats.searchingRanked = int(j.GetNum(live, "searchingRanked", 0));
+    stats.searchingQuick = int(j.GetNum(live, "searchingQuick", 0));
+    stats.otherBuild = int(j.GetNum(live, "otherBuild", 0));
+    stats.inMatch = int(j.GetNum(live, "inMatch", 0));
+    stats.openRooms = int(j.GetNum(live, "openRooms", 0));
+    stats.matchesToday = int(j.GetNum(live, "matchesToday", 0));
+    stats.lastMatchMs = int64_t(j.GetNum(live, "lastMatchMs", 0));
+    NpOnline::SetLiveStats(stats);
+}
+
 // A queue view: queued (wait), matched (the room), none / timeout (the attempt is over).
 void OnQueueView(const NpNet::Json& j, int root, int kind) {
-    const int live = j.Get(root, "live");
-    if (live >= 0) {
-        NpOnline::LiveStats stats;
-        stats.online = int(j.GetNum(live, "online", 0));
-        stats.searchingRanked = int(j.GetNum(live, "searchingRanked", 0));
-        stats.searchingQuick = int(j.GetNum(live, "searchingQuick", 0));
-        stats.otherBuild = int(j.GetNum(live, "otherBuild", 0));
-        stats.inMatch = int(j.GetNum(live, "inMatch", 0));
-        stats.openRooms = int(j.GetNum(live, "openRooms", 0));
-        stats.matchesToday = int(j.GetNum(live, "matchesToday", 0));
-        stats.lastMatchMs = int64_t(j.GetNum(live, "lastMatchMs", 0));
-        NpOnline::SetLiveStats(stats);
-    }
+    ParseLiveObject(j, j.Get(root, "live"));
     const std::string status = j.GetStr(root, "status");
     const int ticket = j.Get(root, "ticket");
     if (ticket >= 0) { PutStr(g_m.ticketId, j.GetStr(ticket, "id")); PutStr(g_m.ticketToken, j.GetStr(ticket, "token")); }
@@ -316,6 +324,40 @@ void OnResponse(const NpNet::HttpResponse& r) {
         g_m.nextAt = NowMs() + 500;
         return;   // the stale room was left (or already gone): queue again
     }
+    if (kind == 4) {
+        if (r.status == 426) { FailLocked(NpOnline::Fail::Upgrade, "this game version is too old for the service: please update the game"); return; }
+        if (r.status == 401 || r.status == 403) { FailLocked(NpOnline::Fail::Auth, "the online account was not accepted"); return; }
+        if (r.error || r.status >= 500 || r.status == 429) {
+            const int after = err >= 0 ? NpNet::ClampRetryAfterSec(j.GetNum(err, "retryAfterSec", 0)) : 0;
+            if (++g_m.failStreak >= kMaxNoAnswer) {
+                FailLocked(r.error ? NpOnline::Fail::Transport : (r.status == 429 ? NpOnline::Fail::RateLimited : NpOnline::Fail::Server), "could not switch matchmaking queue");
+                return;
+            }
+            g_m.phase = Phase::Switching;
+            g_m.nextAt = NowMs() + (r.status == 429 && after > 0 && after < 60 ? uint64_t(after) * 1000 : FailGapMs(g_m.failStreak));
+            return;
+        }
+        if (r.status != 200 || root < 0) {
+            FailLocked(NpOnline::Fail::Rejected, code.empty() ? "could not switch matchmaking queue" : code.c_str());
+            return;
+        }
+        g_m.failStreak = 0;
+        // Race guard: if the server already paired us just before DELETE ?switch=1 arrived, connect to that match instead of voiding it.
+        if (j.GetBool(root, "alreadyMatched", false) || j.GetStr(root, "status") == "matched") {
+            g_m.phase = Phase::Queued;
+            OnQueueView(j, root, 4);
+            return;
+        }
+        g_m.quick = !g_m.quick;
+        g_lastMatchQuick = g_m.quick;
+        g_m.ticketId.clear();
+        g_m.ticketToken.clear();
+        g_m.startedAt = NowMs();
+        g_m.phase = Phase::Joining;
+        g_m.nextAt = 0;
+        MATCH_LOG("switched queue to %s\n", g_m.quick ? "quick" : "ranked");
+        return;
+    }
     if (r.error || r.status >= 500 || (r.status == 429 && code == "rate_limited" && j.GetStr(err, "reason") != "daily_cap")) {
         // transient: try again shortly, bounded by kMaxNoAnswer so HTTP 5xx / persistent 429 cannot spin silently for 6 minutes
         const int after = err >= 0 ? NpNet::ClampRetryAfterSec(j.GetNum(err, "retryAfterSec", 0)) : 0;
@@ -362,7 +404,7 @@ void PumpLocked() {
     if (g_m.phase == Phase::Idle || g_m.phase == Phase::Closed) return;
     if (g_m.cancel) {
         const bool linked = g_m.linkStarted;
-        const bool queued = g_m.phase == Phase::Joining || g_m.phase == Phase::LeavingStale || g_m.phase == Phase::Queued || g_m.phase == Phase::Linking;
+        const bool queued = g_m.phase == Phase::Joining || g_m.phase == Phase::LeavingStale || g_m.phase == Phase::Queued || g_m.phase == Phase::Switching || g_m.phase == Phase::Linking;
         if (g_m.http) NpNet::HttpCancel(g_m.http);
         g_m.Reset();
         pthread_mutex_unlock(&g_lock);
@@ -388,7 +430,7 @@ void PumpLocked() {
         }
         return;
     }
-    if ((g_m.phase == Phase::Joining || g_m.phase == Phase::LeavingStale || g_m.phase == Phase::Queued) && now - g_m.startedAt > kQueueLimitMs) {
+    if ((g_m.phase == Phase::Joining || g_m.phase == Phase::LeavingStale || g_m.phase == Phase::Queued || g_m.phase == Phase::Switching) && now - g_m.startedAt > kQueueLimitMs) {
         FailLocked(NpOnline::Fail::Timeout, "nobody to play was found in time");
         return;
     }
@@ -416,6 +458,12 @@ void PumpLocked() {
             if (wait < 1) wait = 1;
             if (wait > 55) wait = 55;
             if (!Start("GET", "/v1/ranked/queue?wait=" + std::to_string(wait), "", 2, wait * 1000)) g_m.nextAt = now + kPollMs;
+        }
+        break;
+    case Phase::Switching:
+        if (!Start("DELETE", "/v1/ranked/queue?switch=1", "", 4)) {
+            if (++g_m.failStreak >= kMaxNoAnswer) FailLocked(NpOnline::Fail::Transport, "could not switch matchmaking queue");
+            else g_m.nextAt = now + FailGapMs(g_m.failStreak);
         }
         break;
     case Phase::Linking: {
@@ -515,6 +563,7 @@ void PumpConnected() {
 }
 
 void Pump() {
+    NpOnlinePollLiveRefresh();
     pthread_mutex_lock(&g_lock);
     PumpLocked();
     pthread_mutex_unlock(&g_lock);
@@ -539,6 +588,7 @@ extern "C" int DWC_ConnectToAnybodyAsync(unsigned char numEntry, const char* add
     if (g_m.phase != Phase::Idle && g_m.phase != Phase::Closed) { pthread_mutex_unlock(&g_lock); return 0; }
     g_m.Reset();
     g_m.quick = g_quickRequested;
+    g_lastMatchQuick = g_quickRequested;
     g_m.phase = Phase::Joining;
     g_m.matched = matchedCallback;
     g_m.matchedParam = matchedParam;
@@ -553,14 +603,14 @@ extern "C" int DWC_ConnectToAnybodyAsync(unsigned char numEntry, const char* add
 
 extern "C" int DWC_IsValidCancelMatching(void) {
     pthread_mutex_lock(&g_lock);
-    const bool v = g_m.phase == Phase::Joining || g_m.phase == Phase::LeavingStale || g_m.phase == Phase::Queued;
+    const bool v = g_m.phase == Phase::Joining || g_m.phase == Phase::LeavingStale || g_m.phase == Phase::Queued || g_m.phase == Phase::Switching;
     pthread_mutex_unlock(&g_lock);
     return v ? 1 : 0;
 }
 
 extern "C" int DWC_CancelMatching(void) {
     pthread_mutex_lock(&g_lock);
-    const bool v = g_m.phase == Phase::Joining || g_m.phase == Phase::LeavingStale || g_m.phase == Phase::Queued || g_m.phase == Phase::Linking;
+    const bool v = g_m.phase == Phase::Joining || g_m.phase == Phase::LeavingStale || g_m.phase == Phase::Queued || g_m.phase == Phase::Switching || g_m.phase == Phase::Linking;
     if (v) g_m.cancel = true;
     pthread_mutex_unlock(&g_lock);
     if (v) Pump();
@@ -622,7 +672,7 @@ extern "C" int DWC_SendUnreliable(unsigned char aid, const void* buffer, int siz
 extern "C" int DWC_CloseAllConnectionsHard(void) {
     pthread_mutex_lock(&g_lock);
     const bool linked = g_m.linkStarted;
-    const bool queued = g_m.phase == Phase::Joining || g_m.phase == Phase::LeavingStale || g_m.phase == Phase::Queued;
+    const bool queued = g_m.phase == Phase::Joining || g_m.phase == Phase::LeavingStale || g_m.phase == Phase::Queued || g_m.phase == Phase::Switching;
     if (queued) g_m.cancel = true;
     if (!queued) {
         if (g_m.http) NpNet::HttpCancel(g_m.http);
@@ -699,59 +749,212 @@ extern "C" int NpRankedBusy(void) {   // the friends poll stays quiet while a ma
     return busy ? 1 : 0;
 }
 
+static bool CanSwitchQueueLocked(uint64_t now) {
+    if (g_m.phase != Phase::Queued || g_m.cancel) return false;
+    if (g_m.lastSwitchAt && (now < g_m.lastSwitchAt || now - g_m.lastSwitchAt < 10000)) return false;
+    if (g_m.quick && (!RankedEnabled() || !NpOnline::RulesAllowRanked())) return false;
+    NpOnline::LiveStats lv;
+    if (!NpOnline::GetLiveStats(&lv) || lv.updatedMs == 0 || now < lv.updatedMs || now - lv.updatedMs > 180000) return false;
+    const int otherSame = g_m.quick ? (lv.searchingQuick > 0 ? lv.searchingQuick - 1 : 0) : (lv.searchingRanked > 0 ? lv.searchingRanked - 1 : 0);
+    const int otherAlt = g_m.quick ? lv.searchingRanked : lv.searchingQuick;
+    return otherSame == 0 && otherAlt > 0;
+}
+
+extern "C" int NpOnlineCanSwitchQueue(void) {
+    pthread_mutex_lock(&g_lock);
+    const bool ok = CanSwitchQueueLocked(NowMs());
+    pthread_mutex_unlock(&g_lock);
+    return ok ? 1 : 0;
+}
+
+extern "C" int NpOnlineSwitchQueue(void) {
+    pthread_mutex_lock(&g_lock);
+    const uint64_t now = NowMs();
+    if (!CanSwitchQueueLocked(now)) {
+        pthread_mutex_unlock(&g_lock);
+        return 0;
+    }
+    if (g_m.http) {
+        NpNet::HttpCancel(g_m.http);
+        g_m.http = 0;
+        g_m.httpKind = 0;
+    }
+    g_m.phase = Phase::Switching;
+    g_m.lastSwitchAt = now;
+    g_m.nextAt = 0;
+    g_m.failStreak = 0;
+    if (!Start("DELETE", "/v1/ranked/queue?switch=1", "", 4)) g_m.nextAt = now + 250;
+    MATCH_LOG("requesting queue switch from %s to %s\n", g_m.quick ? "quick" : "ranked", g_m.quick ? "ranked" : "quick");
+    pthread_mutex_unlock(&g_lock);
+    return 1;
+}
+
+extern "C" void NpOnlineCancelLiveRefresh(void) {
+    pthread_mutex_lock(&g_lock);
+    const int handle = g_liveHttp;
+    g_liveHttp = 0;
+    g_liveAt = 0;
+    pthread_mutex_unlock(&g_lock);
+    if (handle) NpNet::HttpCancel(handle);
+}
+
+extern "C" int NpOnlineMatchIsQuick(void) {
+    pthread_mutex_lock(&g_lock);
+    const bool q = (g_m.phase != Phase::Idle && g_m.phase != Phase::Closed) ? g_m.quick : g_lastMatchQuick;
+    pthread_mutex_unlock(&g_lock);
+    return q ? 1 : 0;
+}
+
+extern "C" void NpOnlineRequestLiveRefresh(int force) {
+    const char* apiChoice = getenv("MSC_ONLINE_API");
+    if (apiChoice && !strcmp(apiChoice, "fake")) return;
+    if (NpNet::ServiceBusyBlocksNew()) return;
+    const std::string base = ServiceBase();
+    if (base.empty()) return;
+    pthread_mutex_lock(&g_lock);
+    const uint64_t now = NowMs();
+    const uint64_t minGap = force ? 5000u : 25000u;
+    if (g_liveHttp != 0 || (g_liveLastReqAt && now >= g_liveLastReqAt && now - g_liveLastReqAt < minGap)) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    const NpOnline::ClientInfo& info = NpOnline::GetClientInfo();
+    const std::string build = MatchBuildHash();
+    std::vector<std::string> h;
+    h.push_back("X-Msc-Proto: 1");
+    h.push_back(std::string("X-Msc-App: ") + info.appVersion);
+    if (!build.empty()) h.push_back(std::string("X-Msc-Build: ") + build);
+    std::string err;
+    g_liveLastReqAt = now;
+    g_liveHttp = NpNet::HttpStart("GET", base + "/v1/info", "", h, 8000, 0, &err);
+    g_liveAt = now;
+    pthread_mutex_unlock(&g_lock);
+}
+
+extern "C" void NpOnlinePollLiveRefresh(void) {
+    pthread_mutex_lock(&g_lock);
+    if (!g_liveHttp) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    const int handle = g_liveHttp;
+    const uint64_t startedAt = g_liveAt;
+    pthread_mutex_unlock(&g_lock);
+
+    NpNet::HttpResponse r;
+    const int rc = NpNet::HttpPoll(handle, &r);
+    const uint64_t now = NowMs();
+    const bool expired = now >= startedAt && now - startedAt > 11000;
+    if (rc == 0 && !expired) return;
+
+    pthread_mutex_lock(&g_lock);
+    if (g_liveHttp == handle) g_liveHttp = 0;
+    pthread_mutex_unlock(&g_lock);
+
+    if (rc == 1 && !expired && !r.error && r.status == 200) {
+        NpNet::Json j;
+        if (j.Parse(r.body.data(), r.body.size()) && j.Root() >= 0) {
+            ParseLiveObject(j, j.Get(j.Root(), "live"));
+        }
+    } else if (rc != 1) {
+        NpNet::HttpCancel(handle);
+    }
+}
+
+extern "C" uint64_t NpOnlineLiveStatsUpdatedMs(void) {
+    NpOnline::LiveStats lv;
+    return NpOnline::GetLiveStats(&lv) ? lv.updatedMs : 0u;
+}
+
+extern "C" int NpOnlineFormatHubStatus(char* out, size_t size) {
+    if (!out || !size) return 0;
+    out[0] = 0;
+    NpOnline::LiveStats lv;
+    const uint64_t nowMs = NowMs();
+    if (!NpOnline::GetLiveStats(&lv) || lv.updatedMs == 0 || nowMs < lv.updatedMs || nowMs - lv.updatedMs > 180000) return 0;
+    char en[192];
+    const int searching = lv.searchingRanked + lv.searchingQuick;
+    if (searching > 0 && lv.inMatch > 0) {
+        snprintf(en, sizeof en, "Online now: %d (%d Quick, %d Ranked, %d in match)", lv.online, lv.searchingQuick, lv.searchingRanked, lv.inMatch);
+    } else if (searching > 0) {
+        snprintf(en, sizeof en, "Online now: %d (%d waiting in Quick, %d in Ranked)", lv.online, lv.searchingQuick, lv.searchingRanked);
+    } else if (lv.otherBuild > 0) {
+        snprintf(en, sizeof en, "Online now: %d (%d waiting on another version)", lv.online, lv.otherBuild);
+    } else if (lv.inMatch > 0) {
+        snprintf(en, sizeof en, "Online now: %d (%d in match)", lv.online, lv.inMatch);
+    } else if (lv.openRooms > 1) {
+        snprintf(en, sizeof en, "Online now: %d (%d open rooms)", lv.online, lv.openRooms);
+    } else if (lv.openRooms == 1) {
+        snprintf(en, sizeof en, "Online now: %d (1 open room)", lv.online);
+    } else if (lv.matchesToday > 1) {
+        snprintf(en, sizeof en, "Online now: %d (%d matches today)", lv.online, lv.matchesToday);
+    } else if (lv.matchesToday == 1) {
+        snprintf(en, sizeof en, "Online now: %d (1 match today)", lv.online);
+    } else {
+        snprintf(en, sizeof en, "Online now: %d", lv.online);
+    }
+    NpText::Sentences(NpText::CurrentLanguage(), en, out, size);
+    return out[0] ? 1 : 0;
+}
+
 // Formats a live, human-readable status line for the searching screen (SHOnlineMatchmakingDraft.cpp).
 // Returns 1 when an active matchmaking status was written, 0 when idle or already connected.
 extern "C" int NpOnlineFormatSearchStatus(char* out, size_t size, int elapsedSec) {
     if (!out || !size) return 0;
     out[0] = 0;
+    const uint64_t nowMs = NowMs();
     pthread_mutex_lock(&g_lock);
     const Phase phase = g_m.phase;
     const bool quick = g_m.quick;
+    const bool canSwitch = CanSwitchQueueLocked(nowMs);
     pthread_mutex_unlock(&g_lock);
     if (phase == Phase::Idle || phase == Phase::Connected || phase == Phase::Closed) return 0;
-    if (phase == Phase::Linking) {
-        snprintf(out, size, "Opponent found! Connecting...");
-        return 1;
-    }
+    char en[192];
     const char* modeName = quick ? "Quick Play" : "Ranked";
-    NpOnline::LiveStats lv;
-    const uint64_t nowMs = NowMs();
-    if (!NpOnline::GetLiveStats(&lv) || lv.updatedMs == 0 || nowMs < lv.updatedMs || nowMs - lv.updatedMs > 180000) {
-        if (elapsedSec >= 45) snprintf(out, size, "%s - Searching... strikers.psvita.dev/leaderboard", modeName);
-        else snprintf(out, size, "%s - Searching for an opponent...", modeName);
-        return 1;
-    }
-    const int otherSame = quick ? (lv.searchingQuick > 0 ? lv.searchingQuick - 1 : 0) : (lv.searchingRanked > 0 ? lv.searchingRanked - 1 : 0);
-    const int otherAlt = quick ? lv.searchingRanked : lv.searchingQuick;
-    if (otherSame == 0 && otherAlt > 0) {
-        snprintf(out, size, "%d player%s waiting in %s (%d online)",
-                 otherAlt, otherAlt == 1 ? "" : "s", quick ? "Ranked" : "Quick Play", lv.online);
-        return 1;
-    }
-    if (lv.otherBuild > 0 && otherSame == 0) {
-        snprintf(out, size, "%d searching on another version - check updates (%d online)", lv.otherBuild, lv.online);
-        return 1;
-    }
-    if (lv.online <= 1 && lv.inMatch == 0) {
-        const int64_t nowUtc = NpDwcClockNowMs();
-        if (lv.lastMatchMs > 0 && nowUtc > lv.lastMatchMs) {
-            const int64_t mins = (nowUtc - lv.lastMatchMs) / 60000;
-            if (mins < 60) snprintf(out, size, "No other players online - last match %dm ago", int(mins < 1 ? 1 : mins));
-            else if (mins < 48 * 60) snprintf(out, size, "No other players online - last match %dh ago", int(mins / 60));
-            else snprintf(out, size, "No other players online - strikers.psvita.dev/leaderboard");
-        } else if (elapsedSec >= 45) {
-            snprintf(out, size, "No other players online - strikers.psvita.dev/leaderboard");
-        } else {
-            snprintf(out, size, "No other players online right now");
-        }
-        return 1;
-    }
-    if (lv.inMatch > 0) {
-        snprintf(out, size, "%s - %d online, %d in match, %d searching", modeName, lv.online, lv.inMatch, lv.searchingRanked + lv.searchingQuick);
+    const char* altName = quick ? "Ranked" : "Quick Play";
+    if (phase == Phase::Linking) {
+        snprintf(en, sizeof en, "Opponent found! Connecting...");
+    } else if (phase == Phase::Switching) {
+        snprintf(en, sizeof en, "Switching to %s...", altName);
     } else {
-        snprintf(out, size, "%s - %d online, %d searching (%d Quick, %d Ranked)", modeName, lv.online, lv.searchingRanked + lv.searchingQuick, lv.searchingQuick, lv.searchingRanked);
+        NpOnline::LiveStats lv;
+        if (!NpOnline::GetLiveStats(&lv) || lv.updatedMs == 0 || nowMs < lv.updatedMs || nowMs - lv.updatedMs > 180000) {
+            if (elapsedSec >= 45) snprintf(en, sizeof en, "%s - Searching... strikers.psvita.dev/leaderboard", modeName);
+            else snprintf(en, sizeof en, "%s - Searching for an opponent...", modeName);
+        } else {
+            const int otherSame = quick ? (lv.searchingQuick > 0 ? lv.searchingQuick - 1 : 0) : (lv.searchingRanked > 0 ? lv.searchingRanked - 1 : 0);
+            const int otherAlt = quick ? lv.searchingRanked : lv.searchingQuick;
+            if (otherSame == 0 && otherAlt > 0) {
+                if (canSwitch) {
+                    if (otherAlt == 1) snprintf(en, sizeof en, "1 player waiting in %s - Press Triangle to switch", altName);
+                    else snprintf(en, sizeof en, "%d players waiting in %s - Press Triangle to switch", otherAlt, altName);
+                } else {
+                    if (otherAlt == 1) snprintf(en, sizeof en, "1 player waiting in %s (%d online)", altName, lv.online);
+                    else snprintf(en, sizeof en, "%d players waiting in %s (%d online)", otherAlt, altName, lv.online);
+                }
+            } else if (lv.otherBuild > 0 && otherSame == 0) {
+                snprintf(en, sizeof en, "%d searching on another version - check updates (%d online)", lv.otherBuild, lv.online);
+            } else if (lv.online <= 1 && lv.inMatch == 0) {
+                const int64_t nowUtc = NpDwcClockNowMs();
+                if (lv.lastMatchMs > 0 && nowUtc > lv.lastMatchMs) {
+                    const int64_t mins = (nowUtc - lv.lastMatchMs) / 60000;
+                    if (mins < 60) snprintf(en, sizeof en, "No other players online - last match %dm ago", int(mins < 1 ? 1 : mins));
+                    else if (mins < 48 * 60) snprintf(en, sizeof en, "No other players online - last match %dh ago", int(mins / 60));
+                    else snprintf(en, sizeof en, "No other players online - strikers.psvita.dev/leaderboard");
+                } else if (elapsedSec >= 45) {
+                    snprintf(en, sizeof en, "No other players online - strikers.psvita.dev/leaderboard");
+                } else {
+                    snprintf(en, sizeof en, "No other players online right now");
+                }
+            } else if (lv.inMatch > 0) {
+                snprintf(en, sizeof en, "%s - %d online, %d in match, %d searching", modeName, lv.online, lv.inMatch, lv.searchingRanked + lv.searchingQuick);
+            } else {
+                snprintf(en, sizeof en, "%s - %d online (%d Quick, %d Ranked)", modeName, lv.online, lv.searchingQuick, lv.searchingRanked);
+            }
+        }
     }
-    return 1;
+    NpText::Sentences(NpText::CurrentLanguage(), en, out, size);
+    return out[0] ? 1 : 0;
 }
 
 void NpDwcSetQuickMatch(bool quick) { g_quickRequested = quick; }
@@ -767,7 +970,11 @@ bool NpDwcQuickMatchActive() {
 void NpRankedResetForTest() {
     pthread_mutex_lock(&g_lock);
     if (g_m.http) NpNet::HttpCancel(g_m.http);
+    if (g_liveHttp) NpNet::HttpCancel(g_liveHttp);
+    g_liveHttp = 0;
+    g_liveAt = g_liveLastReqAt = 0;
     g_m = Match();
+    g_lastMatchQuick = false;
     g_pumpSet = false;   // (NpDwcResetForTest empties the pump list: the next search adds the hook again)
     g_end.seen = false;
     g_reportedMatch.clear();

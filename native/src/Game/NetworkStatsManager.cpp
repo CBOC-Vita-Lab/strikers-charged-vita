@@ -26,6 +26,12 @@
 #ifdef NP_NATIVE
 // NP (1.3 ranked, platform/sdk/dwc/np_dwc_match.cpp): the result of a ranked match to the service's persistent result queue
 extern "C" void NpRankedMatchResult(int result, int localIsHome, int homeScore, int awayScore) __attribute__((weak));
+extern "C" int NpOnlineMatchIsQuick(void) __attribute__((weak));
+static inline bool IsRatedOnlineMatch() {
+    return IsOnlineRankedMatch() && !(NpOnlineMatchIsQuick && NpOnlineMatchIsQuick());
+}
+#else
+static inline bool IsRatedOnlineMatch() { return IsOnlineRankedMatch(); }
 #endif
 
 static int sLeaderboardJobs[5] = { NET_STATS_GET_DAILY_NEARBY, NET_STATS_GET_DAILY_TOP, NET_STATS_GET_SEASON_NEARBY, NET_STATS_GET_SEASON_TOP, NET_STATS_GET_FRIENDS };
@@ -922,7 +928,7 @@ void NetworkStatsManager::ResetPregameDisconnectState()
     mDisconnectLossPending[1] = false;
     mDisconnectPointsLost[2] = 0;
     mDisconnectLossPending[2] = false;
-    if (IsOnlineRankedMatch())
+    if (IsRatedOnlineMatch())
     {
         ReportDefaultDisconnectLoss();
     }
@@ -1160,7 +1166,7 @@ int GetLocalNetworkPlayingSide()
 
 void NetworkStatsManager::ReportDisconnect(int result)
 {
-    if (!IsOnlineRankedMatch())
+    if (!IsRatedOnlineMatch())
     {
         return;
     }
@@ -1254,8 +1260,11 @@ void NetworkStatsManager::CalculateAndReportGameResult(int result)
             NpRankedMatchResult(result, playingSide == 0, homeScore, awayScore);   // before the puts below: they wait for the match to be final
         }
 #endif
-        ReportGameResult(result, &home, &away, playingSide == 0,
-            homeScore, awayScore, 0);
+        if (IsRatedOnlineMatch())
+        {
+            ReportGameResult(result, &home, &away, playingSide == 0,
+                homeScore, awayScore, 0);
+        }
     }
     mGameResultReported = true;
 }

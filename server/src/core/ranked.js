@@ -180,9 +180,22 @@ export function pollQueue(c, p, inner = false) {
   return inner ? run() : c.tx(run);
 }
 
-export function leaveQueue(c, p) {
-  c.db.run(`DELETE FROM queue WHERE pid = ?`, p.pid);
-  return { ok: true };
+export function leaveQueue(c, p, opts = {}) {
+  return c.tx(() => {
+    if (opts && opts.forSwitch) {
+      const row = c.db.get(`SELECT * FROM queue WHERE pid = ?`, p.pid);
+      if (row && row.status === 'matched' && row.room_code) {
+        const room = loadRoom(c, row.room_code);
+        const after = c.db.get(`SELECT * FROM queue WHERE pid = ?`, p.pid);
+        if (after && after.status === 'matched' && room) {
+          touch(c, room, p.pid);
+          return queueView(c, after, { ok: false, alreadyMatched: true, room: roomView(c, c.db.get(`SELECT * FROM rooms WHERE code = ?`, room.code), p.pid) });
+        }
+      }
+    }
+    c.db.run(`DELETE FROM queue WHERE pid = ?`, p.pid);
+    return { ok: true };
+  });
 }
 
 export function sweepQueue(c) {

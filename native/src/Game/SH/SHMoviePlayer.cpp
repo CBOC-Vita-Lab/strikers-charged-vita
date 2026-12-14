@@ -50,6 +50,11 @@ MoviePlayerScene::MoviePlayerScene()
 
 MoviePlayerScene::~MoviePlayerScene()
 {
+    if (mMovieStarted)
+    {
+        MovieStop();
+        mMovieStarted = false;
+    }
     if (GameInfoManager::Instance()->mIsInStrikers101Mode)
     {
         g_bRenderWorld = true;
@@ -170,8 +175,12 @@ void MoviePlayerScene::OverrideMovieDimensions()
 
 void MoviePlayerScene::OnHBMHide()
 {
+    if (mMovieStarted)
+    {
+        MovieStop();
+        mMovieStarted = false;
+    }
     OnMoviePlaybackEnded();
-    mMovieStarted = false;
 }
 
 void LessonMoviePlayerScene::SceneCreated()

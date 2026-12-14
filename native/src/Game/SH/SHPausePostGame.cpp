@@ -32,6 +32,7 @@
 // NP (1.3 ranked, platform/sdk/dwc/np_dwc_match.cpp): a ranked match of the service is one game (one match record per pairing); the
 // series setting does not apply to it and the players go back to Online Central after the game, also after a draw
 extern "C" int NpRankedSingleGame(void) __attribute__((weak));
+extern "C" int NpOnlineMatchIsQuick(void) __attribute__((weak));
 #endif
 
 int gPostGameCountdownSeconds = 10;
@@ -224,7 +225,11 @@ void PausePostGameScene::OnDoneTransitionComplete()
                 FEPopupMenu* popup = static_cast<FEPopupMenu*>(g_pOverlayManager->Push(SCENE_POPUP_MENU, SCREEN_NOTHING, false));
                 popup->Create(POPUP_E3_THANKS_FOR_PLAYING, Function<FnVoidVoid>(OnSelectQuit));
             }
+#ifdef NP_NATIVE
+            else if (mIsNetworkGame && IsOnlineRankedMatch() && !(NpOnlineMatchIsQuick && NpOnlineMatchIsQuick()))
+#else
             else if (mIsNetworkGame && IsOnlineRankedMatch())
+#endif
             {
                 SetPointerEnabled(true);
                 g_pOverlayManager->Push(OVERLAY_ONLINE_RANKING, SCREEN_NOTHING, true);

@@ -32,10 +32,9 @@
 #include "platform/sdk/net/np_settings_help.h"
 
 extern "C" int NpOnlineFormatSearchStatus(char* out, size_t size, int elapsedSec) __attribute__((weak));
-
-static float sMatchmakingSearchElapsed = 0.0f;
-static int sMatchmakingLastSec = -1;
-static char sMatchmakingLastStatus[192] = "";
+extern "C" int NpOnlineCanSwitchQueue(void) __attribute__((weak));
+extern "C" int NpOnlineSwitchQueue(void) __attribute__((weak));
+extern "C" unsigned int NpInputVitaButtons(int chan) __attribute__((weak));
 
 int gOnlineLocalControllerIndices[2] = { -1, -1 };
 u8 gOnlineStartMatchmaking;
@@ -102,10 +101,12 @@ SHOnlineMatchmakingDraft::SHOnlineMatchmakingDraft()
     , mIntroFinished(false)
     , mCountdown(-1)
     , mErrorPopupOpen(false)
+    , mSearchElapsed(0.0f)
+    , mSearchLastSec(-1)
+    , mPrevTriangle(false)
 {
-    sMatchmakingSearchElapsed = 0.0f;
-    sMatchmakingLastSec = -1;
-    sMatchmakingLastStatus[0] = 0;
+    mLastSearchStatus[0] = 0;
+    mPrevTriangle = NpInputVitaButtons ? ((NpInputVitaButtons(int(gFEControllerIndex)) & 0x1000u) != 0) : false;
     NpSettingsHelpShow(0, 0, 0, 0);
     if (gOnlineStartMatchmaking)
     {
@@ -204,8 +205,8 @@ void SHOnlineMatchmakingDraft::UpdateDraftStatuses()
 SHOnlineMatchmakingDraft::~SHOnlineMatchmakingDraft()
 {
     NpSettingsHelpShow(0, 0, 0, 0);
-    sMatchmakingLastStatus[0] = 0;
-    sMatchmakingLastSec = -1;
+    mLastSearchStatus[0] = 0;
+    mSearchLastSec = -1;
     SHNavigation* scene = GetNavigationScene();
     if (scene != 0 && scene->mTimer != 0)
         scene->mTimer->m_bVisible = false;
@@ -308,7 +309,7 @@ void SHOnlineMatchmakingDraft::UpdateCountdownText(int countdown)
 inline void SHOnlineMatchmakingDraft::ShowError(int error)
 {
     NpSettingsHelpShow(0, 0, 0, 0);
-    sMatchmakingLastStatus[0] = 0;
+    mLastSearchStatus[0] = 0;
     UpdateCountdownText(-1);
     if (GameSceneManager::Instance()->GetSceneType(GameSceneManager::Instance()->GetCurrentScene()) != SCENE_POPUP_MENU)
     {
@@ -350,7 +351,7 @@ void SHOnlineMatchmakingDraft::Update(float fDeltaT)
         {
             mDraftStarted = true;
             NpSettingsHelpShow(0, 0, 0, 0);
-            sMatchmakingLastStatus[0] = 0;
+            mLastSearchStatus[0] = 0;
             UpdateCountdownText(NetworkDraft::Instance()->GetCountdown());
             UpdateDraftTeams();
             FEMusic::StartStreamIfDifferent(8);
@@ -359,7 +360,7 @@ void SHOnlineMatchmakingDraft::Update(float fDeltaT)
         else if (g_pNetworkSession->GetOnlineLobby()->mMatchFailed)
         {
             NpSettingsHelpShow(0, 0, 0, 0);
-            sMatchmakingLastStatus[0] = 0;
+            mLastSearchStatus[0] = 0;
             g_pNetworkSession->GetOnlineLobby()->CloseConnectionsAndReset();
             if (g_pNetworkSession->RequiresDisconnectAfterError())
                 mReturnScene = SCENE_MAIN_MENU;
@@ -369,11 +370,25 @@ void SHOnlineMatchmakingDraft::Update(float fDeltaT)
         }
         else
         {
-            sMatchmakingSearchElapsed += fDeltaT;
-            const int sec = sMatchmakingSearchElapsed > 0.0f ? int(sMatchmakingSearchElapsed) : 0;
-            if (sec != sMatchmakingLastSec)
+            const bool triHeld = NpInputVitaButtons ? ((NpInputVitaButtons(int(gFEControllerIndex)) & 0x1000u) != 0) : false;
+            const bool triPressed = triHeld && !mPrevTriangle;
+            mPrevTriangle = triHeld;
+            const bool inputOk = !mErrorPopupOpen &&
+                                 !GameSceneManager::Instance()->IsOnStack(SCENE_POPUP_MENU) &&
+                                 g_pFEInput->m_bInputAllowed &&
+                                 (g_pFEInput->m_InputLockDepth == 0 || g_pFEInput->HasInputLock(this));
+            if (triPressed && inputOk && mCanCancel && CanCancelOnlineMatchmaking() && NpOnlineCanSwitchQueue && NpOnlineCanSwitchQueue() && NpOnlineSwitchQueue && NpOnlineSwitchQueue())
             {
-                sMatchmakingLastSec = sec;
+                FEAudio::PlayAnimAudioEvent(0xF0AFD586, 0, 0, 1);
+                mSearchElapsed = 0.0f;
+                mSearchLastSec = -1;
+                mLastSearchStatus[0] = 0;
+            }
+            mSearchElapsed += fDeltaT;
+            const int sec = mSearchElapsed > 0.0f ? int(mSearchElapsed) : 0;
+            if (sec != mSearchLastSec)
+            {
+                mSearchLastSec = sec;
                 if (NetworkDraft::Instance()->GetCountdown() == -1)
                 {
                     SHNavigation* nav = GetNavigationScene();
@@ -390,11 +405,11 @@ void SHOnlineMatchmakingDraft::Update(float fDeltaT)
                 if (NpOnlineFormatSearchStatus)
                 {
                     char status[192];
-                    if (NpOnlineFormatSearchStatus(status, sizeof(status), sec) && strcmp(status, sMatchmakingLastStatus) != 0)
+                    if (NpOnlineFormatSearchStatus(status, sizeof(status), sec) && strcmp(status, mLastSearchStatus) != 0)
                     {
-                        nlStrNCpy(sMatchmakingLastStatus, status, sizeof(sMatchmakingLastStatus));
-                        sMatchmakingLastStatus[sizeof(sMatchmakingLastStatus) - 1] = 0;
-                        NpSettingsHelpShow(sMatchmakingLastStatus, 0, 0, mFEScene);
+                        nlStrNCpy(mLastSearchStatus, status, sizeof(mLastSearchStatus));
+                        mLastSearchStatus[sizeof(mLastSearchStatus) - 1] = 0;
+                        NpSettingsHelpShow(mLastSearchStatus, 0, 0, mFEScene);
                     }
                 }
             }
@@ -467,7 +482,7 @@ void SHOnlineMatchmakingDraft::Update(float fDeltaT)
             if (mBackButton.UpdateBackButton(event, fDeltaT))
             {
                 NpSettingsHelpShow(0, 0, 0, 0);
-                sMatchmakingLastStatus[0] = 0;
+                mLastSearchStatus[0] = 0;
                 CancelOnlineMatchmaking();
                 FEMusic::StartStreamIfDifferent(8);
                 FEAudio::StopAnimAudioEvent(0x89B1FC93, (void*)0x2A);

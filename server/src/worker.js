@@ -14,6 +14,8 @@ import { edgeCheck } from './core/edge.js';
 import { ApiError, errorResponse } from './core/util.js';
 import { pageResponse } from './core/leaderboard_page.js';
 import { parseQuery, queryKey, MEMO_MS } from './core/publicboard.js';
+import { LIVE_CACHE_MS } from './core/live.js';
+import { classify } from './core/budget.js';
 import { createMemoGuard } from './core/memo_guard.js';
 import { createEdgeLimiter } from './core/edge_bucket.js';
 import { createGate } from './core/worker_gate.js';
@@ -31,8 +33,9 @@ const gate = createGate();
 async function toObject(request, env) {
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
   const auth = request.headers.get('authorization') || '';
+  const path = new URL(request.url).pathname;
   const now = Date.now();
-  const refusal = gate.check(request.method, new URL(request.url).pathname, ip, auth, now);
+  const refusal = gate.check(request.method, path, ip, auth, now);
   if (refusal) return errorResponse(refusal);
   let resp;
   try {
@@ -40,7 +43,9 @@ async function toObject(request, env) {
   } catch (e) {
     return objectRefused(e);
   }
-  gate.learn(resp, now, ip, auth);
+  // Open routes ignore Authorization in the DO and answer 200 for any header; never let them whitelist arbitrary tokens in gate.good.
+  const learnAuth = classify(request.method, path) === 'open' ? '' : auth;
+  gate.learn(resp, now, ip, learnAuth);
   return resp;
 }
 /**
@@ -76,8 +81,17 @@ function edgeLimit(request, env) {
 }
 
 const BOARD_PATH = '/v1/public/leaderboard';
+const INFO_PATH = '/v1/info';
+const BUILD_RE = /^[0-9a-f]{8,64}$/i;
 /** @type {Map<string, {at: number, status: number, body: string, headers: [string, string][]}>} */
 const boardMemo = new Map();
+/** @type {Map<string, {at: number, status: number, body: string, headers: [string, string][]}>} */
+const infoMemo = new Map();
+
+function infoKey(request) {
+  const b = (request.headers.get('x-msc-build') || '').trim();
+  return BUILD_RE.test(b) ? b.toLowerCase() : '';
+}
 
 /** Canonical key (board, limit and archived season only, so extra query noise cannot dodge the memo), or null when the query is invalid (the object answers 400). */
 function boardKey(url) {
@@ -141,6 +155,42 @@ async function publicBoard(request, env) {
   return resp;
 }
 
+async function publicInfo(request, env) {
+  const ip = request.headers.get('cf-connecting-ip') || 'unknown';
+  const auth = request.headers.get('authorization') || '';
+  const now = Date.now();
+  const refusal = gate.check('GET', INFO_PATH, ip, auth, now);
+  if (refusal) return errorResponse(refusal);
+  const key = infoKey(request);
+  const hit = infoMemo.get(key);
+  if (hit && now >= hit.at && now - hit.at < LIVE_CACHE_MS) {
+    infoMemo.delete(key);
+    infoMemo.set(key, hit);
+    return fromMemo(hit);
+  }
+  const resp = await toObject(request, env);
+  if (resp.status === 200) {
+    const body = await resp.clone().text();
+    const headers = [...resp.headers].filter(([k]) => {
+      const low = k.toLowerCase();
+      return low !== 'x-msc-budget' && low !== 'x-msc-block';
+    });
+    for (const [k, v] of [...infoMemo]) {
+      if (now < v.at || now - v.at >= LIVE_CACHE_MS) infoMemo.delete(k);
+    }
+    while (infoMemo.size >= 64) {
+      let victim = null;
+      for (const k of infoMemo.keys()) {
+        if (k !== '' && k !== key) { victim = k; break; }
+      }
+      if (victim === null) victim = infoMemo.keys().next().value;
+      infoMemo.delete(victim);
+    }
+    infoMemo.set(key, { at: now, status: 200, body, headers });
+  }
+  return resp;
+}
+
 export default {
   /** The daily cron (wrangler.toml [triggers]): one call into the object, which writes yesterday's problem-report summary row. No HTTP route is involved. */
   async scheduled(_event, env, ctx) {
@@ -162,10 +212,12 @@ export default {
       const resp = await toObject(request, env);
       guard.forget();
       boardMemo.clear();
+      infoMemo.clear();
       return resp;
     }
     if (path === '/leaderboard') return pageResponse();
     if (path === BOARD_PATH) return publicBoard(request, env);
+    if (path === INFO_PATH && request.method === 'GET') return publicInfo(request, env);
     return toObject(request, env);
   },
 };

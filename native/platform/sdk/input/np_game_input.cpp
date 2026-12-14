@@ -605,6 +605,10 @@ extern "C" bool NpInputGcActionAngle(cFielder* fielder, uint16_t* direction) {
 }
 
 // 1.2: the controls rows of the Settings screen as the input code reads them, one line of the run header (tools/settings-audit checks it per choice).
+extern "C" uint32_t NpInputVitaButtons(int chan) {
+    return (chan >= 0 && chan < 4) ? g_ctl[chan].vita : 0u;
+}
+
 extern "C" int NpInputDescribe(char* out, int size) {
     const NpControlTable::Config c = NpControlTable::ConfigFromEnv();
     return snprintf(out, (size_t)size, "controls: layout=%s rear-touch=%s menu-stick=%s touch-pointer=%s pointer-speed=%.2f mega-save=%s mega-speed=%.0fx touch-mega-strike=%s touch-shakedown=%s",

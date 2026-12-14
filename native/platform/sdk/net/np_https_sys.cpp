@@ -16,6 +16,9 @@
 #include <psp2/net/netctl.h>
 #include <psp2/rtc.h>
 #include <psp2/sysmodule.h>
+
+enum NpEnumSizeCheck { NP_ESC_0 = 0 };
+static_assert(sizeof(NpEnumSizeCheck) == 4, "np_https_sys requires -fno-short-enums");
 #else
 #include <arpa/inet.h>
 #include <errno.h>
@@ -158,28 +161,31 @@ bool ThreadJoin(Thread* t, uint32_t timeout_ms) {
 static bool g_netUp;   // sceNet and sceNetCtl are initialised (by us or by the LAN code: either way they stay up for the process)
 static SpinLock g_netLock;
 static bool EnsureNet() {
-    if (g_netUp) return true;
+    if (__atomic_load_n(&g_netUp, __ATOMIC_ACQUIRE)) return true;
     g_netLock.lock();
-    bool ok = true;
-    if (sceSysmoduleIsLoaded(SCE_SYSMODULE_NET) != SCE_SYSMODULE_LOADED && sceSysmoduleLoadModule(SCE_SYSMODULE_NET) < 0) ok = false;
-    if (ok) {
-        static const int kPool = 1024 * 1024;   // if the LAN code got there first (256 KiB) sceNetInit answers EBUSY and its pool is used; we free only a pool we made
-        void* pool = malloc(kPool);
-        SceNetInitParam param;
-        memset(&param, 0, sizeof param);
-        param.memory = pool;
-        param.size = kPool;
-        const int rc = pool ? sceNetInit(&param) : -1;
-        if (rc < 0) {
-            free(pool);
-            if ((uint32_t)rc != (uint32_t)SCE_NET_ERROR_EBUSY) ok = false;
+    bool ok = __atomic_load_n(&g_netUp, __ATOMIC_RELAXED);
+    if (!ok) {
+        ok = true;
+        if (sceSysmoduleIsLoaded(SCE_SYSMODULE_NET) != SCE_SYSMODULE_LOADED && sceSysmoduleLoadModule(SCE_SYSMODULE_NET) < 0) ok = false;
+        if (ok) {
+            static const int kPool = 1024 * 1024;   // if the LAN code got there first (256 KiB) sceNetInit answers EBUSY and its pool is used; we free only a pool we made
+            void* pool = malloc(kPool);
+            SceNetInitParam param;
+            memset(&param, 0, sizeof param);
+            param.memory = pool;
+            param.size = kPool;
+            const int rc = pool ? sceNetInit(&param) : -1;
+            if (rc < 0) {
+                free(pool);
+                if ((uint32_t)rc != (uint32_t)SCE_NET_ERROR_EBUSY) ok = false;
+            }
         }
+        if (ok) {
+            const int rc = sceNetCtlInit();
+            if (rc < 0 && (uint32_t)rc != 0x80412102u) ok = false;
+        }
+        __atomic_store_n(&g_netUp, ok, __ATOMIC_RELEASE);
     }
-    if (ok) {
-        const int rc = sceNetCtlInit();
-        if (rc < 0 && (uint32_t)rc != 0x80412102u) ok = false;
-    }
-    g_netUp = ok;
     g_netLock.unlock();
     return ok;
 }

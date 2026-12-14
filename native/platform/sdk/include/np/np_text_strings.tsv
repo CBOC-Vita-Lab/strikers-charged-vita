@@ -754,3 +754,37 @@ No online account on this Vita yet, so the report cannot be sent.	Esta Vita aún
 It was saved as ux0:data/mscharged/mp-report.txt.	Se guardó como ux0:data/mscharged/mp-report.txt.	Il a été enregistré sous ux0:data/mscharged/mp-report.txt.
 To send reports, play online once.	Para enviar informes, juega en línea una vez.	Pour envoyer des rapports, jouez une fois en ligne.
 The report could not be saved.	No se pudo guardar el informe.	Le rapport n'a pas pu être enregistré.
+# (2.1) Live online activity counts (Multiplayer -> ONLINE popup, Online Central status bar, matchmaking search & Triangle queue switch)
+#@limit 0
+Quick Play	Partida rápida	Partie rapide
+Ranked	Clasificatorio	Classé
+Live now: %d online (%d Quick, %d Ranked, %d in match).	En línea ahora: %d (%d Rápida, %d Clasif., %d en partido).	En ligne: %d (%d Rapide, %d Classé, %d en match).
+Live now: %d online, %d waiting on another version.	En línea ahora: %d, %d esperando en otra versión.	En ligne: %d, %d en attente sur une autre version.
+Live now: 0 online (%d matches today).	En línea ahora: 0 (%d partidos hoy).	En ligne: 0 (%d matchs aujourd'hui).
+Live now: 0 online (1 match today).	En línea ahora: 0 (1 partido hoy).	En ligne: 0 (1 match aujourd'hui).
+Live now: 0 online right now.	En línea ahora: 0 en este momento.	En ligne: 0 en ce moment.
+Live now: checking...	En línea ahora: comprobando...	En ligne: vérification...
+Online now: %d (%d Quick, %d Ranked, %d in match)	En línea ahora: %d (%d Rápida, %d Clasif., %d en partido)	En ligne: %d (%d Rapide, %d Classé, %d en match)
+Online now: %d (%d waiting in Quick, %d in Ranked)	En línea ahora: %d (%d en Rápida, %d en Clasif.)	En ligne: %d (%d en Rapide, %d en Classé)
+Online now: %d (%d waiting on another version)	En línea ahora: %d (%d esperando en otra versión)	En ligne: %d (%d en attente sur une autre version)
+Online now: %d (%d in match)	En línea ahora: %d (%d en partido)	En ligne: %d (%d en match)
+Online now: %d (%d open rooms)	En línea ahora: %d (%d salas abiertas)	En ligne: %d (%d salons ouverts)
+Online now: %d (1 open room)	En línea ahora: %d (1 sala abierta)	En ligne: %d (1 salon ouvert)
+Online now: %d (%d matches today)	En línea ahora: %d (%d partidos hoy)	En ligne: %d (%d matchs aujourd'hui)
+Online now: %d (1 match today)	En línea ahora: %d (1 partido hoy)	En ligne: %d (1 match aujourd'hui)
+Online now: %d	En línea ahora: %d	En ligne: %d
+Opponent found! Connecting...	¡Oponente encontrado! Conectando...	Adversaire trouvé ! Connexion...
+Switching to %s...	Cambiando a %s...	Passage en %s...
+1 player waiting in %s - Press Triangle to switch	1 jugador esperando en %s - Pulsa Triángulo para cambiar	1 joueur en attente en %s - Triangle pour changer
+%d players waiting in %s - Press Triangle to switch	%d jugadores esperando en %s - Pulsa Triángulo para cambiar	%d joueurs en attente en %s - Triangle pour changer
+1 player waiting in %s (%d online)	1 jugador esperando en %s (%d en línea)	1 joueur en attente en %s (%d en ligne)
+%d players waiting in %s (%d online)	%d jugadores esperando en %s (%d en línea)	%d joueurs en attente en %s (%d en ligne)
+%d searching on another version - check updates (%d online)	%d buscando en otra versión - revisa actualizaciones (%d en línea)	%d sur une autre version - vérifiez les mises à jour (%d en ligne)
+No other players online - last match %dm ago	No hay otros jugadores en línea - último partido hace %d min	Aucun autre joueur en ligne - dernier match il y a %d min
+No other players online - last match %dh ago	No hay otros jugadores en línea - último partido hace %d h	Aucun autre joueur en ligne - dernier match il y a %d h
+No other players online - strikers.psvita.dev/leaderboard	No hay otros jugadores en línea - strikers.psvita.dev/leaderboard	Aucun autre joueur en ligne - strikers.psvita.dev/leaderboard
+No other players online right now	No hay otros jugadores en línea ahora	Aucun autre joueur en ligne pour l'instant
+%s - %d online, %d in match, %d searching	%s - %d en línea, %d en partido, %d buscando	%s - %d en ligne, %d en match, %d en recherche
+%s - %d online (%d Quick, %d Ranked)	%s - %d en línea (%d Rápida, %d Clasif.)	%s - %d en ligne (%d Rapide, %d Classé)
+%s - Searching... strikers.psvita.dev/leaderboard	%s - Buscando... strikers.psvita.dev/leaderboard	%s - Recherche... strikers.psvita.dev/leaderboard
+%s - Searching for an opponent...	%s - Buscando oponente...	%s - Recherche d'un adversaire...

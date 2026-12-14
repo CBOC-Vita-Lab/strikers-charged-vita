@@ -24,7 +24,7 @@ async function setup(envOverrides = {}) {
     let data; try { data = JSON.parse(text); } catch { data = text; }
     return { status: r.status, data, headers: r.headers };
   };
-  return { srv, calls, go, env };
+  return { srv, calls, go, env, worker };
 }
 
 describe('Worker gate', () => {
@@ -101,5 +101,103 @@ describe('public board memo recheck', () => {
     expect(infos).toBeLessThanOrEqual(11);
     expect(boards).toBeLessThanOrEqual(11);
     expect(calls.n).toBeLessThanOrEqual(22);
+  });
+
+  it('memoizes GET /v1/info for 5 s keyed by X-Msc-Build and clears on /v1/admin/switches', async () => {
+    const { srv, calls, go, env, worker } = await setup({ ADMIN_TOKEN: 'adm-secret-test' });
+    const a = await signUp(srv, 'MemoA1', 2);
+    const b = await signUp(srv, 'MemoB2', 2);
+    await srv.call('POST', '/v1/ranked/queue', {}, a.token, { 'x-msc-proto': '1', 'x-msc-app': '2.1.0', 'x-msc-build': '1a2b3c4d' });
+    await srv.call('POST', '/v1/ranked/queue', { mode: 'quick' }, b.token, { 'x-msc-proto': '1', 'x-msc-app': '2.1.0', 'x-msc-build': 'deadbeef' });
+
+    const getInfo = async (build, ip = '203.0.113.44') => {
+      const h = { 'cf-connecting-ip': ip, 'x-msc-proto': '1', 'x-msc-app': '2.1.0' };
+      if (build) h['x-msc-build'] = build;
+      const r = await worker.fetch(new Request('https://svc.invalid/v1/info', { method: 'GET', headers: h }), env);
+      return { status: r.status, data: await r.json(), cache: r.headers.get('x-msc-cache') };
+    };
+
+    const realNow = Date.now;
+    let t = realNow();
+    Date.now = () => t;
+    try {
+      const before = calls.n;
+      const r1 = await getInfo('1a2b3c4d');
+      expect(r1.status).toBe(200);
+      expect(r1.cache).toBeNull();
+      expect(r1.data.live).toMatchObject({ searchingRanked: 1, searchingQuick: 0, otherBuild: 1 });
+      const r2 = await getInfo('1A2B3C4D', '203.0.113.45');
+      expect(r2.cache).toBe('hit');
+      expect(r2.data.live).toMatchObject({ searchingRanked: 1, searchingQuick: 0, otherBuild: 1 });
+      expect(calls.n).toBe(before + 1);
+
+      // Different build misses and gets its own slice
+      const r3 = await getInfo('deadbeef', '203.0.113.46');
+      expect(r3.cache).toBeNull();
+      expect(r3.data.live).toMatchObject({ searchingRanked: 0, searchingQuick: 1, otherBuild: 1 });
+      expect(calls.n).toBe(before + 2);
+
+      // Admin switches clears infoMemo immediately
+      const swBody = JSON.stringify({ kill: [], message: 'hi' });
+      const swResp = await worker.fetch(new Request('https://svc.invalid/v1/admin/switches', {
+        method: 'POST',
+        headers: { 'cf-connecting-ip': '203.0.113.7', authorization: 'Bearer adm-secret-test', 'content-type': 'application/json', 'content-length': String(swBody.length) },
+        body: swBody,
+      }), env);
+      expect(swResp.status).toBe(200);
+      const r4 = await getInfo('1a2b3c4d', '203.0.113.47');
+      expect(r4.cache).toBeNull();
+      expect(r4.data.message).toBe('hi');
+
+      // Expiry after 5 s misses memo
+      t += 5001;
+      const r5 = await getInfo('1a2b3c4d', '203.0.113.48');
+      expect(r5.cache).toBeNull();
+      // Cache hit preserves x-msc-proto and survives 70 distinct bogus X-Msc-Build probes (bounded LRU, not clear())
+      const r6 = await worker.fetch(new Request('https://svc.invalid/v1/info', { headers: { 'cf-connecting-ip': '203.0.113.49', 'x-msc-build': '1a2b3c4d' } }), env);
+      expect(r6.headers.get('x-msc-cache')).toBe('hit');
+      expect(r6.headers.get('x-msc-proto')).toBe('1');
+      for (let i = 0; i < 70; i++) {
+        const fake = `b00000${String(i).padStart(2, '0')}`;
+        await getInfo(fake, `203.0.113.${100 + (i % 100)}`);
+        if (i % 20 === 0) await getInfo('1a2b3c4d', '203.0.113.50');
+      }
+      const r7 = await getInfo('1a2b3c4d', '203.0.113.51');
+      expect(r7.cache).toBe('hit');
+    } finally { Date.now = realNow; }
+  });
+
+  it('never whitelists forged Authorization tokens in gate.good via open GET /v1/info', async () => {
+    const { env, worker } = await setup();
+    const badEnv = {
+      ...env,
+      GAME: {
+        idFromName: () => 'main',
+        get: () => ({
+          fetch: async (req) => {
+            const u = new URL(req.url);
+            if (u.pathname === '/v1/info') return new Response(JSON.stringify({ proto: 1, live: { online: 0 } }), { status: 200, headers: { 'content-type': 'application/json', 'x-msc-proto': '1' } });
+            return new Response(JSON.stringify({ error: { code: 'daily_cap', reason: 'addr-bad' } }), { status: 429, headers: { 'content-type': 'application/json', 'x-msc-block': 'addr-bad' } });
+          },
+        }),
+      },
+    };
+    const ip = '203.0.113.88';
+    const forged = 'Bearer ' + 'A'.repeat(43);
+    // Step 1: Learn addr-bad for ip
+    const blocked = await worker.fetch(new Request('https://svc.invalid/v1/me', { headers: { 'cf-connecting-ip': ip, authorization: forged } }), badEnv);
+    expect(blocked.status).toBe(429);
+    // Step 2: Hit open /v1/info with forged Authorization (cache miss via unique X-Msc-Build)
+    const infoResp = await worker.fetch(new Request('https://svc.invalid/v1/info', { headers: { 'cf-connecting-ip': ip, authorization: forged, 'x-msc-build': '99887766' } }), badEnv);
+    expect(infoResp.status).toBe(200);
+    // Step 3: Authenticated /v1/me with forged token must STILL be rejected at the edge by addr-bad (NOT whitelisted in gate.good)
+    let hitDo = false;
+    const checkEnv = {
+      ...env,
+      GAME: { idFromName: () => 'main', get: () => ({ fetch: async () => { hitDo = true; return new Response('{}', { status: 200 }); } }) },
+    };
+    const retry = await worker.fetch(new Request('https://svc.invalid/v1/me', { headers: { 'cf-connecting-ip': ip, authorization: forged } }), checkEnv);
+    expect(retry.status).toBe(429);
+    expect(hitDo).toBe(false);
   });
 });

@@ -32,7 +32,7 @@ extern "C" uint64_t np_time_ns(void) __attribute__((weak));   // the SDK layer's
 
 namespace {
 
-const int kMaxChars = 120;
+const int kMaxChars = 200;
 
 int EnvInt(const char* name, int fallback) {
     const char* v = getenv(name);
@@ -239,8 +239,12 @@ static void RenderSettingsHelp() {
     const nlMatrix4& matView = g_helpMatView;
     const nlFont* font = g_helpFont ? g_helpFont : (FontManager::Instance() ? FontManager::Instance()->GetFontByHashID(0) : 0);
     if (!font) return;
-    const float y = -180.0f, scale = 0.5f, boxW = 380.0f, z = 0.0f;   // (the panel's steel foot under DONE; tuned on the host picture)
-    const float boxH = 40.0f;
+    const bool feBanner = (g_helpFont == 0);
+    const float y = feBanner ? -212.0f : -180.0f;
+    const float scale = feBanner ? 0.52f : 0.5f;
+    const float boxW = feBanner ? 640.0f : 380.0f;
+    const float z = 0.0f;   // (Vita Settings steel foot under DONE, or wider bottom footer for FE Online scenes)
+    const float boxH = feBanner ? 48.0f : 40.0f;
     nlMatrix4 local, text;
     nlMakeScaleMatrix(local, scale, scale, 1.0f);
     local.m42 += y;

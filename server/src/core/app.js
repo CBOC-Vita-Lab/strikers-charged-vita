@@ -196,7 +196,7 @@ export function createApp(deps) {
     R('POST', '/v1/ranked/queue', { auth: true, kill: 'ranked', rl: ['qjoin', 10, 600, 'pid'], pace: true }, (c, r) => ranked.joinQueue(c, r.player, r.body, r.build)),
     R('POST', '/v1/ranked/queue/resume', { auth: true, kill: 'ranked', rl: ['qresume', 20, 600, 'pid'], pace: true }, (c, r) => ranked.resumeQueue(c, r.player, r.body)),
     R('GET', '/v1/ranked/queue', { auth: true, rl: ['qpoll', 120, 60, 'pid'], pace: true, hold: 'queue' }, (c, r) => ranked.pollQueue(c, r.player)),
-    R('DELETE', '/v1/ranked/queue', { auth: true, rl: ['qleave', 20, 60, 'pid'] }, (c, r) => { noBody(r.body); return ranked.leaveQueue(c, r.player); }),
+    R('DELETE', '/v1/ranked/queue', { auth: true, rl: ['qleave', 20, 60, 'pid'] }, (c, r) => { noBody(r.body); return ranked.leaveQueue(c, r.player, { forSwitch: r.query.get('switch') === '1' }); }),
 
     // friends (core/friends.js): the list is a held poll for the online menu; everything else is one small request
     R('GET', '/v1/friends', { auth: true, kill: 'friends', rl: ['friends', 120, 60, 'pid'], pace: true, hold: 'friends' }, (c, r) => {
@@ -259,7 +259,7 @@ export function createApp(deps) {
       resultWindowSec: cfg.matches.resultWindowMs / 1000,
       app: { min: cfg.minApp || null, latest: cfg.latestApp || null },
       link: { pingAfterSec: cfg.rooms.quietMs / 1000, lostAfterSec: cfg.rooms.lostMs / 1000, queueDropSec: cfg.queue.staleMs / 1000, joinAckSec: cfg.rooms.ackMs / 1000, natLifeSec: cfg.rooms.natLifeMs / 1000 },
-      live: liveStats(c, { build: r && r.build ? r.build : '' }),
+      live: liveStats(c, { build: r && r.build ? r.build : '', includeOtherBuild: true }),
       servers: cfg.serverList,
     };
   }

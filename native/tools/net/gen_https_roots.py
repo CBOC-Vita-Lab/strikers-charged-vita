@@ -31,6 +31,10 @@ ROOTS = [
     ("SSL.com_TLS_RSA_Root_CA_2022", "SSL.com via Cloudflare TLS Issuing RSA CA"),
     ("SSL.com_Root_Certification_Authority_ECC", "SSL.com, 2016 ECC root (Transit ECC CA R2)"),
     ("SSL.com_Root_Certification_Authority_RSA", "SSL.com, 2016 RSA root (Transit RSA CA R2)"),
+    ("USERTrust_ECC_Certification_Authority", "Sectigo backup CA via USERTrust (cross-signed E46)"),
+    ("USERTrust_RSA_Certification_Authority", "Sectigo backup CA via USERTrust (cross-signed R46)"),
+    ("Sectigo_Public_Server_Authentication_Root_E46", "Sectigo ECDSA root (Cloudflare backup CA)"),
+    ("Sectigo_Public_Server_Authentication_Root_R46", "Sectigo RSA root (Cloudflare backup CA)"),
 ]
 
 

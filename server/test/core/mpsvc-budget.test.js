@@ -257,4 +257,24 @@ describe('daily ceilings', () => {
     expect(srv.app.cfg.budget.addrDay).toBe(30000);
     expect(srv.app.cfg.budget.daily).toBe(45000);
   });
+
+  it('UTC-midnight rollback guard: stale pre-midnight timestamp never rolls budget day backward or wipes day D+1 maps', async () => {
+    const srv = makeServer({ DAILY_REQUEST_BUDGET: '1000', ADDR_OPEN_DAY: '2' });
+    const d0 = Date.UTC(2026, 10, 15, 23, 59, 59, 900);
+    const d1 = Date.UTC(2026, 10, 16, 0, 0, 0, 100);
+    const day1 = Math.floor(d1 / 86400000);
+    srv.clock.now = d0;
+    expect((await info(srv, '203.0.113.70')).status).toBe(200);
+    srv.clock.now = d1;
+    expect((await info(srv, '203.0.113.71')).status).toBe(200);
+    expect((await info(srv, '203.0.113.71')).status).toBe(200);
+    // Simulate a late/stale timestamp from before midnight reaching budget directly
+    srv.app.budget.admit(d0, 'open', '203.0.113.72');
+    srv.app.budget.flush(d0);
+    expect(srv.app.budget.summary(d1).day).toBe(day1);
+    const saved = srv.store.sql.exec(`SELECT value FROM settings WHERE key = ?`, 'budget').toArray()[0].value;
+    expect(saved.startsWith(`${day1}:`)).toBe(true);
+    // Day D+1 per-address ceiling must remain intact (2 already used -> 3rd refused)
+    expect((await info(srv, '203.0.113.71')).status).toBe(429);
+  });
 });

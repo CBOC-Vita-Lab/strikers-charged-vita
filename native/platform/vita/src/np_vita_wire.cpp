@@ -91,6 +91,8 @@ struct np_gx_config {
     int array_default_le;
 };
 int np_gx_start(const np_gx_config* config) __attribute__((weak));
+int NpVitaMovieActive(void) __attribute__((weak));
+unsigned int NpVitaMovieProgress(void) __attribute__((weak));
 }
 
 // Weak C++ hooks from platform/sdk/net & dwc (same linkage as np_vita_platform.cpp):
@@ -419,13 +421,33 @@ static int PowerCallback(int, int, int powerInfo, void*) {
     }
     return 0;
 }
+static bool MovieKeepAwakeNow() {
+    static unsigned int lastTick = 0;
+    static int quietSec = 0;
+    static bool wasActive = false;
+    if (!NpVitaMovieActive || NpVitaMovieActive() == 0) {
+        wasActive = false;
+        quietSec = 0;
+        return false;
+    }
+    const unsigned int cur = NpVitaMovieProgress ? NpVitaMovieProgress() : 0u;
+    if (!wasActive || cur != lastTick) {
+        wasActive = true;
+        lastTick = cur;
+        quietSec = 0;
+        return true;
+    }
+    // Allow brief buffering up to 5 s, then release keep-awake so a stalled movie can never burn in OLED.
+    return ++quietSec <= 5;
+}
 static bool KeepAwakeNow() {
     if (VitaConsole::FatalShown()) return false;
     if (g_settingsActive.load(std::memory_order_acquire)) return false;
     if (g_harnessKeepAwake.load(std::memory_order_relaxed)) return true;
     return VitaBootScreen::Active() ||
            VitaPlatform::FrameCount() < 2 ||
-           (VgxShaderCompiling && VgxShaderCompiling() != 0);
+           (VgxShaderCompiling && VgxShaderCompiling() != 0) ||
+           MovieKeepAwakeNow();
 }
 static int PowerWatch(SceSize, void*) {
     const SceUID cb = sceKernelCreateCallback("np_power_cb", 0, PowerCallback, nullptr);

@@ -36,9 +36,9 @@ describe('live activity snapshot', () => {
 
     // /v1/info carries live activity (filtered to caller's build when header present; aggregate when absent)
     const infoAll = (await s.call('GET', '/v1/info')).data.live;
-    expect(infoAll).toMatchObject({ online: 4, searchingRanked: 2, searchingQuick: 1, inMatch: 0, openRooms: 1, matchesToday: 0, lastMatchMs: null });
+    expect(infoAll).toMatchObject({ online: 4, searchingRanked: 2, searchingQuick: 1, otherBuild: 0, inMatch: 0, openRooms: 1, matchesToday: 0, lastMatchMs: null });
     const infoBuild = (await s.call('GET', '/v1/info', undefined, undefined, APP('1a2b3c4d'))).data.live;
-    expect(infoBuild).toMatchObject({ online: 4, searchingRanked: 1, searchingQuick: 1, inMatch: 0, openRooms: 1 });
+    expect(infoBuild).toMatchObject({ online: 4, searchingRanked: 1, searchingQuick: 1, otherBuild: 1, inMatch: 0, openRooms: 1 });
 
     // /v1/public/leaderboard carries aggregate live activity without otherBuild or private data
     const board = (await s.call('GET', '/v1/public/leaderboard')).data;
@@ -197,5 +197,26 @@ describe('cross-region matchmaking responsiveness', () => {
     s.app.sweep();
     const st = await s.call('GET', '/v1/admin/stats', undefined, undefined, { authorization: `Bearer ${s.env.ADMIN_TOKEN}` });
     expect(st.data.budget.alarms).toBe(1);
+  });
+
+  it('DELETE /v1/ranked/queue?switch=1 returns alreadyMatched room instead of voiding a freshly paired match', async () => {
+    const s = makeServer();
+    const a = await signUp(s, 'SwRaceA', 2);
+    const b = await signUp(s, 'SwRaceB', 2);
+    await s.call('POST', '/v1/ranked/queue', {}, a.token, APP());
+    const jb = await s.call('POST', '/v1/ranked/queue', {}, b.token, APP());
+    expect(jb.status).toBe(200);
+    expect(jb.data.status).toBe('matched');
+    const code = jb.data.roomCode;
+    // Player A hits Triangle-to-switch just after B paired with them: must return matched room, NOT delete & void
+    const sw = await s.call('DELETE', '/v1/ranked/queue?switch=1', undefined, a.token, APP());
+    expect(sw.status).toBe(200);
+    expect(sw.data.ok).toBe(false);
+    expect(sw.data.alreadyMatched).toBe(true);
+    expect(sw.data.status).toBe('matched');
+    expect(sw.data.roomCode).toBe(code);
+    expect(sw.data.room?.code).toBe(code);
+    const room = s.store.sql.exec(`SELECT state FROM rooms WHERE code = ?`, code).toArray()[0];
+    expect(room.state).toBe('joined');
   });
 });

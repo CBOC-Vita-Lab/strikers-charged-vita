@@ -168,7 +168,7 @@ int main(int argc, char** argv) {
         a = Get(Url("good", "/hello"));
         Show("production roots vs test CA", a);
         CHECK(a.r.error == NP_HTTPS_E_CERT && (a.r.cert_flags & NP_HTTPS_CERT_UNTRUSTED), "err %s flags 0x%x", np_https_error_name(a.r.error), a.r.cert_flags);
-        CHECK(np_https_test_root_count() == 8, "bundled roots %d", np_https_test_root_count());
+        CHECK(np_https_test_root_count() == 12, "bundled roots %d", np_https_test_root_count());
         UseTestRoots();
     }
 

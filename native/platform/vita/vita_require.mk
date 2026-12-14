@@ -30,6 +30,7 @@ NP_REQUIRE_SYMS := \
   vgx_host_pack_misses VgxBackendLivePlay NpDvdKeepStats \
   VgxNextCopyClearOnly VgxPpaaMode VgxPpaaCutHint VgxGpuSceneEpoch VgxGpuSceneSkip VgxGpuSampleIdle VgxHeldGovLevel VgxHostMidSceneFlush VgxHostAsyncWorkerAllocStats \
   vglSetFramebufferDetachKeep vglGetGcJobStats vglGetDualRTStats vglFlushStreamArena vglFramebufferDualRT vglTexAnisoOff vglTiledStats vglSetTiledTargets vglTexMakeTiledTarget vglTexIsTiled vglSetUniHistCap vgl_mem_get_type_by_addr vglSetWriteCopyFallback vglWriteCopyStats8 vglSetTextureCopyDma vglTextureCopyStats \
+  vglGetDirectFlips vglGetDirectRefusals vglGetDisplayFailure vglGetDisplayTextures vglGetSceneBeginFailures vglGetValidRegionRefusals vglGetValidRegionScenes vglIsDisplayTexture vglMakeDisplayTexture vglSetFramebufferDepthSampled vglSetNextFlip vglSetNextSceneValidRegion vglSetTiledOffscreenDepth vglTileNativeEfb vgx_vita_has_packed_fragment \
   _ZN3vgx13StadiumSignalEv _ZN3vgx12TexCacheLostEj _ZN3vgx19DlCacheBranchCountsEPy _ZN3vgx12DlKeepActiveEv _ZN3vgx11DlKeepSavedEv _ZN3vgx19GetDrawSwitchCountsERNS_16DrawSwitchCountsE _ZN3vgx14IsBallFinTexIdEj
 # (the last six are C++ names in namespace vgx, so they are given mangled; the test checks the plain name against the weak declarations)
 NP_REQUIRE_FLAGS := $(addprefix -Wl$(comma)--require-defined=,$(NP_REQUIRE_SYMS))

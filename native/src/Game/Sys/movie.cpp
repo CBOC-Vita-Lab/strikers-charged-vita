@@ -81,6 +81,13 @@ void SetSyncedDecode(bool value)
     g_bSyncedDecode = value;
 }
 
+#ifdef NP_NATIVE
+static int g_npMovieActive = 0;
+static unsigned int g_npMovieDecodeTick = 0;
+extern "C" int NpVitaMovieActive(void) { return __atomic_load_n(&g_npMovieActive, __ATOMIC_ACQUIRE); }
+extern "C" unsigned int NpVitaMovieProgress(void) { return __atomic_load_n(&g_npMovieDecodeTick, __ATOMIC_ACQUIRE); }
+#endif
+
 bool MovieStart(
     const char* szFilename, bool bSound, bool bLoopMovie, bool bMono)
 {
@@ -175,6 +182,10 @@ bool MovieStart(
     g_bFinished = false;
     start = true;
     g_bActive = true;
+#ifdef NP_NATIVE
+    __atomic_store_n(&g_npMovieDecodeTick, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_npMovieActive, bLoopMovie ? 0 : 1, __ATOMIC_RELEASE);
+#endif
     g_uCurrentFrame = 0;
     return true;
 }
@@ -190,6 +201,9 @@ bool MovieStop()
     NpFsGate("moviestop");
 
     g_bActive = false;
+#ifdef NP_NATIVE
+    __atomic_store_n(&g_npMovieActive, 0, __ATOMIC_RELEASE);
+#endif
     lbl_806E2419 = false;
 
 #ifdef NP_NATIVE
@@ -242,6 +256,9 @@ bool MoviePlay()
     if (g_bMovieMustStop)
     {
         g_bFinished = true;
+#ifdef NP_NATIVE
+        __atomic_store_n(&g_npMovieActive, 0, __ATOMIC_RELEASE);
+#endif
         return false;
     }
 
@@ -352,6 +369,9 @@ bool MoviePlay()
         }
         if (picture)
         {
+#ifdef NP_NATIVE
+            __atomic_fetch_add(&g_npMovieDecodeTick, 1u, __ATOMIC_RELEASE);
+#endif
             GXInvalidateTexAll();
             pTex[0]->Prepare();
             pTex[1]->Prepare();

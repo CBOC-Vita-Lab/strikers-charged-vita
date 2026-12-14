@@ -41,6 +41,58 @@
 #include "Game/FE/tlDefault.h"
 #include "Game/SH/SHOnlineHub.h"
 #include "platform/sdk/dwc/np_online_flow.h"
+#include "platform/sdk/net/np_settings_help.h"
+
+extern "C" void NpOnlineRequestLiveRefresh(int force) __attribute__((weak));
+extern "C" void NpOnlinePollLiveRefresh(void) __attribute__((weak));
+extern "C" void NpOnlineCancelLiveRefresh(void) __attribute__((weak));
+extern "C" uint64_t NpOnlineLiveStatsUpdatedMs(void) __attribute__((weak));
+extern "C" int NpOnlineFormatHubStatus(char* out, size_t size) __attribute__((weak));
+
+static char sOnlineHubLiveStatus[192] = "";
+static uint64_t sOnlineHubLiveStamp = 0;
+
+static inline void ClearOnlineHubLiveStatus()
+{
+    sOnlineHubLiveStamp = 0;
+    if (sOnlineHubLiveStatus[0])
+    {
+        NpSettingsHelpShow(0, 0, 0, 0);
+        sOnlineHubLiveStatus[0] = 0;
+    }
+}
+
+static inline void RefreshOnlineHubLiveStatus(SHOnlineHub* hub)
+{
+    if (!hub || g_pNetworkSessionBase->GetSessionMode() == NET_MODE_LAN || !NpOnlineFormatHubStatus)
+    {
+        ClearOnlineHubLiveStatus();
+        return;
+    }
+    const uint64_t stamp = NpOnlineLiveStatsUpdatedMs ? NpOnlineLiveStatsUpdatedMs() : 0u;
+    if (stamp == 0)
+    {
+        ClearOnlineHubLiveStatus();
+        return;
+    }
+    if (stamp == sOnlineHubLiveStamp && sOnlineHubLiveStatus[0])
+        return;
+    sOnlineHubLiveStamp = stamp;
+    char status[192];
+    if (NpOnlineFormatHubStatus(status, sizeof(status)) && status[0])
+    {
+        if (strcmp(status, sOnlineHubLiveStatus) != 0)
+        {
+            nlStrNCpy(sOnlineHubLiveStatus, status, sizeof(sOnlineHubLiveStatus));
+            sOnlineHubLiveStatus[sizeof(sOnlineHubLiveStatus) - 1] = 0;
+            NpSettingsHelpShow(sOnlineHubLiveStatus, 0, 0, hub->mFEScene);
+        }
+    }
+    else
+    {
+        ClearOnlineHubLiveStatus();
+    }
+}
 
 static inline void ShowOnlineHubDialog(SHOnlineHub* hub, ePopupMenu type);
 
@@ -85,6 +137,9 @@ SHOnlineHub::SHOnlineHub()
 
 SHOnlineHub::~SHOnlineHub()
 {
+    ClearOnlineHubLiveStatus();
+    if (NpOnlineCancelLiveRefresh)
+        NpOnlineCancelLiveRefresh();
 }
 
 void SHOnlineHub::SceneCreated()
@@ -117,6 +172,9 @@ void SHOnlineHub::SceneCreated()
     UpdateStrikerOfTheDay();
     FEMusic::StartStreamIfDifferent(8);
     g_pFriendManager->SetOwnStatusInitial(1);
+    ClearOnlineHubLiveStatus();
+    if (g_pNetworkSessionBase->GetSessionMode() != NET_MODE_LAN && NpOnlineRequestLiveRefresh)
+        NpOnlineRequestLiveRefresh(0);
 }
 
 void SHOnlineHub::Update(float dt)
@@ -148,9 +206,11 @@ void SHOnlineHub::Update(float dt)
             UpdateOnlineHubMiiIcon(this);
             UpdateStrikerOfTheDay();
             mState = ONLINE_HUB_READY;
+            RefreshOnlineHubLiveStatus(this);
         }
         else if (mState == ONLINE_HUB_EXITING_FORWARD)
         {
+            ClearOnlineHubLiveStatus();
             switch (mPressedItem)
             {
             case ONLINE_HUB_FRIEND_MATCH:
@@ -165,6 +225,7 @@ void SHOnlineHub::Update(float dt)
         }
         else if (mState == ONLINE_HUB_EXITING_BACK)
         {
+            ClearOnlineHubLiveStatus();
             FEAudio::PlayAnimAudioEvent(0x4430B152, 0, 0, 1);
             GameSceneManager::Instance()->Pop();
             FrontEndPresentation::GetInstance()->Call("TransitionOnlineMatchToMainMenu");
@@ -173,6 +234,7 @@ void SHOnlineHub::Update(float dt)
     }
     if (!GameSceneManager::Instance()->IsOnStack(SCENE_POPUP_MENU) && g_pFriendManager->FindHostInvitation())
     {
+        ClearOnlineHubLiveStatus();
         FriendManager* friendManager = g_pFriendManager;
         friendManager->mReturnScene = SCENE_ONLINE_MENU;
         friendManager->mPreviousRankedMode = 0;
@@ -206,6 +268,7 @@ void SHOnlineHub::Update(float dt)
         mHelpButton.HandlePointerEvent(&event);
         if (mBackButton.UpdateBackButton(event, dt))
         {
+            ClearOnlineHubLiveStatus();
             mState = ONLINE_HUB_EXITING_BACK;
             SHNavigation* scene = GetNavigationScene();
             if (scene != 0)
@@ -215,6 +278,13 @@ void SHOnlineHub::Update(float dt)
             return;
         }
     }
+    if (g_pNetworkSessionBase->GetSessionMode() != NET_MODE_LAN)
+    {
+        if (NpOnlinePollLiveRefresh)
+            NpOnlinePollLiveRefresh();
+        if (mState == ONLINE_HUB_READY && !mPopupActive)
+            RefreshOnlineHubLiveStatus(this);
+    }
     mRefreshTimer += dt;
     if (mRefreshTimer >= 1.0f)
     {
@@ -222,6 +292,8 @@ void SHOnlineHub::Update(float dt)
         UpdateLocalStats();
         UpdateStrikerOfTheDay();
         UpdateOnlineHubMiiIcon(this);
+        if (g_pNetworkSessionBase->GetSessionMode() != NET_MODE_LAN && NpOnlineRequestLiveRefresh)
+            NpOnlineRequestLiveRefresh(0);
         mRefreshTimer = 0.0f;
     }
 }
@@ -413,6 +485,7 @@ void SHOnlineHub::OnPointerPress(unsigned int index, void* context)
     }
     if (change)
     {
+        ClearOnlineHubLiveStatus();
         mPressedItem = item;
         for (int i = 0; i < 4; ++i)
             GetPointerInstance(i)->SetActiveSlide("waiting", true, false);
@@ -429,6 +502,8 @@ void SHOnlineHub::OnDialogDismissed()
 {
     g_pFriendManager->SetOwnStatusInitial(1);
     mPopupActive = false;
+    if (mState == ONLINE_HUB_READY)
+        RefreshOnlineHubLiveStatus(this);
 }
 
 void SHOnlineHub::OnErrorDismissed()
@@ -483,6 +558,7 @@ static inline void ShowOnlineHubDialog(SHOnlineHub* hub, ePopupMenu type)
 {
     if (GameSceneManager::Instance()->GetSceneType(GameSceneManager::Instance()->GetCurrentScene()) != SCENE_POPUP_MENU)
     {
+        ClearOnlineHubLiveStatus();
         FEPopupMenu* popup = (FEPopupMenu*)GameSceneManager::Instance()->Push(SCENE_POPUP_MENU, SCREEN_NOTHING, false);
         popup->Create(type, Bind<void>(MemFun(&SHOnlineHub::OnDialogDismissed), hub));
         hub->mPopupActive = true;
@@ -493,6 +569,7 @@ inline void SHOnlineHub::ShowError(int error)
 {
     if (GameSceneManager::Instance()->GetSceneType(GameSceneManager::Instance()->GetCurrentScene()) != SCENE_POPUP_MENU)
     {
+        ClearOnlineHubLiveStatus();
         FEPopupMenu* popup = (FEPopupMenu*)GameSceneManager::Instance()->Push(SCENE_POPUP_MENU, SCREEN_NOTHING, false);
         popup->Create((ePopupMenu)error,
             Function<FnVoidVoid>(Bind<void>(MemFun(&SHOnlineHub::OnErrorDismissed), this)));

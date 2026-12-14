@@ -38,12 +38,17 @@ extern "C" uint64_t np_time_ns(void) __attribute__((weak));               // the
 extern "C" int np_https_clock_ok(void) __attribute__((weak));             // np_https.h: the console clock is not earlier than this build
 extern "C" const char* NpLanPlayerName(void);                              // np_lan.h
 extern "C" unsigned NpLanFingerprint(void);                                // np_lan.h
+extern "C" uint32_t NpLanFingerprintForOnlineQueue(void) __attribute__((weak));   // so_net.cpp: standard-Mega-Strikes fingerprint for ranked/quick queue
 extern "C" int NpLanPartnerRefused(void) __attribute__((weak));            // np_lan.cpp (mpbeta27): the link refused a console with another build in this session
 extern "C" void NpLanLinkRestored(void) __attribute__((weak));             // np_lan.h: the link was rebuilt, the session layer may send again
 extern "C" int NpPlatformWifiUp(void) __attribute__((weak));              // vlink_vita.cpp: 1 connected, 0 not, -1 unknown
 extern "C" const NpSdkConfig* NpSdk_GetConfig(void) __attribute__((weak));   // the SDK layer's configuration (data_dir); absent in the standalone tests
 extern "C" int NpOnlineCentralAvailable(void) __attribute__((weak));
 extern "C" int NpOnlineGetLiveCounts(int* online, int* searchingRanked, int* searchingQuick, int* otherBuild, int* inMatch, int* openRooms, int* matchesToday, int64_t* lastMatchMs, uint64_t* ageMs) __attribute__((weak));
+extern "C" void NpOnlineRequestLiveRefresh(int force) __attribute__((weak));
+extern "C" void NpOnlinePollLiveRefresh(void) __attribute__((weak));
+extern "C" void NpOnlineCancelLiveRefresh(void) __attribute__((weak));
+extern "C" uint64_t NpOnlineLiveStatsUpdatedMs(void) __attribute__((weak));
 extern "C++" void NpOnlineForgetAccount() __attribute__((weak));   // np_dwc_login.cpp: online.dat, online_name.txt and online_queue.dat with every copy (absent in the standalone tests)       // np_online_flow.cpp: Online Central is linked (absent in the standalone tests)
 
 namespace {
@@ -393,8 +398,9 @@ struct Flow {
     bool choiceShown;           // S_CHOOSE: the HOST / JOIN popup was opened
     bool friendsLevel;          // S_CHOOSE is the FRIENDS popup (FRIEND LIST / HOST A ROOM / JOIN WITH A CODE), reached from S_ONLINE
     int localPick;
+    uint64_t liveStamp;         // last NpOnlineLiveStatsUpdatedMs() rendered into the S_ONLINE popup
     Flow() : state(S_IDLE), after(S_IDLE), pendingResult(-1), settle(0), role(R_HOST), failNext(S_IDLE), offerTest(false), keyboardTries(0), keyboardOpen(false), stageAt(0),
-             httpHandle(0), baseTry(0), stage(0), inviteFileWritten(false), popupWanted(false), choiceShown(false), friendsLevel(false), localPick(kNpMenuNearby) {
+             httpHandle(0), baseTry(0), stage(0), inviteFileWritten(false), popupWanted(false), choiceShown(false), friendsLevel(false), localPick(kNpMenuNearby), liveStamp(0) {
         code[0] = 0;
         typedCode[0] = 0;
         typedName[0] = 0;
@@ -476,8 +482,13 @@ bool StartRegister() {
     std::vector<std::string> headers;
     headers.push_back("Content-Type: application/json");
     headers.push_back(std::string("X-Msc-App: ") + AppVersion());
-    char build[40];
-    snprintf(build, sizeof build, "X-Msc-Build: %08x", NpLanFingerprint());
+    char build[48];
+#ifdef NP_ONLINE_BUILD
+    snprintf(build, sizeof build, "X-Msc-Build: %s", NP_ONLINE_BUILD);
+#else
+    const unsigned fp = NpLanFingerprintForOnlineQueue ? unsigned(NpLanFingerprintForOnlineQueue()) : NpLanFingerprint();
+    snprintf(build, sizeof build, "X-Msc-Build: %08x", fp);
+#endif
     headers.push_back(build);
     std::string err;
     g_flow.httpHandle = NpNet::HttpStart("POST", urls[size_t(g_flow.baseTry)] + "/v1/register", body, headers, 15000, &err);
@@ -756,6 +767,36 @@ void AccountReady() {
     }
 }
 
+std::string OnlineChoicePrompt() {
+    // Translate the base paragraph and the live line separately before joining with {p}, because NpText::Sentences splits on ". " (space),
+    // not ".{p}". Always include the live line (with a placeholder while fetching) so FEPopupMenu sizes the box once on open without overflow.
+    const int lang = NpText::CurrentLanguage();
+    char base[384];
+    NpText::Sentences(lang,
+                      "Friends: play with someone you know. Play with anyone: a quick match that does not count on the leaderboards. "
+                      "Ranked match: counts on the leaderboards. Circle goes back.",
+                      base, sizeof base);
+    char extraEn[160];
+    snprintf(extraEn, sizeof extraEn, "Live now: checking...");
+    if (NpOnlineGetLiveCounts) {
+        int online = 0, sr = 0, sq = 0, ob = 0, inMatch = 0, today = 0;
+        uint64_t ageMs = 0;
+        if (NpOnlineGetLiveCounts(&online, &sr, &sq, &ob, &inMatch, 0, &today, 0, &ageMs) && ageMs < 180000) {
+            if (online == 0 && today > 1) snprintf(extraEn, sizeof extraEn, "Live now: 0 online (%d matches today).", today);
+            else if (online == 0 && today == 1) snprintf(extraEn, sizeof extraEn, "Live now: 0 online (1 match today).");
+            else if (online == 0) snprintf(extraEn, sizeof extraEn, "Live now: 0 online right now.");
+            else if (ob > 0 && sr == 0 && sq == 0) snprintf(extraEn, sizeof extraEn, "Live now: %d online, %d waiting on another version.", online, ob);
+            else snprintf(extraEn, sizeof extraEn, "Live now: %d online (%d Quick, %d Ranked, %d in match).", online, sq, sr, inMatch);
+        }
+    }
+    char extraTr[256];
+    NpText::Sentences(lang, extraEn, extraTr, sizeof extraTr);
+    std::string prompt(base);
+    prompt += "{p}";
+    prompt += extraTr;
+    return prompt;
+}
+
 }  // namespace
 
 // ---- C API ----------------------------------------------------------------------------------------------------------------------------------------------
@@ -840,7 +881,9 @@ extern "C" int NpMenuStep(void) {
     case S_MODE:
     case S_LOCAL: {
         const bool local = f.state == S_LOCAL;
+        if (!local && NpOnlinePollLiveRefresh) NpOnlinePollLiveRefresh();
         if (!f.choiceShown) {
+            if (!local && NpOnlineRequestLiveRefresh) NpOnlineRequestLiveRefresh(0);
             if (!NpMenuUiSceneReady(1)) return kNpMenuBusy;
             const int preferred = NpMenuLinkMode();
             // (mpbeta27) the entry points carry the BETA tag (np_mpbeta.h); the mode choice's third button is REPORT A PROBLEM (Circle still goes back)
@@ -872,40 +915,45 @@ extern "C" int NpMenuStep(void) {
                 CloseThen(S_IDLE, kNpMenuLocal);
             } else {
                 MENU_LOG("%s selected\n", r == 0 ? "online" : "local");
+                if (r != 0 && NpOnlineCancelLiveRefresh) NpOnlineCancelLiveRefresh();
                 CloseThen(r == 0 ? (NpMenuFriendsOffered() ? S_ONLINE : S_CHOOSE) : S_LOCAL, -1);
             }
         } else if (local && (back || r == 2)) {
             CloseThen(S_MODE, -1);
         } else {
             MENU_LOG("cancelled at the mode choice\n");
+            if (!local && NpOnlineCancelLiveRefresh) NpOnlineCancelLiveRefresh();
             CloseThen(S_IDLE, kNpMenuDone);
         }
         return kNpMenuBusy;
     }
 
     case S_ONLINE: {
+        if (NpOnlinePollLiveRefresh) NpOnlinePollLiveRefresh();
         if (!f.choiceShown) {
+            if (NpOnlineRequestLiveRefresh) NpOnlineRequestLiveRefresh(0);
             if (!NpMenuUiSceneReady(1)) return kNpMenuBusy;
             f.friendsLevel = false;
             const bool ranked = NpMenuRankedOffered();
-            std::string prompt = "Friends: play with someone you know. Play with anyone: a quick match that does not count on the leaderboards. "
-                                 "Ranked match: counts on the leaderboards. Circle goes back.";
-            if (NpOnlineGetLiveCounts) {
-                int online = 0, sr = 0, sq = 0, inMatch = 0;
-                uint64_t ageMs = 0;
-                if (NpOnlineGetLiveCounts(&online, &sr, &sq, 0, &inMatch, 0, 0, 0, &ageMs) && ageMs < 180000) {
-                    char extra[128];
-                    snprintf(extra, sizeof extra, "{p}Live now: %d online (%d Quick, %d Ranked, %d in match).", online, sq, sr, inMatch);
-                    prompt += extra;
-                }
-            }
+            const std::string prompt = OnlineChoicePrompt();
             if (NpMenuUiShow(prompt.c_str(),
-                             NpMpBeta::Tag("FRIENDS"), NpMpBeta::Tag("PLAY WITH ANYONE"), ranked ? NpMpBeta::Tag("RANKED MATCH") : "BACK", 0))
+                             NpMpBeta::Tag("FRIENDS"), NpMpBeta::Tag("PLAY WITH ANYONE"), ranked ? NpMpBeta::Tag("RANKED MATCH") : "BACK", 0)) {
                 f.choiceShown = true;
+                f.liveStamp = NpOnlineLiveStatsUpdatedMs ? NpOnlineLiveStatsUpdatedMs() : 0u;
+            }
             return kNpMenuBusy;
+        }
+        if (NpOnlineLiveStatsUpdatedMs && NpMenuUiReady()) {
+            const uint64_t stamp = NpOnlineLiveStatsUpdatedMs();
+            if (stamp && stamp != f.liveStamp) {
+                f.liveStamp = stamp;
+                const std::string prompt = OnlineChoicePrompt();
+                NpMenuUiSetText(prompt.c_str());
+            }
         }
         const int r = NpMenuUiPoll();
         if (r == -1 && !NpMenuUiBack()) return kNpMenuBusy;
+        if (NpOnlineCancelLiveRefresh) NpOnlineCancelLiveRefresh();
         if (!NpMenuUiBack() && r == 0) { MENU_LOG("chose friends\n"); f.friendsLevel = true; CloseThen(S_CHOOSE, -1); return kNpMenuBusy; }
         if (!NpMenuUiBack() && r == 1) {
             MENU_LOG("chose anyone (unranked quick match): Online Central\n");

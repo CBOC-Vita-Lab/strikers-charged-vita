@@ -701,7 +701,6 @@ int Apply(const char** names, int maxNames) {
                                                   ,{"MSC_VGX_MASKFULL", "1"}, {"MSC_VGX_TILED_RT", "1"}, {"MSC_VGX_NODEPTH_PASS", "1"}, {"MSC_VGX_LADDER_ALIAS", "1"}
                                                   ,{"MSC_VGX_CMPRA", "2"}, {"MSC_VGX_TEX16", "2"}, {"MSC_FX_TIGHT", "8"}, {"MSC_FX_TIGHT_DROP", "1"}
                                                   ,{"MSC_VGX_LAZYCLEAR", "1"}, {"MSC_VGX_VGL_UNIHIST_CAP", "64"}
-                                                  ,{"MSC_VITA_VGL_RING_MEM", "cdram"}, {"MSC_VITA_USSE_CDRAM", "1"}
                                                   ,{"MSC_RENDER_NEON", "1"}};
         char line[4096];   // r16: was 1024, which cut the list after ~MSC_HDTEX_FADE (the later defaults were set but never printed)
         size_t n = 0;
@@ -883,8 +882,8 @@ int Apply(const char** names, int maxNames) {
                                                           {"MSC_VGX_FEPAR_KEEP", "7"}, {"MSC_CROWD_FLOOR60", "4"}, {"MSC_FPS_PROBE_ASYNC", "1"},
                                                           // int26/int26b/int31 (26 Nov console 6250 + Carbon #2/S1): bigger sceGxm command rings (+640 KiB CDRAM) and scoped AF in Smooth 60 only (keeps Quality 30's tight CDRAM margin and full blended AF untouched; FBO_KEEP=1 is in kQuality for both).
                                                           {"MSC_VITA_VDM_KIB", "256"}, {"MSC_VITA_FRAGMENT_KIB", "1024"}, {"MSC_VITA_USSE_KIB", "64"}, {"MSC_VITA_ANISO_SCOPE", "1"},
-                                                          // int32/int33 (real-Vita 6474e/6483/6483b/6483c): start normal play at 768x544 (The Dump starts at 728x512) and climb smoothly to native 960x544 1x without single-frame 16.3-16.8 ms blips aborting probation (PROBEAT=1.06, LATEAT=1.08), and keep Smooth-60 crowd floor/amortization active across temporary 30-fps live-play relief (CROWD_FLOOR60_LIVE=1) so The Dump never traps itself at 30 fps.
-                                                          {"MSC_LOCK60_PLAY_START", "2"}, {"MSC_LOCK60_UPFIT", "0.88"}, {"MSC_LOCK60_UPHARD", "0.97"}, {"MSC_LOCK60_PROOF", "90"},
+                                                          // v2.1: with HW stencil shadows, HSR, Direct Display, and broad FP16 shaders (Vice ~9.6 ms GPU, Pipe ~12.5 ms GPU, Dump ~14.4 ms GPU), start live play directly at native 960x544 1x (rung 1) while keeping the Smooth-60 dynres ladder ready for heavy Mega Strike / rain spikes.
+                                                          {"MSC_LOCK60_PLAY_START", "1"}, {"MSC_LOCK60_UPFIT", "0.88"}, {"MSC_LOCK60_UPHARD", "0.97"}, {"MSC_LOCK60_PROOF", "90"},
                                                           {"MSC_LOCK60_PROBEAT", "1.06"}, {"MSC_LOCK60_LATEAT", "1.08"}, {"MSC_CROWD_FLOOR60_LIVE", "1"}, {"MSC_LOCK60_HELD_FULL", "1"}};
                 char line[1024];
                 size_t n = 0;
@@ -1032,9 +1031,7 @@ int Apply(const char** names, int maxNames) {
     //  kPipeInPlanC is the one switch that puts it in the player's default. True since the proof runs are in (docs/wave5-PIPE.md 1.4-1.6: no hang, equal pictures and digests
     //  with NOASLR on match60 / survey / movie / full match in serial and thread mode, race check clean); the guard's first step down (Cn) takes it away again.)
     static const bool kPipeInPlanC = true;
-    const char* simtEnv = std::getenv("MSC_SIMT");
-    const char* frameSendCore = (simtEnv && *simtEnv == '2') ? "1" : "2";
-    const Setting kC[] = {{"MSC_FRAMESEND", "thread"}, {"MSC_VGX_BACKEND_THREAD", "1"}, {"MSC_VITA_CORE_FRAMESEND", frameSendCore}, {"NP_VITA_CORE_THP", "12"}, {"MSC_FS_PIPE", "1"}};
+    static const Setting kC[] = {{"MSC_FRAMESEND", "thread"}, {"MSC_VGX_BACKEND_THREAD", "1"}, {"MSC_VITA_CORE_FRAMESEND", "1"}, {"NP_VITA_CORE_THP", "12"}, {"MSC_FS_PIPE", "1"}};
     static const Setting kA[] = {{"MSC_FRAMESEND", "thread"}, {"NP_VITA_CORE_THP", "12"}};
     static const Setting kS[] = {{"MSC_FRAMESEND", "off"}};
     const Setting* list = level <= 1 ? kC : level == 2 ? kA : kS;

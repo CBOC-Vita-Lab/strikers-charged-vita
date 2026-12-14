@@ -40,6 +40,11 @@ public:
     /* 0x564 */ u16 mCountdownBuffer[8];
     /* 0x574 */ FEOnlinePlayerRow mPlayers[8];
 
+    float mSearchElapsed;
+    int mSearchLastSec;
+    bool mPrevTriangle;
+    char mLastSearchStatus[192];
+
 private:
     void RefreshPlayerRows();
     void UpdateCountdownText(int countdown);

@@ -148,7 +148,7 @@ bool TurnClient::AddIntegrity(uint8_t* msg, size_t* len, size_t cap, const uint8
     return true;
 }
 
-TurnClient::TurnClient() : env_(0), state_(IDLE), nServers_(0), serverIdx_(0), haveNonce_(false), lifetime_(0), generation_(0), refreshAt_(0), expiresAt_(0), credsRejected_(false), authRefused_(false), randomFailed_(false),
+TurnClient::TurnClient() : env_(0), state_(IDLE), nServers_(0), serverIdx_(0), haveNonce_(false), nonceGen_(0), lifetime_(0), generation_(0), refreshAt_(0), expiresAt_(0), credsRejected_(false), authRefused_(false), randomFailed_(false),
       released_(false), wasReady_(false), reallocAfterRelease_(false), allocRetryAt_(0), orphanSince_(0), refreshFails_(0), nextChannel_(0x4000), lastAuthLen_(0) {
     memset(&stats_, 0, sizeof stats_);
     memset(txns_, 0, sizeof txns_);
@@ -165,6 +165,7 @@ void TurnClient::Reset() {
     memset(slots_, 0, sizeof slots_);
     relayed_ = mapped_ = Addr();
     haveNonce_ = false;
+    nonceGen_ = 0;
     credsRejected_ = authRefused_ = randomFailed_ = released_ = wasReady_ = reallocAfterRelease_ = false;
     allocRetryAt_ = orphanSince_ = 0;
     refreshFails_ = 0;
@@ -249,6 +250,7 @@ void TurnClient::Rebuild(Txn* t) {
     }
     t->len = m.n;
     t->authed = false;
+    t->nonceGen = 0;
     if (haveNonce_) {
         m.AttrStr(aUsername, user_);
         m.AttrStr(aRealm, realm_);
@@ -256,6 +258,7 @@ void TurnClient::Rebuild(Txn* t) {
         t->len = m.n;
         if (AddIntegrity(t->msg, &t->len, sizeof t->msg, key_)) {
             t->authed = true;
+            t->nonceGen = nonceGen_;
             memcpy(lastAuth_, t->msg, t->len);
             lastAuthLen_ = t->len;
         }
@@ -540,11 +543,14 @@ void TurnClient::OnError(Txn* t, const Parsed& p) {
     // realm / nonce and send the request again
     if ((code == 401 || code == 438) && p.hasNonce && p.hasRealm) {
         const bool changed = !haveNonce_ || strcmp(nonce_, p.nonce) != 0 || strcmp(realm_, p.realm) != 0;
-        if (!t->authed || (changed && t->authRetries < 3)) {
-            CopyStr(realm_, sizeof realm_, p.realm);
-            CopyStr(nonce_, sizeof nonce_, p.nonce);
-            haveNonce_ = true;
-            LongTermKey(key_, user_, realm_, pass_);
+        if (!t->authed || ((changed || t->nonceGen != nonceGen_) && t->authRetries < 3)) {
+            if (changed) {
+                CopyStr(realm_, sizeof realm_, p.realm);
+                CopyStr(nonce_, sizeof nonce_, p.nonce);
+                haveNonce_ = true;
+                ++nonceGen_;
+                LongTermKey(key_, user_, realm_, pass_);
+            }
             const int tries = t->authRetries + 1;
             const int arg = t->arg;
             const Kind kind = k;

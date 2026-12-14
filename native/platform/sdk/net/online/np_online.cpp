@@ -10,7 +10,7 @@
 
 namespace NpNet {
 
-const char kDefaultStunServers[] = "stun.cloudflare.com:3478,stun.cloudflare.com:53";
+const char kDefaultStunServers[] = "stun.cloudflare.com:3478,stun.cloudflare.com:53,stun.l.google.com:19302";
 
 namespace {
 uint32_t Mix(uint32_t h, uint32_t v) { return (h ^ v) * 16777619u; }

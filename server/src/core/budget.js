@@ -133,20 +133,26 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
       }
     } catch { /* the table does not exist yet (first migration still running): start at zero */ }
   }
-  function flush(now) {
+  function flush() {
+    if (st.day < 0) return;
     try {
-      db.run(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, KEY, `${dayIndex(now)}:${st.used}`);
-      db.run(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, KEY_ROWS, `${dayIndex(now)}:${st.rows}`);
+      db.run(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, KEY, `${st.day}:${st.used}`);
+      db.run(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, KEY_ROWS, `${st.day}:${st.rows}`);
       st.flushed = st.used;
       st.rowsFlushed = st.rows;
       st.force = false; // the second upsert's own rowsWritten lands after its value was written: a save is one or two rows behind (harmless)
     } catch { /* never let bookkeeping fail a request: `force` stays set and the next request tries again */ }
   }
   function rollover(now) {
-    if (st.day !== dayIndex(now)) {
-      const first = st.day === -1;
-      if (first) load(now);
-      else { st.day = dayIndex(now); st.used = 0; st.flushed = 0; st.refused = 0; st.ceilingRefused = 0; st.alarms = 0; st.rows = 0; st.rowsFlushed = 0; st.rowsGuessed = false; st.tierReq = 0; st.tierRows = 0; st.force = true; }
+    const day = dayIndex(now);
+    if (st.day === -1) {
+      load(now);
+      addrOpen = new Map();
+      addrAll = new Map();
+      accts = new Map();
+      addrBad = new Map();
+    } else if (day > st.day) {
+      st.day = day; st.used = 0; st.flushed = 0; st.refused = 0; st.ceilingRefused = 0; st.alarms = 0; st.rows = 0; st.rowsFlushed = 0; st.rowsGuessed = false; st.tierReq = 0; st.tierRows = 0; st.force = true;
       addrOpen = new Map();
       addrAll = new Map();
       accts = new Map();
@@ -185,14 +191,14 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
       st.tierReq = Math.max(st.tierReq, qr);
       st.tierRows = Math.max(st.tierRows, qw);
       try {
-        log(`[budget] day ${dayIndex(now)}: requests ${st.used}/${b.daily} (${Math.round(reqShare(now) * 100)} %), rows written ${st.rows}/${b.rowsDaily} (${Math.round(rowsShare(now) * 100)} %), level ${level(now) || 'ok'}, pollScale ${pollScale(now)}`);
+        log(`[budget] day ${st.day}: requests ${st.used}/${b.daily} (${Math.round(reqShare(now) * 100)} %), rows written ${st.rows}/${b.rowsDaily} (${Math.round(rowsShare(now) * 100)} %), level ${level(now) || 'ok'}, pollScale ${pollScale(now)}`);
       } catch { /* logging never fails a request */ }
     }
   }
   function bump(now, n = 1) {
     rollover(now);
     st.used += n;
-    if (st.force || st.used - st.flushed >= FLUSH_EVERY || st.rows - st.rowsFlushed >= ROWS_FLUSH_EVERY) flush(now);
+    if (st.force || st.used - st.flushed >= FLUSH_EVERY || st.rows - st.rowsFlushed >= ROWS_FLUSH_EVERY) flush();
     logTiers(now);
   }
 
@@ -241,12 +247,13 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
       rollover(now);
       st.alarms++;
       bump(now);
-      if (st.used > st.flushed || st.rows > st.rowsFlushed) flush(now);
+      if (st.used > st.flushed || st.rows > st.rowsFlushed) flush();
     },
     /** for /v1/admin/stats */
     summary(now) {
+      rollover(now);
       return {
-        day: dayIndex(now), used: (rollover(now), st.used), budget: b.daily, sharePct: b.daily ? Math.round(reqShare(now) * 1000) / 10 : null,
+        day: st.day, used: st.used, budget: b.daily, sharePct: b.daily ? Math.round(reqShare(now) * 1000) / 10 : null,
         rows: st.rows, rowsBudget: b.rowsDaily, rowsSharePct: b.rowsDaily ? Math.round(rowsShare(now) * 1000) / 10 : null, rowsGuessed: st.rowsGuessed,
         billed: st.used + st.refused + st.ceilingRefused,
         level: level(now) || 'ok', pollScale: pollScale(now), refused: st.refused, ceilingRefused: st.ceilingRefused, alarms: st.alarms,
@@ -262,6 +269,6 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
       rollover(now);
       st.rows += n;
     },
-    flush: (now) => flush(now),
+    flush: () => flush(),
   };
 }
