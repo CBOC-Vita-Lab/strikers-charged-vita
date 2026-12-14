@@ -38,7 +38,8 @@ static int LayerDrawClass(const RLView* view, int* layerOut)
         const char* e = getenv("MSC_VGX_HUDNATIVE");
         return (e && e[0] != 0 && e[0] != '0') || getenv("MSC_VGX_PASSES_HUD") != 0;
     }();
-    if (shadowsToo && !NpViewLayers() && layer >= 0 && layer < eCLV_Num && sLayerViews[layer] != view && sLayerViews[layer] == GLViewIdentity(view))
+    const bool svolLayers = (layer == eCLV_ShadowVolume || layer == eCLV_ShadowVolumeBlend);
+    if ((shadowsToo || svolLayers) && !NpViewLayers() && layer >= 0 && layer < eCLV_Num && sLayerViews[layer] != view && sLayerViews[layer] == GLViewIdentity(view))
     {
         *layerOut = layer;
         return NPFX_UNKNOWN;

@@ -91,11 +91,15 @@ inline bool BisectText(const std::string& in, int mode, std::string& out, const 
 // (alpha blended with a destination factor other than ZERO: a read-modify-write chain), and a copy of the EFB whose matrix takes alpha into any output row. It is killed by a clear of the alpha
 // plane over the whole target. The alpha before command i is live when some command at or after i reads it before a kill.
 inline bool DstAlphaFactor(uint8_t f) { return f == vgx::BF_DST_ALPHA || f == vgx::BF_INV_DST_ALPHA; }
-inline bool DrawReadsAlpha(const vgx::RenderState& rs) {
+inline bool DrawReadsDstAlphaDirect(const vgx::RenderState& rs) {
     if (!rs.blend) return false;
     if (DstAlphaFactor(rs.blendSrc) || DstAlphaFactor(rs.blendDst)) return true;
-    if (rs.alphaWrite && rs.blendDst != vgx::BF_ZERO) return true;   // (the new alpha holds part of the old one)
     if (rs.dstAlphaPass) return true;
+    return false;
+}
+inline bool DrawReadsAlpha(const vgx::RenderState& rs) {
+    if (DrawReadsDstAlphaDirect(rs)) return true;
+    if (rs.blend && rs.alphaWrite && rs.blendDst != vgx::BF_ZERO) return true;   // (the new alpha holds part of the old one)
     return false;
 }
 inline bool CopyReadsAlpha(const float mat[4][4]) {

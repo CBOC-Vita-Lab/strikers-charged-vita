@@ -66,8 +66,10 @@ inline bool IsSvolBlendDraw(const vgx::DrawRec& dr, uint32_t svolTex) {
 inline float Clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 
 // Strictly fail-closed buffer scan. `allow` must be false when MSAA > 1, bg30 active, or EFB lacks stencil.
-inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int efbW, int efbH, bool allow, Plan& out) {
+inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int efbW, int efbH, bool allow, Plan& out, const char** whyOut = nullptr) {
+    auto fail = [&](const char* w) { if (whyOut) *whyOut = w; return false; };
     out = Plan{};
+    if (whyOut) *whyOut = nullptr;
     if (!allow || !drawRecs || buf.cmds.empty()) return false;
     const int n = static_cast<int>(buf.cmds.size());
     bool inPass = false;
@@ -98,7 +100,7 @@ inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int
                 firstVol = i;
                 break;
             }
-            if (dr.layer == kLayerShadowVolumeBlend) return false;
+            if (dr.layer == kLayerShadowVolumeBlend) return fail("blend before volume");
         }
     }
     if (firstVol < 0) return false;
@@ -112,7 +114,7 @@ inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int
         if (IsNeutralCmd(c.type)) continue;
         if (c.type == vgx::CMD_DRAW) {
             const vgx::DrawRec& dr = drawRecs[c.arg];
-            if (!IsSvolDraw(dr)) return false;
+            if (!IsSvolDraw(dr)) return fail("non-svol draw before copy");
             lastVol = i;
             ++volDraws;
             continue;
@@ -121,19 +123,19 @@ inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int
             copyIdx = i;
             break;
         }
-        return false;
+        return fail("non-neutral cmd before copy");
     }
-    if (volDraws == 0 || copyIdx < 0) return false;
+    if (volDraws == 0 || copyIdx < 0) return fail("no copy after volumes");
 
     const vgx::CopyTexCmd& ct = vgx::copyguard::At(buf, buf.cmds[static_cast<size_t>(copyIdx)].arg);
-    if (ct.skip || ct.srcTex != 0 || ct.depth || ct.fromPass || ct.clear.enable || ct.texId == 0) return false;
-    if (ct.src.x != 0 || ct.src.y != 0 || ct.src.w != efbW || ct.src.h != efbH) return false;
-    if (!gd13::CopyReadsAlpha(ct.mat)) return false;
-    if (ct.add[3] != 0.0f) return false;
+    if (ct.skip || ct.srcTex != 0 || ct.depth || ct.fromPass || ct.clear.enable || ct.texId == 0) return fail("copy flags");
+    if (ct.src.x != 0 || ct.src.y != 0 || ct.src.w != efbW || ct.src.h != efbH) return fail("copy rect");
+    if (!gd13::CopyReadsAlpha(ct.mat)) return fail("copy no alpha");
+    if (ct.add[3] != 0.0f) return fail("copy alpha bias");
     // Must read alpha only (no RGB channels mixed into alpha/output).
     for (int r = 0; r < 4; ++r) {
         for (int col = 0; col < 3; ++col) {
-            if (ct.mat[r][col] != 0.0f) return false;
+            if (ct.mat[r][col] != 0.0f) return fail("copy reads rgb");
         }
     }
 
@@ -144,27 +146,27 @@ inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int
         if (IsNeutralCmd(c.type)) continue;
         if (c.type == vgx::CMD_DRAW) {
             const vgx::DrawRec& dr = drawRecs[c.arg];
-            if (!IsSvolBlendDraw(dr, ct.texId)) return false;
-            if (dr.ublock[vgx::UB_TEV] == vgx::kNoBlock || dr.ublock[vgx::UB_TEV] + vgx::TEV_REG + 8u > buf.uni.size()) return false;
+            if (!IsSvolBlendDraw(dr, ct.texId)) return fail("blend draw mismatch");
+            if (dr.ublock[vgx::UB_TEV] == vgx::kNoBlock || dr.ublock[vgx::UB_TEV] + vgx::TEV_REG + 8u > buf.uni.size()) return fail("blend no tev ublock");
             blendIdx = i;
             break;
         }
-        return false;
+        return fail("non-neutral cmd before blend");
     }
-    if (blendIdx < 0) return false;
+    if (blendIdx < 0) return fail("no blend draw");
 
     // 4. Verify nothing later in the buffer reads ct.texId or emits another layer 20/21 draw.
     for (int i = blendIdx + 1; i < n; ++i) {
         const vgx::Cmd& c = buf.cmds[static_cast<size_t>(i)];
         if (c.type == vgx::CMD_DRAW) {
             const vgx::DrawRec& dr = drawRecs[c.arg];
-            if (dr.layer == kLayerShadowVolume || dr.layer == kLayerShadowVolumeBlend) return false;
+            if (dr.layer == kLayerShadowVolume || dr.layer == kLayerShadowVolumeBlend) return fail("second svol pass");
             for (int s = 0; s < 8; ++s) {
-                if ((dr.texMask & (1u << s)) && dr.tex[s].texId == ct.texId) return false;
+                if ((dr.texMask & (1u << s)) && dr.tex[s].texId == ct.texId) return fail("later draw reads svolTex");
             }
         } else if (c.type == vgx::CMD_COPY_TEX) {
             const vgx::CopyTexCmd& later = vgx::copyguard::At(buf, c.arg);
-            if (!later.skip && later.srcTex == ct.texId) return false;
+            if (!later.skip && later.srcTex == ct.texId) return fail("later copy reads svolTex");
         }
     }
 

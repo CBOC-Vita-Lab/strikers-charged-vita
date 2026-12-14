@@ -2335,7 +2335,7 @@ struct ShotItem { uint32_t first, last, step; };
 ShotItem g_shotItems[16];
 int g_shotCount = -1;            // -1: env.txt not read yet
 int g_shotW = 480, g_shotH = 272;
-bool g_shotFlip = true;
+bool g_shotFlip = false;
 unsigned g_shotsWritten = 0;
 constexpr unsigned kShotMaxFiles = 64;
 void ShotInit() {

@@ -96,6 +96,8 @@ extern "C" uint32_t vglGetSceneBeginFailures(void) __attribute__((weak));
 extern "C" void vglSetTiledOffscreenDepth(unsigned char enable) __attribute__((weak));
 extern "C" void vglSetFramebufferDepthSampled(unsigned int fb, unsigned char sampled) __attribute__((weak));
 extern "C" unsigned char vglSetNextSceneValidRegion(int xMax, int yMax) __attribute__((weak));
+extern "C" uint32_t vglGetValidRegionScenes(void) __attribute__((weak));
+extern "C" uint32_t vglGetValidRegionRefusals(void) __attribute__((weak));
 #endif
 extern "C" int NpFpsPlatformProbe(void* out) __attribute__((weak));
 bool NpLanActiveShared() __attribute__((weak));   // nxr3a MSC_LOCK60_NET_HOLD: a LAN or online session exists, as the game thread last published it (platform/sdk/net/np_lan.h; weak: the renderer tools link this file alone; nxr6b: not NpLanActive(), which follows a core 0 pointer)
@@ -12130,8 +12132,13 @@ bool CellClearTry(const CmdBuf& buf, size_t cmd, const PassCmd& p) {
             if (q.atlasTex == p.atlasTex) {
                 if (open || q.atlasW != p.atlasW || q.atlasH != p.atlasH || std::memcmp(q.rgba, p.rgba, sizeof q.rgba) != 0 || q.z != p.z) { hitMoreSameAtlas = true; stop = true; break; }
             } else {
-                // Carbon #2: if another atlas's BeginPass fails early without rebinding S.fbo, a later pass to p.atlasTex could stay in this scene.
-                hitMoreSameAtlas = true;
+                // Carbon #2: only block ValidRegion if a later pass in this buffer returns to p.atlasTex.
+                for (size_t m = k + 1; m < n; ++m) {
+                    if (buf.cmds[m].type == CMD_PASS_BEGIN && buf.passes[buf.cmds[m].arg].atlasTex == p.atlasTex) {
+                        hitMoreSameAtlas = true;
+                        break;
+                    }
+                }
                 stop = true;
                 break;
             }
@@ -13290,7 +13297,9 @@ void MaskFullScan(const CmdBuf& buf, const DrawRec* drawRecs, bool bgActive) {
 #if VGX_MASKFULL_BREAK == 1 || VGX_MASKFULL_BREAK == 3
                 const bool reads = false;
 #else
-                const bool reads = gd13::DrawReadsAlpha(dr.rs);
+                // Exact backward liveness: non-dst-alpha blends with alphaWrite=1 propagate alpha liveness (kl[i]==0)
+                // when a later command actually reads alpha, but do not invent liveness when alpha is dead after i.
+                const bool reads = gd13::DrawReadsDstAlphaDirect(dr.rs);
 #endif
                 if (reads) { rd[static_cast<size_t>(i)] = 1; ++st.readsBlend; }
             }
@@ -17746,12 +17755,18 @@ void ActsAdd(const CmdBuf& buf) {
                      static_cast<unsigned long>(a.pictures), BoneCmpMode(), static_cast<unsigned long>(a.boneCmp), static_cast<unsigned long>(a.boneSkip), static_cast<unsigned long>(a.boneBad));
     if (buf.scene == 0 || a.pictures % 3600 != 600) return;   // (the first line at picture 600, then each 3600 later: a match is under way by then)
     std::fprintf(stderr, "[acts] %lu pictures: UNIDUP %lu calls not made (%lu bytes), CELLCLEAR %lu batches / %lu cells, COPYINPLACE %lu copies not made (%lu draws), PASSDOWN %lu half-size steps, PASSHALF %lu, CLEARDEAD %lu clears dropped, "
-                 "PASSMEMO %lu skipped, GXM_DIRECT %lu draws (%lu refused), CROWDTRIM %lu cells set (%lu quads cut, %lu skipped), EFBSWAP_NEXT %lu swaps, CLEARVEH %lu clear-only copies; a 0 beside an option that is on: it did nothing here\n",
+                 "PASSMEMO %lu skipped, GXM_DIRECT %lu draws (%lu refused), CROWDTRIM %lu cells set (%lu quads cut, %lu skipped), EFBSWAP_NEXT %lu swaps, CLEARVEH %lu clear-only copies, SVOL_STENCIL %lu (%lu copies), VALID_REGION %u (%u refused); a 0 beside an option that is on: it did nothing here\n",
                  static_cast<unsigned long>(a.pictures), static_cast<unsigned long>(a.uniDup), static_cast<unsigned long>(a.uniDupBytes), static_cast<unsigned long>(a.cellBatches), static_cast<unsigned long>(a.cellCells),
                  static_cast<unsigned long>(a.inplaceCopies), static_cast<unsigned long>(a.inplaceDraws), static_cast<unsigned long>(a.passesDown), static_cast<unsigned long>(a.passesHalved),
                  static_cast<unsigned long>(a.clearsDropped), static_cast<unsigned long>(a.memoSkips), static_cast<unsigned long>(g_directDraws), static_cast<unsigned long>(g_directFallbacks),
                  static_cast<unsigned long>(g_ctStat.cellsSet), static_cast<unsigned long>(g_ctStat.quadsCut), static_cast<unsigned long>(g_ctStat.quadsSkipped),
-                 static_cast<unsigned long>(g_swapNextDone), static_cast<unsigned long>(g_clearVehSeen));
+                 static_cast<unsigned long>(g_swapNextDone), static_cast<unsigned long>(g_clearVehSeen),
+                 static_cast<unsigned long>(g_svolFramesUsed), static_cast<unsigned long>(g_svolCopiesSkipped),
+#ifdef __VGX_VITA__
+                 vglGetValidRegionScenes ? vglGetValidRegionScenes() : 0u, vglGetValidRegionRefusals ? vglGetValidRegionRefusals() : 0u);
+#else
+                 0u, 0u);
+#endif
 }
 
 // ---- 1.3 (wave 8, lessons from the Galaxy console runs) the per-match ledger. A match is the run of pictures from the first one with a scene class (EXT_SCENE: play, replay, cut-scene) to the first
@@ -18133,10 +18148,15 @@ void ExecuteEx(const CmdBuf& buf, const ExecOpts& opts) {
     g_svol = svol::Plan{};
     g_svolStencilActive = false;
     if (SvolStencilOn() && g_efbSamples == 1 && !g_hidden && !g_skipDraws && EnsureSvolProgram()) {
-        if (svol::PlanBuffer(buf, drawRecs, g_efbW, g_efbH, true, g_svol)) {
+        const char* svolWhy = nullptr;
+        if (svol::PlanBuffer(buf, drawRecs, g_efbW, g_efbH, true, g_svol, &svolWhy)) {
             ++g_svolFramesUsed;
             if (g_svolFramesUsed == 1)
                 std::fprintf(stderr, "[svol-stencil] active: %d vol draws -> HW DF32M_S8 stencil (skipping EFB split copy, ShqScan, unlocking MASKFULL)\n", g_svol.volDraws);
+        } else if (svolWhy) {
+            static int svolSkipLog = 0;
+            if (svolSkipLog++ < 6)
+                std::fprintf(stderr, "[svol-stencil] f%llu skipped: %s\n", static_cast<unsigned long long>(buf.frame), svolWhy);
         }
     }
     if (static const bool kindLog = std::getenv("MSC_VGX_KINDLOG") != nullptr; kindLog && !replay)   // (diagnostic, trade9: the renderer's own scene kind of every picture: the label of the held-scene hash proof)
