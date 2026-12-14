@@ -982,6 +982,17 @@ void gpu_alloc_mipmaps(int level, texture *tex) {
 			return;
 
 		// Calculating new texture data buffer size
+		if (orig_w <= 1 || orig_h <= 1) {
+			// Carbon #8: 1xN / Nx1 POT strips cannot run the 2D halving loop; keep a single mip level so mip_count never underflows 0 -> 15 in vglInitLinearTexture.
+			tex->mip_count = 1;
+			vglInitLinearTexture(&tex->gxm_tex, tex->data, format, orig_w, orig_h, 0);
+			tex->palette_data = NULL;
+			tex->status = TEX_VALID;
+#ifndef TEXTURES_SPEEDHACK
+			tex->last_frame = vgl_framecount;
+#endif
+			return;
+		}
 		uint32_t jumps[16];
 		uint32_t size = 0;
 		if (level < 0 || count <= 0) {
@@ -1034,15 +1045,17 @@ void gpu_alloc_mipmaps(int level, texture *tex) {
 			uint32_t curSrcStride = VGL_ALIGN(curWidth, 8);
 			uint32_t curDstStride = VGL_ALIGN(curWidth >> 1, 8);
 			uint8_t *dstPtr = curPtr + jumps[j];
+			int hw_ok = 0;
 			if (curWidth <= 1024 && curHeight <= 1024) {
-				sceGxmTransferDownscale(
+				hw_ok = (sceGxmTransferDownscale(
 					fmt, curPtr, 0, 0,
 					curWidth, curHeight,
 					curSrcStride * bpp,
 					fmt, dstPtr, 0, 0,
 					curDstStride * bpp,
-					NULL, 0, NULL);
-			} else { // sceGxmTransferDownscale doesn't support higher sizes, so we go for CPU downscaling
+					NULL, 0, NULL) == 0);
+			}
+			if (!hw_ok) { // sceGxmTransferDownscale unsupported size or format rejection: fall back to CPU downscaling
 				for (int y = 0, y2 = 0; y < curHeight; y += 2, y2++) {
 					uint8_t *srcLine = curPtr + curSrcStride * bpp * y;
 					uint8_t *dstLine = dstPtr + curDstStride * bpp * y2;

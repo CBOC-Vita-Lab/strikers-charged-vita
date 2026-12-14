@@ -2,7 +2,7 @@
 #include "vgx_dumpmat25.h"
 #include "vgx_shadertab.h"   // nxvis25 MSC_DM_COMPACT   // wave 25 MSC_STADIUM_CUT bits 256..4096: The Dump 4-texture material
 #include "vgx_perf_diag.h"
-#if defined(__VGX_VITA__)
+#if defined(__VGX_VITA__) && defined(__vita__)
 extern "C" unsigned long long sceKernelGetProcessTimeWide(void);
 #endif
 // OpenGL ES 2.0 back end. Executes CmdBufs; knows nothing about GX registers
@@ -466,6 +466,7 @@ struct Ring {
     bool clearWhole = false;
     bool offered = false;
     bool flipped = false;
+    bool hostOk = true;
     uint64_t offers = 0, flips = 0, fallbacks = 0, rotations = 0;
 };
 Ring g_ring;
@@ -489,6 +490,8 @@ inline bool Api() {
 #endif
 }
 inline bool Enabled() { return Mode() == 1 && Api() && !g_ring.off; }
+// Carbon #7: require full 4-buffer ring (matching DirectDisplayOffer) so dd::Active() never disagrees with DirectDisplayOffer.
+inline bool Active() { return Enabled() && g_ring.count >= kMaxRing; }
 inline bool IsRingTex(GLuint id) {
     if (!id || g_ring.count <= 0) return false;
     for (int i = 0; i < g_ring.count; ++i)
@@ -1044,7 +1047,7 @@ uint32_t g_clockCalls = 0;   // be25: clock reads of this back end (render threa
 uint32_t MicroNow() {
     ++g_clockCalls;
     if (g_microClock) return g_microClock();
-#if defined(__VGX_VITA__)
+#if defined(__VGX_VITA__) && defined(__vita__)
     return static_cast<uint32_t>(sceKernelGetProcessTimeWide());
 #else
     return static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
@@ -1350,7 +1353,7 @@ Stats g_st;
 double g_t0 = 0;
 void Flush(int reason) {
     auto nowMs = [] {
-#if defined(__VGX_VITA__)
+#if defined(__VGX_VITA__) && defined(__vita__)
         return static_cast<double>(sceKernelGetProcessTimeWide()) * 0.001;
 #else
         return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -1745,7 +1748,7 @@ void CenFrameEnd(uint64_t frame) {
 // ---- shader work of the command buffer being executed (see SetProgressDisplay in vgx_cmd.h)
 inline double NowMs() {
     ++g_clockCalls;
-#if defined(__VGX_VITA__)
+#if defined(__VGX_VITA__) && defined(__vita__)
     return static_cast<double>(sceKernelGetProcessTimeWide()) * 0.001;
 #else
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -2457,6 +2460,7 @@ extern "C" int vgx_tex_has_storage(void) __attribute__((weak));
 #ifdef __VGX_VITA__
 namespace dd {
 bool MakeDisplayTex(GLuint id, int w, int h) {
+#ifdef __vita__
     if (!Enabled() || w != kW || h != kH) return false;
     const uint32_t bytes = (static_cast<uint32_t>(w) * 4u * static_cast<uint32_t>(h) + 0xFFFFFu) & ~0xFFFFFu;
     void* mem = vglForceAllocAligned(4096, bytes, 1);
@@ -2480,6 +2484,10 @@ bool MakeDisplayTex(GLuint id, int w, int h) {
     }
     SetupNewTexture(GL_LINEAR);
     return true;
+#else
+    (void)id; (void)w; (void)h;
+    return false;
+#endif
 }
 void DestroyRing(GLuint keepDeleted = 0) {
     for (int i = 0; i < g_ring.count; ++i) {
@@ -2527,10 +2535,23 @@ bool EnsureRing(GLuint firstTex, int w, int h) {
     std::fprintf(stderr, "[direct-display] ready: %d linear 960x544 display buffers (flight %d) on EFB\n", g_ring.count, g_ring.count - 1);
     return true;
 }
+// Carbon #7: release the 3 inactive ring buffers on self-disable so 6 MiB CDRAM does not stay pinned in g_efbKept.
+inline void DestroyInactive() {
+    const int n = g_ring.count;
+    const int keep = g_ring.cur;
+    for (int i = 0; i < n; ++i) {
+        GLuint t = g_ring.tex[i];
+        g_ring.tex[i] = 0;
+        if (i != keep && t) { G(glDeleteTextures(1, &t)); ForgetTex(t); }
+    }
+    g_ring.count = 0;
+    g_ring.cur = 0;
+}
 } // namespace dd
 #else
 namespace dd {
 inline void DestroyRing(GLuint = 0) { g_ring.count = 0; g_ring.cur = 0; }
+inline void DestroyInactive() { g_ring.count = 0; g_ring.cur = 0; }
 } // namespace dd
 #endif
 void DeleteEfbColor(GLuint t) {
@@ -5731,7 +5752,7 @@ bool BinAlphaTestSplits(const CmdBuf& buf, const DrawRec& r, const ShaderSource*
     return !AlphaTestPassesAt(fs->cAlphaTest, ref0, ref1, 0) && AlphaTestPassesAt(fs->cAlphaTest, ref0, ref1, 255);
 }
 // MSC_VGX_HSR_PROVEN: the draw is blended by the source alpha only, and the final alpha of its shader is 1 whatever the texels and vertex colours are, given the numbers in its u_tev block.
-uint64_t g_hsrOneCut = 0, g_hsrFactsOnly = 0, g_hsrCand = 0, g_hsrCandPx = 0;   // (FactsOnly: cuts only the facts of MSC_VGX_HSR_FACTS prove)
+uint64_t g_hsrOneCut = 0, g_hsrCand = 0, g_hsrCandPx = 0;
 bool HsrAlphaOneCut(const CmdBuf& buf, const DrawRec& r) {
     const RenderState& rs = r.rs;
     if (!rs.blend || rs.blendEq != BE_ADD || rs.dstAlphaPass) return false;
@@ -5755,9 +5776,7 @@ bool HsrAlphaOneCut(const CmdBuf& buf, const DrawRec& r) {
             }
         pf = &facts;
     }
-    const bool ok = AlphaRangeDyn(*fs->fkey, buf.uni.data() + r.ublock[UB_TEV], lo, hi, pf) && lo >= 1.0f;
-    if (ok && pf) { float l0, h0; if (!AlphaRangeDyn(*fs->fkey, buf.uni.data() + r.ublock[UB_TEV], l0, h0) || l0 < 1.0f) ++g_hsrFactsOnly; }
-    return ok;
+    return AlphaRangeDyn(*fs->fkey, buf.uni.data() + r.ublock[UB_TEV], lo, hi, pf) && lo >= 1.0f;
 }
 // tile24 MSC_VGX_ZERODRAW (default 0) / MSC_VGX_ZERO_COUNT=1 (census): a blended draw whose result the blend leaves equal to the destination is not drawn. Proven from the draw's own numbers
 // (AlphaRangeDyn: final alpha / colour intervals over the stages, konst colours and registers as they are, texels and vertex colours 0..1):
@@ -8981,7 +9000,7 @@ void Upload(const TexUpload& up) {
     if ((g_tc.n & 63u) == 1) std::fprintf(stderr, "[vgx] texceiling: mode %d: %llu textures replaced, level 0 %.1f MiB -> %.2f MiB\n", g_tc.mode, static_cast<unsigned long long>(g_tc.n), g_tc.from / 1048576.0, g_tc.to / 1048576.0);
     UploadReal(q);
 }
-#if defined(__VGX_VITA__)
+#if defined(__VGX_VITA__) && defined(__vita__)
 extern "C" uint32_t vgx_vita_upload_dxt_tail(const TexUpload& up);
 #endif
 void UploadReal(const TexUpload& up) {
@@ -9023,7 +9042,7 @@ void UploadReal(const TexUpload& up) {
 #endif
     std::vector<uint8_t> tmp;
     for (size_t i = 0; i < up.levels.size(); ++i) {
-#if defined(__VGX_VITA__)
+#if defined(__VGX_VITA__) && defined(__vita__)
         if (i == 1 && reserveMipChain) {
             if (const uint32_t bytes = vgx_vita_upload_dxt_tail(up)) {
                 const uint32_t submitted = static_cast<uint32_t>(up.levels.size() - 1);
@@ -14324,7 +14343,7 @@ uint64_t g_profSum[160] = {}; // the call census (VGX_GL_COUNTERS) summed over t
 static_assert(sizeof(Counts) / sizeof(uint32_t) <= 160, "g_profSum too small");
 inline double Now() {
     ++g_clockCalls;
-#if defined(__VGX_VITA__)
+#if defined(__VGX_VITA__) && defined(__vita__)
     return static_cast<double>(sceKernelGetProcessTimeWide()) * 0.001;
 #else
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -14947,7 +14966,7 @@ bool DynSetLevel(int l, const char* why, bool force = false, int bg = -1) {
     d.level = l;
     d.bg = nb;
     d.ringN = 0;                 // (1.2 MSC_DYNRES_UNDO: the stretch before the next step is the frames at this size)
-    d.ignoreUntil = d.seq + (g_lock60On ? 2u : 3u);   // frames already queued at the old size (LOCKED 60: the GPU queue is one frame at 60)
+    d.ignoreUntil = std::max(d.ignoreUntil, d.seq + 3u);   // preserve any larger pending scene-reset skip (nxr6a) and cover queue-depth-2 in-flight frames (Carbon #8)
     d.over = d.headroom = 0;
     ++d.changes;
     return true;
@@ -15334,23 +15353,51 @@ L60 g_l60;
 std::atomic<int> g_l60Crowd{0};    // the relief's crowd step (VgxFgCrowdThrottle)
 std::atomic<int> g_l60Shadow{0};   // the relief's shadow step: frames added to a visible player's shadow interval (VgxLock60ShadowStep)
 
-float L60Pix(int l) {   // the pixels a rung shades, relative to the game's own size (actual clamped target pixels so 960x544 is 1.82x, not 1.50^2 = 2.25x)
+bool L60DirectOnRung1() {
+    if (!g_smoothFloors || g_native60 || !dd::Active() || !dd::g_ring.hostOk || g_capture || g_lvN <= 1 || g_lv[1].ms > 1) return false;
+    const std::pair<int, int> sz = DynSizeOf(1);
+    return sz.first == dd::kW && sz.second == dd::kH;
+}
+float L60PixRaw(int l) {   // the pixels a rung shades, relative to the game's own size (actual clamped target pixels so 960x544 is 1.82x, not 1.50^2 = 2.25x)
     const DynLevel& v = g_lv[l];
     const float m = v.ms >= 4 ? g_msCost4 : (v.ms >= 2 ? g_msCost2 : 1.0f);
     return DynAreaRatio(l) * (0.7f + 0.3f * v.p * v.p) * m;
+}
+float L60Pix(int l) {
+    float p = L60PixRaw(l);
+    // v2.1 Direct Display (Carbon #7): in live play (kPlay/kHeavy, where rung 2 is skipped), rung 1 (960x544 1x) eliminates the
+    // full-screen ~2 ms display sharpen+upscale blit scene. Discount rung 1 while clamping strictly above rung 3 so Cost(1) > Cost(3)
+    // remains monotonic across every EFB dimension (640x448, 640x480, 608x456), and leave kMenu/kCut unmodified.
+    if (l == 1 && (g_l60.kind == lock60::kPlay || g_l60.kind == lock60::kHeavy) && L60DirectOnRung1() && g_lvN > 3) {
+        const float floorPix = L60PixRaw(3);
+        p = std::max(p - 0.35f, floorPix + 0.08f);
+    }
+    return p;
 }
 float L60CostRatio(int from, int to) {
     return g_l60.gov.Cost(to, L60Pix) / g_l60.gov.Cost(from, L60Pix);
 }
 long L60Kib(int l) {
     const std::pair<int, int> sz = DynSizeOf(l);
-    return static_cast<long>(sz.first) * sz.second * 4 * (1 + std::min(g_lv[l].ms, g_msaaTop)) / 1024;
+    const int ms = std::min(g_lv[l].ms, g_msaaTop);
+    long kib = static_cast<long>(sz.first) * sz.second * 4 * (1 + ms) / 1024;
+    // Carbon #7: when Direct Display has not yet created its 4-buffer 960x544 ring, account for the 3 extra 2 MiB-aligned ring textures.
+    if (dd::Enabled() && dd::g_ring.count == 0 && !g_capture && ms == 1 && sz.first == dd::kW && sz.second == dd::kH)
+        kib += 3 * 2048;
+    return kib;
 }
 bool L60Ready(int l) {
     const std::pair<int, int> sz = DynSizeOf(l);
     const int ms = std::min(g_lv[l].ms, g_msaaTop);
     if (sz.first == g_rtW && sz.second == g_rtH && ms == g_efbSamples) return true;   // (the picture in use, or a rung of the same size: passes only)
     return EfbPeek(sz.first, sz.second, ms) != nullptr;
+}
+// v2.1 Direct Display: in Smooth 60 live play, rung 2 (768x544 Blit) pays the ~2 ms display blit scene and is slower than rung 1 (960x544 Direct Display).
+// Skip rung 2 during live play when Direct Display is active on 960x544 rung 1 so play transitions directly 1 <-> 3 while cuts/replays keep rung 2.
+bool L60ReadyForKind(int kind, int l) {
+    if (l == 2 && (kind == lock60::kPlay || kind == lock60::kHeavy) && L60DirectOnRung1() && L60Ready(1))
+        return false;
+    return L60Ready(l);
 }
 int L60Best() {   // the best rung the governor may climb to: the game's own size, or its 2x / 4x multisampled rung when its target was made ahead
     const int top = g_msaaTop >= 4 ? 2 : (g_msaaTop >= 2 ? 1 : 0);
@@ -15426,6 +15473,9 @@ void L60PlanTour() {
     const int deepest = g_lvLast;
     const bool skipFull = g_smoothFloors && !L60Fb30() && L60TourSkipUnused();   // (rung 0 unreachable: the governor's best rung is 1 and the fallback to the full size is off)
     L.tourN = lock60::TourOrder(startLevel, g_smoothFloors ? (skipFull ? L60Best() : 0) : L60Best(), deepest, L.budgetKib, [](int l) { return L60Kib(l); }, L.tour, 16);
+    // Carbon #7: under Direct Display Smooth 60, prewarm floor rung 3 (728x512, used by Dump & overload) before cut-scene rung 2 (768x544).
+    if (g_smoothFloors && !g_native60 && dd::Enabled() && L.tourN >= 3 && L.tour[0] == 1 && L.tour[1] == 2 && L.tour[2] == 3)
+        std::swap(L.tour[1], L.tour[2]);
     if (g_smoothFloors && L.logged <= 400) {
         ++L.logged;
         std::fprintf(stderr, "[lock60] tour of rungs to make ahead: %d of the %d rungs (%ld KiB at most)%s\n", L.tourN, g_lvN, L.budgetKib,
@@ -15599,6 +15649,7 @@ void L60SetKind(int kind, double budget) {
     const int floorLv = std::max(best, L60LevelOfScale(pre.floor));
     const int playStart = static_cast<int>(EnvInt("MSC_LOCK60_PLAY_START", -1));
     static const bool heldFull = EnvInt("MSC_LOCK60_HELD_FULL", 0) != 0;
+    const bool dumpStartFloor = g_holdStadium.load(std::memory_order_relaxed) == 4;   // int33/v2.1: The Dump starts at its floor 728x512 (avoids kickoff overload; still climbs on proof)
     const bool isPlayKind = (kind == lock60::kPlay || kind == lock60::kHeavy);
     const bool fullStart = heldFull && g_smoothFloors && (kind == lock60::kMenu || kind == lock60::kMega);
     const bool cutStart = heldFull && g_smoothFloors && (kind == lock60::kCut || kind == lock60::kReplay);
@@ -15606,9 +15657,12 @@ void L60SetKind(int kind, double budget) {
     int want = L.lastLevel[kind] >= 0 ? std::clamp(L.lastLevel[kind], sceneBest, floorLv)
         : fullStart ? best
         : cutStart ? sceneBest
-        : ((playStart >= 0 && isPlayKind && g_smoothFloors) ? std::clamp(playStart, best, floorLv) : L60LevelOfScale(pre.start));
+        : ((playStart >= 0 && isPlayKind && g_smoothFloors && !dumpStartFloor) ? std::clamp(playStart, best, floorLv) : L60LevelOfScale(pre.start));
+    // Carbon #7: if a stale lastLevel[kPlay] recorded rung 2 before Direct Display activated, promote to rung 1 instead of scanning down to rung 3.
+    if (isPlayKind && want == 2 && !L60ReadyForKind(kind, 2) && L60Ready(1) && sceneBest <= 1)
+        want = 1;
     // (the pass rungs 1.00 / passes .75, .5 sit between the native size and 0.93: a preset at 0.93 and below passes them, which is the ladder's order of cheap things first)
-    const int to = lock60::StartLevel(want, sceneBest, floorLv, [](int l) { return L60Ready(l); });
+    const int to = lock60::StartLevel(want, sceneBest, floorLv, [kind](int l) { return L60ReadyForKind(kind, l); });
     L.floorNormal = floorLv;
     L.gov.Start(to >= 0 ? to : d.level, L.fb.full ? 0 : sceneBest, L.fb.full ? 0 : floorLv);
     L.gov.steady = kind == lock60::kMenu && L60MenuSteady();   // (nxr3a R3-4)
@@ -15632,7 +15686,7 @@ void L60SetKind(int kind, double budget) {
         ++L.logged;
         std::fprintf(stderr, "[lock60] scene %s (class %d): preset level %d (%.2f) floor %d (%.2f) best %d; ready rungs:", L60KindName(kind), L.scene, want, g_lv[std::min(want, g_lvN - 1)].s, floorLv,
                      g_lv[floorLv].s, sceneBest);
-        for (int l = sceneBest; l <= floorLv; ++l) std::fprintf(stderr, " %d%s", l, L60Ready(l) ? "" : "x");
+        for (int l = sceneBest; l <= floorLv; ++l) std::fprintf(stderr, " %d%s", l, L60ReadyForKind(kind, l) ? "" : "x");
         std::fprintf(stderr, "\n");
     }
     if (to >= 0 && to != d.level) L60Move(to, "scene preset", 0.0f, budget);
@@ -15667,7 +15721,8 @@ void L60Frame(float ms, double budget, bool holdUp, bool at30 = false) {
         }
     }
     L.gov.level = d.level;
-    const int to = L.gov.Frame(ms, static_cast<float>(budget), L60Pix, L60Ready, holdUp, d.forceLevel >= 0);
+    const int kindNow = L.kind;
+    const int to = L.gov.Frame(ms, static_cast<float>(budget), L60Pix, [kindNow](int l) { return L60ReadyForKind(kindNow, l); }, holdUp, d.forceLevel >= 0);
     if (to >= 0) {
         const int from = d.level;
         if (L60Move(to, to > from ? "the GPU is over the 60 budget" : "proof of room: sustained headroom fits at the next rung", ms, budget)) L.gov.Changed(to, to < from);
@@ -18802,10 +18857,15 @@ unsigned DirectDisplayOffer(int x, int y, int w, int h, int dx0, int dx1, int sc
     if (!dd::g_ring.baseSet) { dd::g_ring.baseSceneFail = fails; dd::g_ring.baseSet = true; }
     else if (fails != dd::g_ring.baseSceneFail) {
         dd::g_ring.off = true;
+        dd::DestroyInactive();   // Carbon #7: release 3 inactive ring buffers (6 MiB CDRAM) immediately
         std::fprintf(stderr, "[direct-display] scene-begin failure (%u -> %u): self-disabled\n", dd::g_ring.baseSceneFail, fails);
         ++dd::g_ring.fallbacks;
         return 0;
     }
+    // Carbon #7: publish host/screen eligibility (e.g., 4:3 pillarbox vs full-screen 960x544) so L60Pix/L60ReadyForKind only assume Direct Display when it can flip.
+    // Note: hostOk requires w==960 && h==544, so on sub-native frames only check the full-screen geometry (keeps 3 -> 1 Direct Display climb enabled in 16:9 while disabling in 4:3).
+    const bool fullScreenGeom = (dx0 == 0 && dx1 == screenW && screenW == dd::kW && screenH == dd::kH);
+    dd::g_ring.hostOk = fullScreenGeom && (w != dd::kW || h != dd::kH || hostOk);
     if (!hostOk || g_efbSamples != 1 || g_capture || g_skipDraws || g_hud.on || !dd::g_ring.clearWhole ||
         PpaaMode() != 0 || (g_huntMask & (hunt::UPSKIP | hunt::UPSCALE)) != 0 ||
         x != 0 || y != 0 || w != dd::kW || h != dd::kH || g_rtW != dd::kW || g_rtH != dd::kH ||

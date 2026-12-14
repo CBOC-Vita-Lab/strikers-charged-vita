@@ -21,7 +21,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
-#if defined(__VGX_VITA__)
+#if defined(__VGX_VITA__) && defined(__vita__)
 extern "C" unsigned long long sceKernelGetProcessTimeWide(void);
 #endif
 
@@ -91,7 +91,7 @@ class Queue {
 public:
     using Clock = std::chrono::steady_clock;
     static double NowMs() {
-#if defined(__VGX_VITA__)
+#if defined(__VGX_VITA__) && defined(__vita__)
         return static_cast<double>(sceKernelGetProcessTimeWide()) * 0.001;
 #else
         return std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count();

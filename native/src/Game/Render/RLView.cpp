@@ -38,7 +38,15 @@ static int LayerDrawClass(const RLView* view, int* layerOut)
         const char* e = getenv("MSC_VGX_HUDNATIVE");
         return (e && e[0] != 0 && e[0] != '0') || getenv("MSC_VGX_PASSES_HUD") != 0;
     }();
-    const bool svolLayers = (layer == eCLV_ShadowVolume || layer == eCLV_ShadowVolumeBlend);
+    static const bool svolToo = [] {
+        const char* e = getenv("MSC_VGX_STENCIL_SVOL");
+#if defined(__vita__) || defined(__VGX_VITA__)
+        return e == 0 || e[0] == 0 || e[0] != '0';
+#else
+        return e != 0 && e[0] != 0 && e[0] != '0';
+#endif
+    }();
+    const bool svolLayers = svolToo && (layer == eCLV_ShadowVolume || layer == eCLV_ShadowVolumeBlend);
     if ((shadowsToo || svolLayers) && !NpViewLayers() && layer >= 0 && layer < eCLV_Num && sLayerViews[layer] != view && sLayerViews[layer] == GLViewIdentity(view))
     {
         *layerOut = layer;

@@ -59,7 +59,11 @@ def read_profile(path, tool):
     for line in txt.splitlines():
         if line.startswith('  ') and not line.startswith('    ') and line.rstrip().endswith(':'):
             cur = line.strip()[:-1]
-            cur = cur.split(':', 1)[1] if (':' in cur and not cur.startswith('_Z')) else cur
+            # Carbon #7: LLVM IR PGO names internal-linkage functions '<path>;<sym>' (and older formats '<path>:<sym>').
+            for sep in (';', ':'):
+                if sep in cur and not cur.startswith('_Z'):
+                    cur = cur.split(sep, 1)[1]
+                    break
         elif line.strip().startswith('Block counts:') and cur is not None:
             c = [int(x) for x in re.findall(r'\d+', line.split(':', 1)[1])]
             w[cur] = w.get(cur, 0) + sum(c)

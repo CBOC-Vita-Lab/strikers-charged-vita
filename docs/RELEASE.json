@@ -5,8 +5,8 @@
   "titleId": "MSCN00003",
   "package": {
     "path": "Strikers-Charged-Vita.vpk",
-    "sha256": "47f2b484aaf733b497a879001c4e4c8ccc3065e99b390319d6e4d1c14e180c3a",
-    "runtimeSha256": "d8a6cd7286f4b22a95fce727d0d17cf9b1ae835ad6e72ef79e4442e0a9ac6b83"
+    "sha256": "35e62082a569d8b2bb0b3225cfcba90adc0aecc8398e9446ddc14eb87546f83e",
+    "runtimeSha256": "ec4c76014a93801961af4a95be1c9373ac59fa503a7cd255f875ae3034bc9998"
   },
   "previousRelease": {
     "releaseId": "strikers-v2.0.2",
@@ -16,10 +16,11 @@
   "buildOptions": {
     "NP_PLAYER": 1,
     "NP_LOGGING": 0,
-    "NP_BUILD_ID": "a88a6ceac88c7a39",
+    "NP_BUILD_ID": "1edcaa37b8b3d269",
     "NP_LINK_BUILD_ID": "2.0.0",
     "LTO": "thin",
     "NP_PGO_ALL": 1,
+    "NP_MTX_LTO": 1,
     "NP_ORDER": "order-rel-v21.ld",
     "OPT": "-O2 -ffunction-sections -fdata-sections -ffile-prefix-map=<repo>=. -ffile-prefix-map=<build>=build"
   },
@@ -27,7 +28,7 @@
     "gcc": "VitaSDK arm-vita-eabi-gcc 15.2.0",
     "clang": "18.1.3"
   },
-  "packaging": "tools/repack-release.py --app-version 02.10 --shadercache <pack34>: debug-stripped PGO+NP_ORDER eboot.bin (18.2 MB) and licenses/ from the build; shadercache/ from pack34 (dec22718.pack: 1,304 compiled retail-Vita shaders covering all 17 stadiums, 12 captains, 11 power-ups, Mega Strikes, menus, and 60-row PALMERGE=2 twins + curated-v21 warm-up list); param.sfo from the previous release with APP_VER 02.10; LiveArea template.xml at content-rev=\"5\" (no Settings tile). One VPK: Settings is inside the game (pause menu VITA SETTINGS and OPTIONS > VITA SETTINGS).",
+  "packaging": "tools/repack-release.py --app-version 02.10 --shadercache <pack34>: debug-stripped PGO+NP_ORDER eboot.bin (18.6 MB) and licenses/ from the build; shadercache/ from pack34 (dec22718.pack: 1,307 compiled retail-Vita shaders covering all 17 stadiums, 12 captains, 11 power-ups, Mega Strikes, menus, and 60-row PALMERGE=2 twins + curated-v21 warm-up list); param.sfo from the previous release with APP_VER 02.10; LiveArea template.xml at content-rev=\"5\" (no Settings tile). One VPK: Settings is inside the game (pause menu VITA SETTINGS and OPTIONS > VITA SETTINGS).",
   "packageMembersFromPreviousRelease": [
     "sce_sys/icon0.png",
     "sce_sys/livearea/contents/bg.png",
@@ -37,7 +38,7 @@
     "sce_sys/param.sfo"
   ],
   "verification": {
-    "hostTests": "server core + Miniflare Worker (528/528); ASan+UBSan Wave 4 net/STUN/TURN/FE suite; online_test (1,034/1,034); lock60 (74/74); shader_forms; fps_unit (49/49); fps_hold30_unit (19/19); test_settings (11,727/11,727); native_settings (1,635/1,635); python3 -m unittest discover -s tests; check-plan-docs (281 keys, 0 issues); audit_settings_keys (0 failures); public_scan (0 findings)",
+    "hostTests": "server core + Miniflare Worker (528/528); lock60 (78/78); floors (49/49); fogvtx; modelov (160,000 drops); fasttls (16,000,010 checks); settings_runtime (137/137); test_version_identity/test_link_requires/test_text_table (24/24); audit_settings_keys (181 defaults + 22 kLock60 defaults, 0 failures); check-plan-docs (280 keys, 0 issues); public_scan (7,031 files, 0 findings); verify_vpk (10/10 ok); 9 Carbon adversarial review passes; retail PS Vita 3-stadium head-to-head A/B (docs/BENCHMARKS-v2.1.md)",
     "emulator": "Host + VitaGL translator verification across EN/ES/FR menus, shader forms, and lockstep parity",
     "physicalVita": true,
     "desktopInstaller": true

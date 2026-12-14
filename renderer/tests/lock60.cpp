@@ -629,6 +629,40 @@ void Nxr6a() {
     }
     { uint32_t ig = 7; Check(!vgx::scenefresh::DiscardInFlight(true, ig, 100, 0) && ig == 7, "scenefresh: a skip of 0 does nothing", "");
       Check(vgx::scenefresh::SkipFrom(-1) == 3 && vgx::scenefresh::SkipFrom(0) == 0 && vgx::scenefresh::SkipFrom(99) == 8, "scenefresh: MSC_SCENE_SKIP unset 3, 0 none, capped at 8", ""); }
+    {   // v2.1 Direct Display: up-step skips an unready intermediate rung (e.g. rung 2 skipped when 960x544 Direct is on rung 1) cleanly from 3 -> 1, mirroring down-steps 1 -> 3.
+        bool skip2[4] = {false, true, false, true};
+        auto pix4 = [](int l) { return l == 1 ? 1.47f : (l == 2 ? 1.46f : 1.30f); };
+        auto rdy4 = [&](int l) { return l >= 0 && l < 4 && skip2[l]; };
+        Gov g = MakeGov();
+        g.proofFrames = 90; g.upFit = 0.90f; g.upHard = 0.97f;
+        g.Start(1, 1, 3);
+        int downTo = -1;
+        for (int i = 0; i < 30 && downTo < 0; ++i) downTo = g.Frame(22.0f, kBudget, pix4, rdy4, false, false);
+        Check(downTo == 3, "direct-display skip: overload steps directly 1 -> 3 across skipped rung 2", "");
+        if (downTo >= 0) g.Changed(downTo, false);
+        int upTo = -1;
+        for (int i = 0; i < 300 && upTo < 0; ++i) upTo = g.Frame(11.0f, kBudget, pix4, rdy4, false, false);
+        Check(upTo == 1, "direct-display skip: calm proof climbs directly 3 -> 1 across skipped rung 2", "");
+    }
+    {   // Carbon #8: startGrace suppresses a single-frame kickoff alloc spike without blinding askMean on sustained overload.
+        bool rdyAll[4] = {true, true, true, true};
+        auto pix4 = [](int l) { return l == 1 ? 1.47f : (l == 2 ? 1.46f : 1.30f); };
+        auto rdy4 = [&](int l) { return l >= 0 && l < 4 && rdyAll[l]; };
+        Gov g = MakeGov();
+        g.downAt = 0.95f; g.lateAt = 1.25f;
+        g.Start(1, 1, 3);
+        const int f1 = g.Frame(23.0f, kBudget, pix4, rdy4, false, false);
+        const int f2 = g.Frame(11.0f, kBudget, pix4, rdy4, false, false);
+        const int f3 = g.Frame(11.0f, kBudget, pix4, rdy4, false, false);
+        Check(f1 == -1 && f2 == -1 && f3 == -1, "startGrace: isolated frame-1 kickoff spike does not trip askLate", "");
+        // Sustained overload below lateAt (17.0 ms > 0.95*16.683, < 1.25*16.683) still steps down immediately via askMean on frame 2.
+        Gov g2 = MakeGov();
+        g2.downAt = 0.95f; g2.lateAt = 1.25f;
+        g2.Start(1, 1, 3);
+        const int m1 = g2.Frame(17.0f, kBudget, pix4, rdy4, false, false);
+        const int m2 = g2.Frame(17.0f, kBudget, pix4, rdy4, false, false);
+        Check(m1 == -1 && m2 > 1, "startGrace: sustained overload below lateAt still steps down on frame 2 via askMean", "");
+    }
 }
 } // namespace
 

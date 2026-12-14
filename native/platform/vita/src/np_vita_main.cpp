@@ -785,18 +785,19 @@ int main(int argc, char** argv) {
     // The system set-up of the multiplayer's ad hoc dialog, on this (the main) thread, before the renderer starts (W5 BOOT).
     if (np_vita_radio_system_init) np_vita_radio_system_init();
 
-    // v2.1 (Carbon #5.3): apply FPSCR and run the NpRenderNeon self-test on the main thread BEFORE spawning job workers so workers inherit FZ=1 and never race NpRenderNeonInit().
+    // v2.1 (Carbon #5.3/#9): apply main-thread FPSCR (np_jobs/np_framesend explicitly propagate FPSCR to workers;
+    // OS thread creation does not), run NpRenderNeonInit(), and publish fast TLS once BEFORE NpJobsInit spawns
+    // worker/render threads so hot loops can safely read immutable globals with relaxed loads.
     ApplyFpscr();   // MSC_VITA_FPSCR (1.3 armcpu9): what the main thread's floating-point control register holds, and (when asked) flush-to-zero
     extern int NpRenderNeonInit(void) __attribute__((weak));
     if (NpRenderNeonInit) (void)NpRenderNeonInit();
+    np_tls_fast_init();   // MSC_TLS_FAST (1.3 cpuexact13): the emulated thread-local lookup without its call chain, after a self-check on this thread and a second one
 
     VitaPlatform::BootStage("starting the helper-core job pool");
     NpJobsInit(0);
 
     VitaPlatform::BootStage("wiring the SDK layer and the renderer");
     VitaPlatform::WireSdkAndRenderer();
-
-    np_tls_fast_init();   // MSC_TLS_FAST (1.3 cpuexact13): the emulated thread-local lookup without its call chain, after a self-check on this thread and a second one
 
     VitaPlatform::BootStage("the game's start-up");
     const int result = np_game_main();

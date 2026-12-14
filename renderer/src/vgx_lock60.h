@@ -119,12 +119,14 @@ struct Gov {
     int calm = 0;              // frames since the last down step (30 s forgive one failure)
     int recentDowns = 0;       // steps down not yet forgiven (one is forgiven per 30 s without a step down): each beyond the first lengthens the next proof by its own length (periodic bursts settle low)
     int decay = 0;             // frames since the last step down or forgiven one
+    int startGrace = 0;        // Carbon #8: frames after Start() during which single-frame askLate is suppressed (one-time pass/copy allocs) while askMean stays armed
     int downs = 0, ups = 0, takebacks = 0;
     unsigned spikesHeld = 0;   // late frames (or probation take-backs) that `steady` did not act on
     bool no_room = false;      // the last decision found no ready rung below
     void Start(int lvl, int bestLevel, int floorLevel) {
         level = lvl; best = bestLevel; floor = floorLevel;
         ema = -1.0f; since = 1000; hot = 0; win = bad = 0; probation = 0; blocked = 0; calm = 0; recentDowns = 0; decay = 0;
+        startGrace = lateGap;
         no_room = false;
     }
     // The model's relative cost of a rung: a fixed part and a part that follows the pixels. pix(l): the pixels of a rung relative to the game's own size (with the pass scale and
@@ -140,6 +142,8 @@ struct Gov {
         if (blockedNow) return -1;
         ++since;
         ++calm;
+        const bool inStartGrace = startGrace > 0;
+        if (startGrace > 0) --startGrace;
         if (probation > 0) --probation;
         if (blocked > 0) --blocked;
         ema = ema < 0 ? ms : 0.75f * ema + 0.25f * ms;
@@ -151,7 +155,7 @@ struct Gov {
         for (int l = level + 1; l <= floor; ++l)
             if (ready(l)) { no_room = false; break; }
         // down
-        const bool askLateRaw = late && since >= lateGap;
+        const bool askLateRaw = late && since >= lateGap && !inStartGrace;
         const bool askLate = askLateRaw && !steady;
         if (askLateRaw && steady && !(hot >= 2 && ema > downAt * budget && since >= gap)) ++spikesHeld;
         const bool askMean = hot >= 2 && ema > downAt * budget && since >= gap;
@@ -190,10 +194,11 @@ struct Gov {
         // forgive a failure after 30 s of calm
         if (recentDowns > 0 && ++decay >= 1800) { --recentDowns; decay = 0; }
         if (fails > 0 && calm >= 1800) { --fails; calm = 900; }
-        // up, on proof
+        // up, on proof (skip unready intermediate rungs, mirroring down-steps)
         if (level > best && since >= gap && blocked == 0 && !holdUp && !late && !noUp) {
-            const int nxt = level - 1;
-            if (!ready(nxt)) { win = bad = 0; return -1; }
+            int nxt = level - 1;
+            while (nxt >= best && !ready(nxt)) --nxt;
+            if (nxt < best) { win = bad = 0; return -1; }
             const float proj = ms * Cost(nxt, pix) / cur;
             if (proj > upHard * budget) {
                 win = bad = 0;
@@ -216,6 +221,7 @@ struct Gov {
         if (wasUp) { ++ups; probation = probeFrames; } else ++downs;
         level = to;
         since = 0;
+        startGrace = 0;
         hot = 0;
         win = bad = 0;
         ema = -1.0f;   // the old size's mean says nothing about the new one

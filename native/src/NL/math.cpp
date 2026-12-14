@@ -351,6 +351,15 @@ static unsigned NpRenderNeonSelfTest()
 
 int NpRenderNeonInit()
 {
+    int cur = __atomic_load_n(&gNpRenderNeon, __ATOMIC_ACQUIRE);
+    if (cur >= 0)
+        return cur;
+    int expected = -1;
+    if (!__atomic_compare_exchange_n(&gNpRenderNeon, &expected, -2, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+    {
+        while ((cur = __atomic_load_n(&gNpRenderNeon, __ATOMIC_ACQUIRE)) < 0) {}
+        return cur;
+    }
     const char* e = getenv("MSC_RENDER_NEON");
     int m = (e && e[0]) ? atoi(e) : 0;
     if (m < 0 || m > 2)

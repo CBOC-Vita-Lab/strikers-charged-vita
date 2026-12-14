@@ -691,15 +691,16 @@ int Apply(const char** names, int maxNames) {
                                                   // - VITA_QUEUE_FIXED60=2 stops LimitGpuQueue from collapsing 2->1 at 13.0 ms (still drops to 1 above 105% = 17.5 ms).
                                                   // - HOLD60_WALLSIM=1 (wallsim25_unit + 6454): prices 2-step simulation wall time at 30 fps in the frame clock so Vita runClocks lag (~5.4 ms) does not trap Vice at 30 fps.
                                                   // - VITA_STREAM_CACHED=1 (vitaGL 0060: 1.0 write-back/pic at scene submit, 0 spills, -2 ms Core 1 BE) + VGX_BEPREFETCH=2 (pure pld hint).
-                                                  // - SKIN_POSE_PAR=1 + SKIN_POSE_PAR_AVOID=1 (v2.1 Wave 3: avoid Core 1 BE, allow Core 2 + Core 3 on 4-core Vitas and Core 2 on 3-core stock Vitas).
-                                                  // - VGX_LA88=2 (6447: exact 1-byte I8 / 2-byte IA8 self-test passed, saves 1.4-5 MiB CDRAM) + VGX_HSR_PROVEN=1 + VGX_ZERODRAW=1 (exact alpha=1 HSR & no-op draw skip).
+                                                  // - SKIN_POSE_PAR=1 + SKIN_POSE_PAR_AVOID=12 (int29 / v2.1 retail Vita verified: avoid Core 1 BE and Core 2 FE so skin jobs never preempt the Record Player FE or stall frame-send join; uses Core 0 + Core 3 on 4-core Vitas).
+                                                  // - VGX_LA88=3 (6447/v2.1: exact 1-byte I8 / 2-byte IA8 + mipmapped I/IA self-test passed, saves CDRAM) + VGX_HSR_PROVEN=1 + VGX_ZERODRAW=1 (exact alpha=1 HSR & no-op draw skip).
                                                   ,{"MSC_VITA_QUEUE_FIXED60", "2"}, {"MSC_HOLD60_WALLSIM", "1"}, {"MSC_VITA_STREAM_CACHED", "1"}, {"MSC_VGX_BEPREFETCH", "2"}
                                                   ,{"MSC_VITA_QUEUE_WAIT", "event"}   // The watcher signals completion; missing events fall back to polling.
-                                                  ,{"MSC_SKIN_POSE_PAR", "1"}, {"MSC_SKIN_POSE_PAR_AVOID", "1"}
+                                                  ,{"MSC_SKIN_POSE_PAR", "1"}, {"MSC_SKIN_POSE_PAR_AVOID", "12"}
                                                   ,{"MSC_VGX_LA88", "3"}, {"MSC_VGX_HSR_PROVEN", "1"}, {"MSC_VGX_HSR_FACTS", "1"}, {"MSC_VGX_ZERODRAW", "1"}
                                                   // v2.1 Wave 1 (zero-shader-rebuild GPU/CPU/CDRAM wins; paired with HW S8 stencil svol + Direct Display + tiled offscreen depth):
+                                                  // Note: MSC_FX_TIGHT stays at default 0 — real-Vita bisect proved 18-vertex tight hulls cost +1.0 ms GPU on Pipe and +3.0 ms GPU / +1.2 ms game / +0.8 ms FE on The Dump.
                                                   ,{"MSC_VGX_MASKFULL", "1"}, {"MSC_VGX_TILED_RT", "1"}, {"MSC_VGX_NODEPTH_PASS", "1"}, {"MSC_VGX_LADDER_ALIAS", "1"}
-                                                  ,{"MSC_VGX_CMPRA", "2"}, {"MSC_VGX_TEX16", "2"}, {"MSC_FX_TIGHT", "8"}, {"MSC_FX_TIGHT_DROP", "1"}
+                                                  ,{"MSC_VGX_CMPRA", "2"}, {"MSC_VGX_TEX16", "2"}
                                                   ,{"MSC_VGX_LAZYCLEAR", "1"}, {"MSC_VGX_VGL_UNIHIST_CAP", "64"}
                                                   ,{"MSC_RENDER_NEON", "1"}};
         char line[4096];   // r16: was 1024, which cut the list after ~MSC_HDTEX_FADE (the later defaults were set but never printed)
@@ -882,9 +883,9 @@ int Apply(const char** names, int maxNames) {
                                                           {"MSC_VGX_FEPAR_KEEP", "7"}, {"MSC_CROWD_FLOOR60", "4"}, {"MSC_FPS_PROBE_ASYNC", "1"},
                                                           // int26/int26b/int31 (26 Nov console 6250 + Carbon #2/S1): bigger sceGxm command rings (+640 KiB CDRAM) and scoped AF in Smooth 60 only (keeps Quality 30's tight CDRAM margin and full blended AF untouched; FBO_KEEP=1 is in kQuality for both).
                                                           {"MSC_VITA_VDM_KIB", "256"}, {"MSC_VITA_FRAGMENT_KIB", "1024"}, {"MSC_VITA_USSE_KIB", "64"}, {"MSC_VITA_ANISO_SCOPE", "1"},
-                                                          // v2.1: with HW stencil shadows, HSR, Direct Display, and broad FP16 shaders (Vice ~9.6 ms GPU, Pipe ~12.5 ms GPU, Dump ~14.4 ms GPU), start live play directly at native 960x544 1x (rung 1) while keeping the Smooth-60 dynres ladder ready for heavy Mega Strike / rain spikes.
-                                                          {"MSC_LOCK60_PLAY_START", "1"}, {"MSC_LOCK60_UPFIT", "0.90"}, {"MSC_LOCK60_UPHARD", "0.97"}, {"MSC_LOCK60_PROOF", "90"},
-                                                          {"MSC_LOCK60_PROBEAT", "1.18"}, {"MSC_LOCK60_LATEAT", "1.25"}, {"MSC_CROWD_FLOOR60_LIVE", "1"}, {"MSC_LOCK60_HELD_FULL", "1"}};
+                                                          // v2.1: with HW stencil shadows, HSR, Direct Display, and broad FP16 shaders (Vice ~9.6 ms GPU, Pipe ~11.8 ms GPU, Dump ~14.4 ms GPU at floor), start normal live play directly at native 960x544 1x Direct Display (rung 1; The Dump starts at floor 728x512) while keeping Smooth-60 dynres ready for heavy Mega Strike / rain spikes.
+                                                          {"MSC_LOCK60_PLAY_START", "1"}, {"MSC_LOCK60_DOWN", "0.95"}, {"MSC_LOCK60_UPFIT", "0.90"}, {"MSC_LOCK60_UPHARD", "0.97"}, {"MSC_LOCK60_PROOF", "90"},
+                                                          {"MSC_LOCK60_PROBEAT", "1.18"}, {"MSC_LOCK60_LATEAT", "1.30"}, {"MSC_CROWD_FLOOR60_LIVE", "1"}, {"MSC_LOCK60_HELD_FULL", "1"}};
                 char line[1024];
                 size_t n = 0;
                 for (const auto& s : kLock60) {

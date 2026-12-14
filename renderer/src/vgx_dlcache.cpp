@@ -46,7 +46,6 @@ namespace {
 struct Seg {
     uint8_t prim;       // GX draw opcode (primitive type bits)
     uint8_t fmt;
-    uint16_t stride;    // decoded bytes per vertex, including any skin data; fits the old padding
     uint32_t layoutMask;
     uint32_t count;
     uint32_t offset;    // into Entry::verts (bytes)
@@ -293,11 +292,11 @@ void Promote(Entry& e) {
     // more than one primitive are rare in this game; one that does not qualify stays in
     // the per-frame arena.)
     const bool abs = AbsoluteIndices();
-    const uint32_t stride = e.segs[0].stride;
+    const uint32_t stride = MakeLayout(e.segs[0].layoutMask).stride;
     if (abs && stride == 0) { e.promotable = false; e.smallOk = false; return; }   // (a layout without vertex data: no start index to divide out)
     if (abs) {
         bool ok = e.totalVerts <= 0x10000;
-        for (const Seg& sg : e.segs) ok = ok && sg.stride == stride;
+        for (const Seg& sg : e.segs) ok = ok && MakeLayout(sg.layoutMask).stride == stride;
         if (!ok) { e.promotable = false; e.smallOk = false; return; }
     }
     BufUpload up;
@@ -337,7 +336,7 @@ void Promote(Entry& e) {
     for (Seg& sg : e.segs) {
         sg.idxOffset = static_cast<uint32_t>(up.idx.size());
         if (weld) {
-            const uint32_t segStride = sg.stride;
+            const uint32_t segStride = MakeLayout(sg.layoutMask).stride;
             if (!haveGroup || sg.layoutMask != groupMask || groupRaw + sg.count > 0xFFFF) {
                 haveGroup = true;
                 groupMask = sg.layoutMask;
@@ -449,7 +448,7 @@ bool BuildFast(); // MSC_VGX_BUILDFAST
 void SegBounds(Seg& s, const uint8_t* v) {
     s.boundsOk = false;
     if (!CullBoundsWanted()) return;
-    const uint32_t stride = s.stride;
+    const uint32_t stride = MakeLayout(s.layoutMask).stride;
     float lo[3], hi[3];
     for (int a = 0; a < 3; ++a) { lo[a] = 3.0e38f; hi[a] = -3.0e38f; }
     uint32_t i0 = 0;
@@ -508,17 +507,10 @@ bool Build(Entry& e, const uint8_t* p, uint32_t nbytes) {
     e.fmtMask = 0;
     e.idxMask = 0;
     for (int i = 0; i < 12; ++i) { e.lo[i] = 0xFFFFFFFFu; e.hi[i] = 0; }
-    // Pure lists cannot change a vertex format mid-list. Reuse the exact
-    // layout across both passes; a rejected list never publishes this table.
-    uint16_t strides[8] = {};
-    auto decodedStride = [&](int fmt, const Plan& plan, bool skin) {
-        if (!strides[fmt]) strides[fmt] = skin ? MakeLayout(plan.layoutMask | VL_SKIN).stride : plan.layout.stride;
-        return strides[fmt];
-    };
     if (BuildFast()) {
         // MSC_VGX_BUILDFAST: the vertex buffer's final size is known from the commands: one allocation, no copy of what was decoded when a primitive grows it
         // (a list of a dozen primitives was copied a dozen times).
-        size_t total = 0, segments = 0;
+        size_t total = 0;
         for (const uint8_t* q = p; q < end;) {
             const uint8_t cmd = *q++;
             if (cmd == 0x00) continue;
@@ -529,15 +521,10 @@ bool Build(Entry& e, const uint8_t* p, uint32_t nbytes) {
             if (plan.streamSize == 0) break;
             const uint64_t used = static_cast<uint64_t>(count) * plan.streamSize;
             if (used > static_cast<uint64_t>(end - q)) break;
-            if (count) {
-                total += static_cast<size_t>(count) * decodedStride(cmd & 7, plan, e.skin && SkinPosIndexed(plan));
-                ++segments;
-            }
+            total += static_cast<size_t>(count) * MakeLayout((e.skin && SkinPosIndexed(plan)) ? (plan.layoutMask | VL_SKIN) : plan.layoutMask).stride;
             q += used;
         }
         if (total) e.verts.reserve(total);
-        // Many tiny strips were also growing and copying the segment table.
-        if (segments > 1 && segments <= 4096) e.segs.reserve(segments);
     }
     while (p < end) {
         const uint8_t cmd = *p++;
@@ -566,10 +553,9 @@ bool Build(Entry& e, const uint8_t* p, uint32_t nbytes) {
             const bool sk = e.skin && SkinPosIndexed(plan); // (W5 SKIN)
             if (e.skin && !sk) SkinNoteMissed(count);
             if (sk) s.layoutMask |= VL_SKIN;
-            s.stride = decodedStride(fmt, plan, sk);
-            e.verts.resize(e.verts.size() + static_cast<size_t>(count) * s.stride);
+            e.verts.resize(e.verts.size() + static_cast<size_t>(count) * MakeLayout(s.layoutMask).stride);
             ArraySpans sp;
-            DecodeVertices(plan, p, count, e.verts.data() + s.offset, &sp, sk && SkinDirect() ? s.stride : 0);
+            DecodeVertices(plan, p, count, e.verts.data() + s.offset, &sp, sk && SkinDirect() ? MakeLayout(s.layoutMask).stride : 0);
             // 1.2 (Galaxy GAL-091): an index outside its array decoded as zeros, and the spans (what the entry's identity and hash cover) leave that
             // element out: a later, valid binding of the array would keep drawing the cached zeros. Such a list is not cached (MSC_VGX_DLCACHE_BOUNDS_GUARD=0: as before).
             const bool boundsGuard = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_DLCACHE_BOUNDS_GUARD", 1) != 0));
@@ -577,7 +563,7 @@ bool Build(Entry& e, const uint8_t* p, uint32_t nbytes) {
             if (sk) { if (SkinDirect()) SkinFill(plan, p, count, e.verts.data() + s.offset); else SkinExpand(plan, p, count, e.verts.data() + s.offset); }
             s.posMtxMax = LastDecodedPosMtxMax();
             if (!sk && g.vcd[0] != 0 && PalCompactOn()) { // (the matrices the vertices name: the w of each position, a whole number)
-                const uint32_t stride = s.stride;
+                const uint32_t stride = MakeLayout(s.layoutMask).stride;
                 const uint8_t* q = e.verts.data() + s.offset + 12;
                 uint32_t mk = 0;
                 for (uint32_t v = 0; v < count && mk != ~0u; ++v, q += stride) {
@@ -754,15 +740,14 @@ int DynRefresh(Entry& e, uint64_t gl, const uint64_t ga[12], const char*& why) {
         const bool sk = (sg.layoutMask & VL_SKIN) != 0;
         if (plan.streamSize == 0 || (sk ? (plan.layoutMask | VL_SKIN) : plan.layoutMask) != sg.layoutMask || (sk && !e.skin) ||
             static_cast<uint64_t>(sg.srcOff) + static_cast<uint64_t>(sg.count) * plan.streamSize > e.nbytes ||
-            sg.stride != MakeLayout(sg.layoutMask).stride ||
-            static_cast<uint64_t>(sg.offset) + static_cast<uint64_t>(sg.count) * sg.stride > e.verts.size()) { why = "layout no longer the decoded one"; return 0; }
+            static_cast<uint64_t>(sg.offset) + static_cast<uint64_t>(sg.count) * MakeLayout(sg.layoutMask).stride > e.verts.size()) { why = "layout no longer the decoded one"; return 0; }
         const uint32_t n = static_cast<uint32_t>(plan.n) + (sk ? 1u : 0u);
         if (n < minAttrs) minAttrs = n;
     }
     if (nChanged * 2 > minAttrs) { why = "more than half of the attributes changed"; return 0; }
     for (Seg& sg : e.segs) {
         const Plan& plan = CurrentPlan(sg.fmt);
-        const uint32_t stride = sg.stride;
+        const uint32_t stride = MakeLayout(sg.layoutMask).stride;
         uint32_t count = sg.count;
 #ifndef __VGX_VITA__
         static const long brk = EnvInt("MSC_VGX_DLREFRESH_BREAK", 0); // host mutant: the last vertex of every primitive is not decoded again
@@ -791,7 +776,7 @@ void EmitDyn(const Entry& e, uint32_t nbytes) {
     for (const Seg& s : e.segs) {
         uint8_t* out = BeginVertices(s.layoutMask, s.count);
         if (out) {
-            std::memcpy(out, e.verts.data() + s.offset, static_cast<size_t>(s.count) * s.stride);
+            std::memcpy(out, e.verts.data() + s.offset, static_cast<size_t>(s.count) * MakeLayout(s.layoutMask).stride);
             SetPendingPosMtxMax(s.posMtxMax);
             EmitDraw(s.prim, s.layoutMask, s.count);
         }
@@ -966,7 +951,7 @@ void Emit(Entry& e, uint32_t nbytes) {
     }
     bool anySoft = false;
     for (const Seg& s : e.segs) {
-        const uint32_t stride = s.stride;
+        const uint32_t stride = MakeLayout(s.layoutMask).stride;
         SetPendingPosMtxMax(s.posMtxMax);
         g_replayList = e.list;
         g_replaySeg = static_cast<uint32_t>(&s - e.segs.data());
@@ -1684,7 +1669,7 @@ rebuild:
     if (pure && SoftInstOn()) // (only the segments soft instancing could take: small, not skinned)
         for (Seg& sg : e->segs)
             if (sg.count <= SoftXformLimit() && !(sg.layoutMask & VL_SKIN))
-                sg.vhash = XXH3_64bits(e->verts.data() + sg.offset, static_cast<size_t>(sg.count) * sg.stride);
+                sg.vhash = XXH3_64bits(e->verts.data() + sg.offset, static_cast<size_t>(sg.count) * MakeLayout(sg.layoutMask).stride);
     g_ctr.liveBytes += e->verts.capacity();
     bool ok = pure;
     if (ok) {

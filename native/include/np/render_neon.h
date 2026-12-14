@@ -17,7 +17,9 @@
 extern int gNpRenderNeon;     // math.cpp; -1 until read
 int NpRenderNeonInit();
 inline int NpRenderNeon() {
-    const int v = __atomic_load_n(&gNpRenderNeon, __ATOMIC_ACQUIRE);
+    // Initialized once on the main thread (NpRenderNeonInit in np_vita_main.cpp) before NpJobsInit spawns workers.
+    // Relaxed load avoids emitting Cortex-A9 dmb ish barriers inside hot bone/pose/blend loops.
+    const int v = __atomic_load_n(&gNpRenderNeon, __ATOMIC_RELAXED);
     return v < 0 ? NpRenderNeonInit() : v;
 }
 extern unsigned gNpRenderNeonCalls;      // verify mode: kernel calls compared

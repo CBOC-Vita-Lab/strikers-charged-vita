@@ -45,13 +45,6 @@ inline void CopyUniform(void* dst, const void* src, size_t bytes) {
 inline bool SameWords(const void* pa, const void* pb, uint32_t n) {
     const uint8_t* a = static_cast<const uint8_t*>(pa);
     const uint8_t* b = static_cast<const uint8_t*>(pb);
-    // Reject a changed leading word before the vector reduction (e.g. texId).
-    if (n >= 4) {
-        uint32_t firstA, firstB;
-        std::memcpy(&firstA, a, 4);
-        std::memcpy(&firstB, b, 4);
-        if (firstA != firstB) return false;
-    }
     for (; n >= 16; n -= 16, a += 64, b += 64) {
         const uint8x16_t d0 = veorq_u8(vld1q_u8(a), vld1q_u8(b)), d1 = veorq_u8(vld1q_u8(a + 16), vld1q_u8(b + 16));
         const uint8x16_t d2 = veorq_u8(vld1q_u8(a + 32), vld1q_u8(b + 32)), d3 = veorq_u8(vld1q_u8(a + 48), vld1q_u8(b + 48));
@@ -76,14 +69,6 @@ inline bool SameWords(const void* pa, const void* pb, uint32_t n) {
 inline void CopyWords(void* pd, const void* ps, uint32_t n) {
     uint8_t* d = static_cast<uint8_t*>(pd);
     const uint8_t* s = static_cast<const uint8_t*>(ps);
-    for (; n >= 16; n -= 16, d += 64, s += 64) {
-        const uint8x16_t v0 = vld1q_u8(s), v1 = vld1q_u8(s + 16);
-        const uint8x16_t v2 = vld1q_u8(s + 32), v3 = vld1q_u8(s + 48);
-        vst1q_u8(d, v0);
-        vst1q_u8(d + 16, v1);
-        vst1q_u8(d + 32, v2);
-        vst1q_u8(d + 48, v3);
-    }
     for (; n >= 4; n -= 4, d += 16, s += 16) vst1q_u8(d, vld1q_u8(s));
     switch (n) {
     case 3: std::memcpy(d + 8, s + 8, 4); [[fallthrough]];

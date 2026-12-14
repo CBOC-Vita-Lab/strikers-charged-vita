@@ -599,7 +599,9 @@ bool FsHalfEligible(const FsKey& k) {
 bool FsHalfEligibleBroad(const FsKey& k) {
     if (k.zfreeze) return false;
     // Carbon #6: wide S10 TEV registers must satisfy <= 4/255 across [-4.0157, 4.0118]; clamped [0,1] shaders across [0,1].
-    const float bound = (k.pad & FSK_WIDE) ? FsHalfBound(k, -4.0157f, 4.0118f) : FsHalfBound(k, 0.0f, 1.0f);
+    // If neither FsTrimOn() nor TevCanonMode() populated FSK_WIDE, stay conservative and require the full S10 bound.
+    const bool knownNarrow = (FsTrimOn() || TevCanonMode()) && !(k.pad & FSK_WIDE);
+    const float bound = knownNarrow ? FsHalfBound(k, 0.0f, 1.0f) : FsHalfBound(k, -4.0157f, 4.0118f);
     return bound >= 0.0f && bound <= 4.0f / 255.0f;
 }
 

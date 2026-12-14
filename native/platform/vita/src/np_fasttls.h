@@ -55,7 +55,9 @@ static inline void* EmutlsPeek(void* arrv, size_t offset) {
 #include <psp2/kernel/threadmgr.h>
 extern "C" volatile uintptr_t np_tls_fast_word;
 static inline uintptr_t NpTlsFastWord() {
-    return __atomic_load_n(&np_tls_fast_word, __ATOMIC_ACQUIRE);
+    // Published once on the main thread (np_tls_fast_init) before NpJobsInit spawns worker/render threads;
+    // the subsequent load from (TPIDRURO + (f & ~1)) is also address-dependent on f, so relaxed needs no dmb ish.
+    return __atomic_load_n(&np_tls_fast_word, __ATOMIC_RELAXED);
 }
 // The address of this thread's TLS slot 0x89 (what sceKernelGetTLSAddr(0x89) returns; a thread's identity token): two instructions once np_tls_fast_init() proved the offset.
 static inline void* NpTlsSlot89() {

@@ -1,8 +1,5 @@
 #include "Game/Render/Frustum.h"
 #include "NL/platvmath.h"
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-#include <arm_neon.h>
-#endif
 
 static inline void nlPlaneNormalize(nlVector4& in, nlVector4& out)
 {
@@ -154,34 +151,10 @@ FrustumResult ClassifyBoxInFrustum(const nlVector4* pPlanes,
 bool IsBoxVisibleInFrustum(const nlVector4* pPlanes,
     const nlVector3* pBoundsMin, const nlVector3* pBoundsMax)
 {
-    // int28 / v2.1 Wave 3: exact positive-vertex rejection (ClassifyBoxInFrustum != FRUSTUM_OUTSIDE when pPlaneMask == 0).
-    // Preserves exact scalar IEEE evaluation order ((px*nx + py*ny) + pz*nz) + w < 0.0f.
+    // int28: exact positive-vertex rejection only (ClassifyBoxInFrustum != FRUSTUM_OUTSIDE when pPlaneMask == 0).
+    // Preserves exact scalar evaluation order (px*nx + py*ny + pz*nz + w < 0.0f).
     const float minX = pBoundsMin->x, minY = pBoundsMin->y, minZ = pBoundsMin->z;
     const float maxX = pBoundsMax->x, maxY = pBoundsMax->y, maxZ = pBoundsMax->z;
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-    const float32x4_t zero4 = vdupq_n_f32(0.0f);
-    const float32x4_t minX4 = vdupq_n_f32(minX), maxX4 = vdupq_n_f32(maxX);
-    const float32x4_t minY4 = vdupq_n_f32(minY), maxY4 = vdupq_n_f32(maxY);
-    const float32x4_t minZ4 = vdupq_n_f32(minZ), maxZ4 = vdupq_n_f32(maxZ);
-    const float32x4x4_t p03 = vld4q_f32(&pPlanes[0].x);
-    const float32x4_t px03 = vbslq_f32(vcgeq_f32(p03.val[0], zero4), maxX4, minX4);
-    const float32x4_t py03 = vbslq_f32(vcgeq_f32(p03.val[1], zero4), maxY4, minY4);
-    const float32x4_t pz03 = vbslq_f32(vcgeq_f32(p03.val[2], zero4), maxZ4, minZ4);
-    float32x4_t d03 = vaddq_f32(vmulq_f32(px03, p03.val[0]), vmulq_f32(py03, p03.val[1]));
-    d03 = vaddq_f32(d03, vmulq_f32(pz03, p03.val[2]));
-    d03 = vaddq_f32(d03, p03.val[3]);
-    const uint32x4_t out03 = vcltq_f32(d03, zero4);
-    const float32x2_t zero2 = vget_low_f32(zero4);
-    const float32x2x4_t p45 = vld4_f32(&pPlanes[4].x);
-    const float32x2_t px45 = vbsl_f32(vcge_f32(p45.val[0], zero2), vget_low_f32(maxX4), vget_low_f32(minX4));
-    const float32x2_t py45 = vbsl_f32(vcge_f32(p45.val[1], zero2), vget_low_f32(maxY4), vget_low_f32(minY4));
-    const float32x2_t pz45 = vbsl_f32(vcge_f32(p45.val[2], zero2), vget_low_f32(maxZ4), vget_low_f32(minZ4));
-    float32x2_t d45 = vadd_f32(vmul_f32(px45, p45.val[0]), vmul_f32(py45, p45.val[1]));
-    d45 = vadd_f32(d45, vmul_f32(pz45, p45.val[2]));
-    d45 = vadd_f32(d45, p45.val[3]);
-    const uint32x2_t out2 = vorr_u32(vorr_u32(vget_low_u32(out03), vget_high_u32(out03)), vclt_f32(d45, zero2));
-    return (vget_lane_u32(out2, 0) | vget_lane_u32(out2, 1)) == 0;
-#else
     for (int i = 0; i < 6; ++i, ++pPlanes)
     {
         const float nx = pPlanes->x, ny = pPlanes->y, nz = pPlanes->z;
@@ -193,42 +166,20 @@ bool IsBoxVisibleInFrustum(const nlVector4* pPlanes,
             return false;
     }
     return true;
-#endif
 }
 
 FrustumResult ClassifySphereInFrustum(const nlVector4* pPlanes,
     const nlVector3* pPosition, float fRadius)
 {
-    const float px = pPosition->x, py = pPosition->y, pz = pPosition->z;
-    const float negR = -fRadius;
-#if defined(__ARM_NEON) || defined(__ARM_NEON__)
-    // v2.1 Wave 3: 4+2 AoS->SoA NEON evaluation preserving exact ((px*nx + py*ny) + pz*nz) + w order
-    // with zero per-plane horizontal NEON->ARM transfer stalls.
-    const float32x4x4_t p03 = vld4q_f32(&pPlanes[0].x);
-    float32x4_t d03 = vaddq_f32(vmulq_n_f32(p03.val[0], px), vmulq_n_f32(p03.val[1], py));
-    d03 = vaddq_f32(d03, vmulq_n_f32(p03.val[2], pz));
-    d03 = vaddq_f32(d03, p03.val[3]);
-    const float32x2x4_t p45 = vld4_f32(&pPlanes[4].x);
-    float32x2_t d45 = vadd_f32(vmul_n_f32(p45.val[0], px), vmul_n_f32(p45.val[1], py));
-    d45 = vadd_f32(d45, vmul_n_f32(p45.val[2], pz));
-    d45 = vadd_f32(d45, p45.val[3]);
-    const float32x4_t negR4 = vdupq_n_f32(negR);
-    const uint32x4_t out03 = vcltq_f32(d03, negR4);
-    const uint32x2_t out2 = vorr_u32(vorr_u32(vget_low_u32(out03), vget_high_u32(out03)), vclt_f32(d45, vget_low_f32(negR4)));
-    const float32x4_t posR4 = vdupq_n_f32(fRadius);
-    const uint32x4_t int03 = vcltq_f32(d03, posR4);
-    const uint32x2_t int2 = vorr_u32(vorr_u32(vget_low_u32(int03), vget_high_u32(int03)), vclt_f32(d45, vget_low_f32(posR4)));
-    // Pack both reductions into one pairwise OR so there is a single NEON->ARM transfer.
-    const uint32x2_t both = vpmax_u32(out2, int2);
-    if (vget_lane_u32(both, 0) != 0)
-        return FRUSTUM_OUTSIDE;
-    return vget_lane_u32(both, 1) != 0 ? FRUSTUM_INTERSECTING : FRUSTUM_INSIDE;
-#else
     FrustumResult result = FRUSTUM_INSIDE;
+    const nlVector4* pPlaneDistances = pPlanes;
     for (int i = 0; i < 6; ++i)
     {
-        const float distance = ((px * pPlanes[i].x + py * pPlanes[i].y) + pz * pPlanes[i].z) + pPlanes[i].w;
-        if (distance < negR)
+        float distance
+            = nlVec3DotProduct(*pPosition,
+                  *(const nlVector3*)&pPlanes[i])
+            + pPlaneDistances[i].w;
+        if (distance < -fRadius)
         {
             return FRUSTUM_OUTSIDE;
         }
@@ -238,7 +189,6 @@ FrustumResult ClassifySphereInFrustum(const nlVector4* pPlanes,
         }
     }
     return result;
-#endif
 }
 
 void GetFrustumCorners(

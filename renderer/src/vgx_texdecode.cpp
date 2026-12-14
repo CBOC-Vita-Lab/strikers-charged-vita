@@ -149,21 +149,6 @@ void DecodeTexture(const uint8_t* s, uint32_t w, uint32_t h, uint32_t fmt, const
     uint8_t c[4];
     switch (fmt) {
     case 0x0: // I4
-        if ((w & 7u) == 0 && (h & 7u) == 0) {
-            const size_t rowBytes = static_cast<size_t>(w) * 4;
-            for (uint32_t ty = 0; ty < h; ty += 8)
-                for (uint32_t tx = 0; tx < w; tx += 8) {
-                    uint8_t* tile = d + static_cast<size_t>(ty) * rowBytes + static_cast<size_t>(tx) * 4;
-                    for (uint32_t y = 0; y < 8; ++y) {
-                        uint8_t* out = tile + static_cast<size_t>(y) * rowBytes;
-                        for (uint32_t x = 0; x < 8; x += 2, ++s) {
-                            const uint8_t a = static_cast<uint8_t>((*s >> 4) * 17), b = static_cast<uint8_t>((*s & 0xF) * 17);
-                            for (uint32_t c = 0; c < 4; ++c) { out[x * 4 + c] = a; out[(x + 1) * 4 + c] = b; }
-                        }
-                    }
-                }
-            break;
-        }
         for (uint32_t ty = 0; ty < h; ty += 8)
             for (uint32_t tx = 0; tx < w; tx += 8)
                 for (uint32_t y = 0; y < 8; ++y)

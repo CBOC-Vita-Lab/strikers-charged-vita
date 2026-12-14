@@ -6,12 +6,19 @@ This isn't emulation and it isn't streaming. The full Wii game has been rebuilt 
 
 ![Gameplay on a PS Vita](store/screenshots/gameplay-vita.png)
 
-**[Download Version 2.0.2](https://github.com/CBOC-Vita-Lab/strikers-charged-vita/releases/latest)** ·
-[Easy Install](EASY-INSTALL.md) · [Manual Install](MANUAL-INSTALL.md) · [Controls](CONTROLS.md) · [Live Leaderboard](https://strikers.psvita.dev/leaderboard) · [Full Release Notes](CHANGELOG.md)
+**[Download Version 2.1](https://github.com/CBOC-Vita-Lab/strikers-charged-vita/releases/latest)** ·
+[Easy Install](EASY-INSTALL.md) · [Manual Install](MANUAL-INSTALL.md) · [Controls](CONTROLS.md) · [Benchmarks](docs/BENCHMARKS-v2.1.md) · [Live Leaderboard](https://strikers.psvita.dev/leaderboard) · [Full Release Notes](CHANGELOG.md)
 
 > Bring your own Wii USA (Rev 1) disc copy of *Mario Strikers Charged*. No Nintendo game data or artwork is bundled in this repository or VPK.
 
 ---
+
+## What's New In Version 2.1
+
+- **Native `960×544` Direct Display & major GPU overhaul.** Zero-blit Direct Display presentation at full native `960×544`, hardware `DF32M_S8` stencil shadow volumes, tiled render targets/depth, broad FP16 SGX543 TEV shaders (`90.3%` FP16), and cached vertex fog. In retail PS Vita head-to-head tests vs `2.0.2` ([Benchmarks](docs/BENCHMARKS-v2.1.md)), **Pipeline Central** jumps to **100% native `960×544` Direct Display** at **58.8 FPS steady-state** with **5× fewer dropped frames** and **`-23.7%` lower GPU time at +76% pixels**, while **The Vice** and **The Dump** also gain smoother pacing and higher 60 Hz frame rates.
+- **Full-program PGO, hot-code I-cache ordering & zero-DMB fast TLS.** Packs 90% of hot code into compact 64 KiB pages, removes `dmb ish` barriers from hot TLS/NEON paths, rebuilds the retail-Vita shader pack (`1,307` shaders, **~380 ms** boot warm-up, **0** mid-match compiles), and strips non-runtime debug data to cut the VPK to **8.6 MB**.
+- **Native live online player counts & one-press `△` queue switching.** See live players online, searching Ranked, searching Quick Play, and in matches directly in the native Online menus (English, Spanish & French), and press **Triangle (`△`)** while searching to switch queues cleanly when someone is waiting in the other mode — plus TURN 438 relay refresh, TLS 1.3, 3-server STUN, and OLED-safe movie keep-awake fixes.
+- **100% Online & Local cross-compatible with `2.0`–`2.0.2`** — installs directly over previous versions without touching saves, settings, or game files.
 
 ## What's New In Version 2.0.2
 
@@ -60,7 +67,7 @@ See the [full Version 2.0 changelog](CHANGELOG.md) for the complete breakdown, i
 | **Matches** | Smooth **60 fps** with crisp dynamic resolution (up to native **960×544** when headroom allows, native **960×544** HUD; **30 LOCKED** runs full native **960×544 + 2× MSAA**) |
 | **Multiplayer *(Beta)*** | First-ever **Online** (Friend Room Codes, Quick Play, Ranked [Leaderboard](https://strikers.psvita.dev/leaderboard)) and **Local** (Same Wi-Fi & Nearby) play on PS Vita |
 | **Mega Strikes & Mega Saves** | Smooth, steady Mega Strikes with zero mid-scene resolution jumps; Mega Save gloves and balls sharp at full **960×544** |
-| **Loading & Stutters** | 4,281 prebuilt Vita shaders included (~1.2 s warm-up), virtually eliminating mid-match shader compile freezes |
+| **Loading & Stutters** | 1,307 prebuilt retail-Vita FP16 shaders included (~0.4 s warm-up), virtually eliminating mid-match shader compile freezes |
 | **Controls** | Snappy Modern & Classic layouts, 2–4P same-console PS TV / external controllers with DualShock 3/4 `L2`/`R2`, rumble & hot-plug, tuned Mega Save aiming, plus optional touch and rear-touch support |
 | **Artwork & Languages** | Auto-generated loading screen, LiveArea & Home bubble from your own disc; full English, Spanish, and French UI |
 | **Saves & Updates** | Crash-safe atomic saves with backup; updates cleanly right over 1.0/1.1 without touching your saves or game files |

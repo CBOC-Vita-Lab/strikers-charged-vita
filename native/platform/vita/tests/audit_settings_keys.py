@@ -141,10 +141,19 @@ READERS = {
     "MSC_LOCK60_STICKY_HOLD": (["native/platform/compat/np_fps.cpp"], lambda v: is_int(v, 0, 600), "MakeAutoConfig(): seconds of the minimum hold at 30 (default 25)"),
     "MSC_LOCK60_STICKY_PROOF": (["native/platform/compat/np_fps.cpp"], lambda v: is_int(v, 1, 120), "MakeAutoConfig(): seconds of headroom proof before 60 returns (default 12)"),
     "MSC_LOCK60": (["native/platform/compat/np_fps.cpp", "renderer/src/vgx_backend_gl.cpp", "native/platform/vita/src/vita_plan.cpp"], lambda v: v in ("0", "1", "2"), "0 off, 1 SMOOTH 60, 2 NATIVE 60 at 960x544"),
+    "MSC_AMORT_60": (["native/src/Game/Render/Amortize.cpp"], lambda v: v in ("0", "1"), "Amortize60Enabled(): NpAmortEnvInt == 1 keeps crowd sprites and player shadow pictures at 30-Hz cadence while running at 60"),
+    "MSC_MEGA_WARM_KIB": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 0, 65536), "MegaWarmCapKiB(): EnvInt KiB cap for pre-warmed held targets and pass objects (default 16384, kLock60 28672)"),
+    "MSC_VITA_VDM_KIB": (["renderer/vita/vgx_host_vita.cpp"], lambda v: is_int(v, 0, 16384), "env_int KiB for sceGxm VDM ring buffer (kLock60 256)"),
+    "MSC_VITA_FRAGMENT_KIB": (["renderer/vita/vgx_host_vita.cpp"], lambda v: is_int(v, 0, 32768), "env_int KiB for sceGxm fragment ring buffer (kLock60 1024)"),
+    "MSC_VITA_USSE_KIB": (["renderer/vita/vgx_host_vita.cpp"], lambda v: is_int(v, 0, 8192), "env_int KiB for sceGxm fragment USSE ring buffer (kLock60 64)"),
+    "MSC_VITA_ANISO_SCOPE": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v in ("0", "1"), "EnvInt != 0 scopes anisotropic filtering to opaque depth-writing draws only (patch 0057)"),
+    "MSC_LOCK60_DOWN": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.60, 1.00), "Lock60Init(): atof 0.60..1.00 (default 0.90, kLock60 0.95): sustained EMA/hot budget share ceiling for step-down"),
+    "MSC_LOCK60_UPFIT": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.40, 0.95), "Lock60Init(): atof 0.40..0.95 (default 0.80, kLock60 0.90): sustained predicted-share ceiling during step-up proof"),
     "MSC_LOCK60_UPHARD": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.5, 1.0), "Lock60Init(): atof 0.5..1.0 (default 0.90, kLock60 0.97): single-frame predicted-share ceiling during step-up proof"),
+    "MSC_LOCK60_PROOF": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 20, 1800), "Lock60Init(): atof 20..1800 (default 150, kLock60 90): measured proof frames required before climbing a rung"),
     "MSC_LOCK60_PLAY_START": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, -1, 15), "L60SetKind()/L60PlanTour(): EnvInt (default -1, kLock60 1): starting Smooth-floors rung for live play kPlay/kHeavy"),
     "MSC_LOCK60_PROBEAT": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.70, 1.30), "Lock60Init(): atof 0.70..1.30 (default 0.95, kLock60 1.18): single-frame budget share ceiling during post-climb probation"),
-    "MSC_LOCK60_LATEAT": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.90, 1.30), "Lock60Init(): atof 0.90..1.30 (default 1.00, kLock60 1.25): single-frame budget share ceiling for immediate step-down"),
+    "MSC_LOCK60_LATEAT": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.90, 1.30), "Lock60Init(): atof 0.90..1.30 (default 1.00, kLock60 1.30): single-frame budget share ceiling for immediate step-down"),
     "MSC_LOCK60_HELD_FULL": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v in ("0", "1"), "L60SetKind()/L60Frame(): EnvInt != 0 starts menu and Mega Strike scenes at 960x544 1x (cut-scenes/replays at 768x544 1x) and evaluates held-30 non-gameplay scenes against the 33.3 ms budget"),
     "MSC_DYNRES": (["renderer/src/vgx_backend_gl.cpp", "native/platform/vita/src/vita_plan.cpp"], lambda v: v in ("off", "0"), "DynInit(): off or 0 turns it off (vita_plan also leaves the GPU timers off)"),
     "MSC_DYNRES_MAX": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 1.0, 1.2), "DynInit(): atof, first level whose scale is <= the value"),
@@ -218,7 +227,7 @@ READERS = {
     "MSC_VGX_DLWELD": (["renderer/src/vgx_dlcache.cpp"], lambda v: v == "1", "DlWeldOn(): EnvInt != 0, each distinct vertex of a display list written once at the promotion and the strip/fan indices remapped (exact; Vita plan 0)"),
     "MSC_VGX_DLREFRESH": (["renderer/src/vgx_dlcache.cpp"], lambda v: v in ("0", "1"), "RefreshOn(): EnvInt != 0, a display list the game rewrites before every draw is kept and only its changed arrays are decoded again (exact; Vita plan 1)"),
     "MSC_VGX_FEPAR": (["renderer/src/vgx_fepar.inc", "renderer/src/vgx_state.cpp"], lambda v: v in ("0", "1", "2"), "FeparMode(): 0 off, 1 the worker decodes plain stream draws, 2 verify (the player decodes, the worker's copy is compared)"),
-    "MSC_VGX_FEPAR_KEEP": (["renderer/src/vgx_fepar.inc", "renderer/vita/vgx_host_vita.cpp"], lambda v: is_int(v, 0, 7), "KeepBits() (core60, code default 0; the Vita plan: 7 with LOCKED 60 since wave 25): bit 1 the worker on the system core runs above the core watch's spell, bit 2 the cost rule (mean join wait / 12 stalls over 3 ms in 128 joins) instead of 3 late joins in 48, bit 4 a retired worker returns to the system core after MSC_VGX_FEPAR_KEEP_RETRY_S s (doubling, MSC_VGX_FEPAR_KEEP_TRIES)"),
+    "MSC_VGX_FEPAR_KEEP": (["renderer/src/vgx_fepar.inc"], lambda v: is_int(v, 0, 7), "KeepBits() (core60, code default 0; the Vita plan: 7 with LOCKED 60 since wave 25): bit 1 the worker on the system core runs above the core watch's spell, bit 2 the cost rule (mean join wait / 12 stalls over 3 ms in 128 joins) instead of 3 late joins in 48, bit 4 a retired worker returns to the system core after MSC_VGX_FEPAR_KEEP_RETRY_S s (doubling, MSC_VGX_FEPAR_KEEP_TRIES)"),
     "MSC_VGX_FEPAR_KEEP_RETRY_S": (["renderer/src/vgx_fepar.inc"], lambda v: is_int(v, 1, 3600), "KeepRetryS(): seconds before the first return to the system core, clamped to 1..3600"),
     "MSC_VGX_FEPAR_KEEP_TRIES": (["renderer/src/vgx_fepar.inc"], lambda v: is_int(v, 0, 16), "KeepTries(): returns allowed, clamped to 0..16"),
     "MSC_VGX_TEXSAME": (["renderer/src/vgx_texcache.cpp", "renderer/src/vgx_play.cpp"], lambda v: v in ("0", "1", "2"), "TexSameMode(): 0 every texture bind dirties the bindings, 1 a bind of the slot's own object with no write notification leaves them clean, 2 verify (dirty as before, each resolution compared)"),
@@ -334,8 +343,6 @@ DEFAULTED = {
     "MSC_VGX_LADDER_ALIAS": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v in ("0", "1"), "0", "v2.1: share one depth+stencil block across picture-hold ladder sizes (vitaGL 0044+v2.1)"),
     "MSC_VGX_CMPRA": (["renderer/src/vgx_texcache.cpp"], lambda v: v in ("0", "1", "2"), "0", "v2.1: bounded-error DXT5 compression for alpha CMPR textures (2 = tol 12)"),
     "MSC_VGX_TEX16": (["renderer/src/vgx_texcache.cpp"], lambda v: v in ("0", "1", "2"), "0", "v2.1: lossless 16-bit formats for >=128x128 decoded textures (2 = mipmapped too)"),
-    "MSC_FX_TIGHT": (["native/src/Game/Effects/ParticleSystem.cpp"], lambda v: v in ("0", "4", "6", "8"), "0", "v2.1: convex 8-corner texel-lattice hulls for large particle sprites"),
-    "MSC_FX_TIGHT_DROP": (["native/src/Game/Effects/ParticleSystem.cpp"], lambda v: v in ("0", "1"), "0", "v2.1: skip particle sprites whose max channel contribution is < 0.25/255"),
     "MSC_VGX_LAZYCLEAR": (["renderer/vita/vgx_host_vita.cpp"], lambda v: v in ("0", "1"), "0", "v2.1: vitaGL LAZY_CLEAR deferred glClear state restoration"),
     "MSC_VGX_VGL_UNIHIST_CAP": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 0, 4096), "0", "v2.1: cap uniform copy history comparison to small buffers (64 bytes)"),
     "MSC_RENDER_NEON": (["native/src/NL/math.cpp"], lambda v: v in ("0", "1", "2"), "0", "v2.1: boot-self-tested NEON render-pose kernels (render poses only, initialized before NpJobsInit)"),
@@ -459,7 +466,7 @@ def fail(message):
 def reads(path, key):
     text = open(os.path.join(ROOT, path), errors="replace").read()
     for line in text.splitlines():
-        if '"' + key + '"' in line and re.search(r"getenv|EnvInt|EnvDouble|EnvOff|EnvOne|env_int|env_flag|EnvF|Has\(|names\[", line):
+        if '"' + key + '"' in line and re.search(r'getenv|EnvInt|EnvDouble|EnvOff|EnvOne|env_int|env_flag|EnvF|Has\(|names\[|\bf\("' + key + '"', line):
             return True
     # np_touch.cpp reads the three minigame keys through a name table on the line above getenv
     return any('"' + key + '"' in line and "," in line and "const char* names" in line for line in text.splitlines())
@@ -492,7 +499,8 @@ def main():
                 if key not in READERS:
                     fail("%s / %s writes %s=%s: no reader registered in the audit (look it up and add it)" % (row, label, key, value))
                     continue
-                files, check, what = READERS[key]
+                entry = READERS[key]
+                files, check, what = entry[0], entry[1], entry[-1]
                 if key not in seen:
                     seen[key] = True
                     for f in files:
@@ -572,7 +580,25 @@ def main():
         for key in DEFAULTED:
             if key not in defaults:
                 fail("DEFAULTED lists %s but vita_plan.cpp does not default it" % key)
-        print("audit: %d defaults in vita_plan.cpp checked" % len(defaults))
+        # Carbon #9: also validate every supporting default in kLock60[][2] against READERS / DEFAULTED.
+        l60_block = plan[plan.index("kLock60[][2]"):]
+        l60_block = l60_block[:l60_block.index("};")]
+        lock60_defaults = dict(re.findall(r'\{"([A-Z0-9_]+)", "([^"]*)"\}', l60_block))
+        for key, value in lock60_defaults.items():
+            if key in READERS:
+                entry = READERS[key]
+                files, check = entry[0], entry[1]
+            elif key in DEFAULTED:
+                files, check = DEFAULTED[key][0], DEFAULTED[key][1]
+            else:
+                fail("vita_plan.cpp kLock60 defaults %s=%s: no reader registered in READERS/DEFAULTED" % (key, value))
+                continue
+            for f in files:
+                if not reads(f, key):
+                    fail("kLock60 default %s: %s does not read it" % (key, f))
+            if not check(value):
+                fail("vita_plan.cpp kLock60 defaults %s=%s: value rejected by reader validator" % (key, value))
+        print("audit: %d defaults + %d kLock60 defaults in vita_plan.cpp checked" % (len(defaults), len(lock60_defaults)))
         print("audit: %d rows' choices, %d assignments, %d keys with readers, %d failures" % (len(rows), count, len(seen), len(failures)))
     return 1 if failures else 0
 

@@ -90,29 +90,16 @@ public:
         }
     }
 
-    inline Entry* FindNodeInline(const KeyType& key) const
-    {
-        CompareType compare;
-        Entry* curr = m_Root;
-        while (curr != 0)
-        {
-            const int cmpResult = compare(key, curr->key);
-            if (cmpResult == 0)
-                return curr;
-            curr = (Entry*)(cmpResult < 0 ? curr->node.left : curr->node.right);
-        }
-        return 0;
-    }
-
     ValueType* FindGet(const KeyType& key) const
     {
-        Entry* node = FindNodeInline(key);
-        return node != 0 ? &node->value : 0;
+        ValueType* foundValue;
+        Find(key, &foundValue, 0);
+        return foundValue;
     }
 
     bool FindGet(const KeyType& key, ValueType** foundValue) const
     {
-        Entry* node = FindNodeInline(key);
+        Entry* node = (Entry*)FindAVLNode((AVLTreeNode*)m_Root, (void*)&key);
         if (node == 0)
             return false;
 
@@ -133,7 +120,8 @@ public:
     void Find(const KeyType& key, ValueType** foundValue,
         KeyType** foundKey) const
     {
-        Entry* node = FindNodeInline(key);
+        Entry* node = (Entry*)FindAVLNode(
+            (AVLTreeNode*)m_Root, (void*)&key);
         if (node == 0)
             return;
 

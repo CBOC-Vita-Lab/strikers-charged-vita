@@ -573,7 +573,7 @@ int ExtMemoMode() {
 }
 uint64_t g_extChecked = 0, g_extBad = 0, g_extHits = 0;
 inline bool TevRegsWide() {
-    if (!(FsTrimOn() || TevCanonMode() || FsHalfMode())) return false;
+    if (!(FsTrimOn() || TevCanonMode())) return false;
     const int mode = ExtMemoMode();
     if (mode == 0) return TevRegsWideCalc();
     static uint32_t gen = 0;
@@ -1633,11 +1633,51 @@ void FogNote(uint32_t fogBits, bool on, double err) {
     std::fprintf(stderr, "[fogvtx] frame %llu fog=%u linear=%d err=%.3g a=%g b=%u shift=%u c=%g p4=%g p5=%g proj=%u vp z=(%g,%g)\n", static_cast<unsigned long long>(g_frame), fogBits, on ? 1 : 0, err,
                  fogvtx::Float(g.bp[0xEE]), g.bp[0xEF], g.bp[0xF0] & 31, fogvtx::Float(g.bp[0xF1]), u2f(g.xfReg[0x24]), u2f(g.xfReg[0x25]), g.xfReg[0x26] & 1, u2f(g.xfReg[0x1C]), u2f(g.xfReg[0x1F]));
 }
+// v2.1: exact 4-slot memo for fogvtx::LinearOf (pure function of fogBits, mode, bp[0xEE..0xF1], xf[0x1C,0x1F,0x24..0x26]).
+// ResolveStateCached calls FogResolve on every g.bpDirty draw (~200x/frame on fogged stadiums like Pipeline Central and
+// The Dump); without this memo, LinearOf ran its 65-point double-precision division loop ~200x/frame (+2.5 ms Core 2 FE).
+struct FogLinCacheEnt {
+    bool valid = false;
+    uint32_t fog = 0;
+    int mode = 0;
+    uint32_t bp[4] = {};   // bp[0xEE..0xF1]
+    uint32_t xf[5] = {};   // xf[0x1C], xf[0x1F], xf[0x24], xf[0x25], xf[0x26]
+    fogvtx::Linear lin{};
+    double err = 0;
+};
+FogLinCacheEnt g_fogLinCache[4];
+uint8_t g_fogLinNext = 0;
+GXD_NI fogvtx::Linear FogLinearCached(uint32_t fogBits, const uint32_t* xf, const uint32_t* bp, int mode, double* errOut) {
+    const uint32_t b0 = bp[0xEE], b1 = bp[0xEF], b2 = bp[0xF0], b3 = bp[0xF1];
+    const uint32_t x0 = xf[0x1C], x1 = xf[0x1F], x2 = xf[0x24], x3 = xf[0x25], x4 = xf[0x26];
+    for (int i = 0; i < 4; ++i) {
+        const FogLinCacheEnt& e = g_fogLinCache[i];
+        if (e.valid && e.fog == fogBits && e.mode == mode &&
+            e.bp[0] == b0 && e.bp[1] == b1 && e.bp[2] == b2 && e.bp[3] == b3 &&
+            e.xf[0] == x0 && e.xf[1] == x1 && e.xf[2] == x2 && e.xf[3] == x3 && e.xf[4] == x4) {
+            if (errOut) *errOut = e.err;
+            return e.lin;
+        }
+    }
+    double err = 0;
+    const fogvtx::Linear lin = fogvtx::LinearOf(fogBits, xf, bp, mode, &err);
+    FogLinCacheEnt& dst = g_fogLinCache[g_fogLinNext & 3u];
+    g_fogLinNext = static_cast<uint8_t>((g_fogLinNext + 1u) & 3u);
+    dst.valid = true;
+    dst.fog = fogBits;
+    dst.mode = mode;
+    dst.bp[0] = b0; dst.bp[1] = b1; dst.bp[2] = b2; dst.bp[3] = b3;
+    dst.xf[0] = x0; dst.xf[1] = x1; dst.xf[2] = x2; dst.xf[3] = x3; dst.xf[4] = x4;
+    dst.lin = lin;
+    dst.err = err;
+    if (errOut) *errOut = err;
+    return lin;
+}
 bool FogResolve(bool trigger) {
     if (!trigger || !FogVtxOn()) return false;
     fogvtx::Linear l;
     double err = 0;
-    if (cur.fs.fog) l = fogvtx::LinearOf(cur.fs.fog, g.xfReg, g.bp, FogVtxMode(), &err);
+    if (cur.fs.fog) l = FogLinearCached(cur.fs.fog, g.xfReg, g.bp, FogVtxMode(), &err);
     if (cur.fs.fog && FogLog()) FogNote(cur.fs.fog, l.on, err);
     const bool changed = cur.fs.fog && (l.on != g_fogLin.on || l.fa != g_fogLin.fa || l.fb != g_fogLin.fb);
     g_fogLin = l;
@@ -2366,7 +2406,7 @@ static void NoteListProgram(uint16_t vsId, uint16_t fsId, uint32_t layoutMask, c
 // MSC_FIRSTUSE_LOG=1 (wave 7, diagnostic, reads only): the first draw of every program (vertex + fragment shader pair) and of every variant (layout, blend) after the log has been on, with the frame,
 // the view layer and the first texture's size: what a console builds or links at first use in play, to be moved to the loading screen. One line each.
 static void FirstUseNote(uint16_t vsId, uint16_t fsId, uint32_t layoutMask, int layer, int cls, uint32_t texMask, int tw, int th, const RenderState& rs) {
-    const bool on = VGX_KNOB(EnvInt("MSC_FIRSTUSE_LOG", 0) != 0);
+    static const int on = EnvInt("MSC_FIRSTUSE_LOG", 0) != 0 ? 1 : 0;
     if (!on) return;
     static std::set<uint32_t> progs;
     static std::set<uint64_t> vars;
@@ -2381,12 +2421,16 @@ static void FirstUseNote(uint16_t vsId, uint16_t fsId, uint32_t layoutMask, int 
 
 // Fills a new record with the resolved state (everything except the geometry).
 static DrawRec* NewDrawRec(uint8_t prim, uint32_t layoutMask) {
-    DrawRec* rec = &g_buf.draws.emplace_back(g_blockOff, cur.rs, cur.tex);
+    g_buf.draws.emplace_back();
+    DrawRec* rec = &g_buf.draws.back();
     rec->vsId = cur.vsId; rec->fsId = cur.fsId;
     rec->prim = prim;
     rec->texMask = cur.texMask;
     rec->layoutMask = layoutMask;
+    std::memcpy(rec->ublock, g_blockOff, sizeof g_blockOff);
     rec->skinBlock = (layoutMask & VL_SKIN) ? g_skinBlockOff : kNoBlock;
+    rec->rs = cur.rs;
+    std::memcpy(rec->tex, cur.tex, sizeof cur.tex);
     rec->fx = g_fxDraws ? 1 : 0;
     rec->cls = g_layerCls;
     rec->layer = g_layerId;

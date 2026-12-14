@@ -2826,14 +2826,19 @@ void PresentDisplayCopy(unsigned efb, int x, int y, int w, int h) {
     // v2.1 Domino #4 (MSC_VGX_DIRECT_DISPLAY): step CommonDialog ONCE before deciding direct flip vs FB 0 blit (eliminates race with vglSwapBuffers).
     if (np_vita_radio_dialog_render) np_vita_radio_dialog_render();
     const bool dialogUp = np_vita_radio_dialog_active && np_vita_radio_dialog_active();
-    const bool ddHostOk = !g_presentHold && !g_vitaMsaa && !g_sharpenSet && flip && !dialogUp &&
+    const bool ddGeomOk = !g_presentHold && !g_vitaMsaa && !g_sharpenSet && flip && !dialogUp &&
                           !g_showConsole.load(std::memory_order_relaxed) &&
                           !g_bootComposing.load(std::memory_order_relaxed) &&
                           !ShotHold() && !wantShot &&
                           dx0 == 0 && dx1 == kScreenW && x == 0 && y == 0 && w == kScreenW && h == kScreenH &&
                           (g_upscaleMode == 0 ||
-                           (g_upscaleMode != 4 && vgx::PictureIsPlainCopy(vgx::PictureUpscale(w, h, dx1 - dx0, kScreenH)) &&
-                            (SharpEase() <= 0 || !vgx::sharpramp::StillSharpening(g_sharpRamp))));
+                           (g_upscaleMode != 4 && vgx::PictureIsPlainCopy(vgx::PictureUpscale(w, h, dx1 - dx0, kScreenH))));
+    // Carbon #7: when Direct Display is enabled and 1:1 native 960x544 is ready, drop MSC_SHARPEN_EASE immediately so climbing
+    // 728x512 -> 960x544 enters Direct Display on frame 1 of probation instead of paying 20 frames of sharpen-blit penalty.
+    if (ddGeomOk && vgx::backend::DirectDisplayMode() == 1 && SharpEase() > 0 && vgx::sharpramp::StillSharpening(g_sharpRamp))
+        g_sharpRamp = {};
+    const bool ddHostOk = ddGeomOk &&
+                          (g_upscaleMode == 0 || SharpEase() <= 0 || !vgx::sharpramp::StillSharpening(g_sharpRamp));
     if (vgx::backend::DirectDisplayMode() == 1) {
         if (ddHostOk) vgx::backend::SetPictureSize(dx1 - dx0, kScreenH);
         const unsigned ddTex = vgx::backend::DirectDisplayOffer(x, y, w, h, dx0, dx1, kScreenW, kScreenH, ddHostOk);

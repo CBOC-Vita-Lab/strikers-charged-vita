@@ -10,8 +10,8 @@
   "recipeId": "strikers",
   "package": {
     "path": "Strikers-Charged-Vita.vpk",
-    "sha256": "47f2b484aaf733b497a879001c4e4c8ccc3065e99b390319d6e4d1c14e180c3a",
-    "runtimeSha256": "d8a6cd7286f4b22a95fce727d0d17cf9b1ae835ad6e72ef79e4442e0a9ac6b83"
+    "sha256": "35e62082a569d8b2bb0b3225cfcba90adc0aecc8398e9446ddc14eb87546f83e",
+    "runtimeSha256": "ec4c76014a93801961af4a95be1c9373ac59fa503a7cd255f875ae3034bc9998"
   },
   "requiredInputs": [
     {

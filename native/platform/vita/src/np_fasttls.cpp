@@ -33,8 +33,8 @@ namespace {
 // ONE word per decision, so that a thread that sees "on" also sees the numbers (ARM may reorder two loads; a flag and a separate offset could be read stale):
      // 0 = the wraps forward; else (slot address - TPIDRURO) | 1 (the offset is a multiple of 4)
 uint32_t g_emu = 0;                // 0 = forward, otherwise the complete OS key
-volatile int g_verify = 0;         // MSC_TLS_FAST_VERIFY
-unsigned long g_nGetreent = 0, g_nPte = 0, g_nEmutls = 0, g_nMismatch = 0;   // (verify mode only; racy counts are fine for a diagnostic)
+int g_verify = 0;                  // MSC_TLS_FAST_VERIFY (published before np_tls_fast_word)
+unsigned long g_nGetreent = 0, g_nPte = 0, g_nEmutls = 0, g_nMismatch = 0;
 
 // learn window: the pte wrapper records the keys it sees on the learning thread
 uint32_t g_learnTp = 0;
@@ -50,8 +50,8 @@ static inline uint32_t Tp() {
 static inline void* ReentAt(uintptr_t fast) { return *reinterpret_cast<void* const*>(static_cast<uintptr_t>(Tp()) + (fast & ~static_cast<uintptr_t>(1))); }
 
 void Mismatch(const char* what, const void* a, const void* b) {
-    if (g_nMismatch == 0) fprintf(stderr, "[tls] MISMATCH in %s: fast %p, library %p\n", what, a, b);
-    ++g_nMismatch;
+    if (__atomic_fetch_add(&g_nMismatch, 1ul, __ATOMIC_RELAXED) == 0)
+        fprintf(stderr, "[tls] MISMATCH in %s: fast %p, library %p\n", what, a, b);
 }
 
 }  // namespace
@@ -61,8 +61,8 @@ extern "C" void* __wrap___getreent(void) {
     if (__builtin_expect(f != 0, 1)) {
         void* r = ReentAt(f);
         if (__builtin_expect(r != nullptr, 1)) {
-            if (__builtin_expect(g_verify != 0, 0)) {
-                ++g_nGetreent;
+            if (__builtin_expect(__atomic_load_n(&g_verify, __ATOMIC_RELAXED) != 0, 0)) {
+                __atomic_fetch_add(&g_nGetreent, 1ul, __ATOMIC_RELAXED);
                 void* lib = __real___getreent();
                 if (lib != r) Mismatch("__getreent", r, lib);
             }
@@ -83,8 +83,8 @@ extern "C" void* __wrap_pte_osTlsGetValue(unsigned int key) {
         void* r = ReentAt(f);
         if (__builtin_expect(r != nullptr, 1)) {
             void* v = npfasttls::PteGet(r, key);
-            if (__builtin_expect(g_verify != 0, 0)) {
-                ++g_nPte;
+            if (__builtin_expect(__atomic_load_n(&g_verify, __ATOMIC_RELAXED) != 0, 0)) {
+                __atomic_fetch_add(&g_nPte, 1ul, __ATOMIC_RELAXED);
                 void* lib = __real_pte_osTlsGetValue(key);
                 if (lib != v) Mismatch("pte_osTlsGetValue", v, lib);
             }
@@ -95,16 +95,19 @@ extern "C" void* __wrap_pte_osTlsGetValue(unsigned int key) {
 }
 
 extern "C" void* __wrap___emutls_get_address(void* obj) {
-    const uint32_t ek = __atomic_load_n(&g_emu, __ATOMIC_ACQUIRE);
+    // g_emu and np_tls_fast_word are published once before NpJobsInit spawns workers; obj[2] indexes only this thread's
+    // own emutls array (an unallocated slot returns nullptr from EmutlsPeek and falls through to libgcc's mutex path).
+    // Relaxed loads eliminate three Cortex-A9 dmb ish barriers per thread_local lookup.
+    const uint32_t ek = __atomic_load_n(&g_emu, __ATOMIC_RELAXED);
     const uintptr_t f = NpTlsFastWord();
     if (__builtin_expect(ek != 0 && f != 0, 1)) {
         void* r = ReentAt(f);
         if (__builtin_expect(r != nullptr, 1)) {
-            const size_t slot = __atomic_load_n(&reinterpret_cast<const size_t*>(obj)[2], __ATOMIC_ACQUIRE);
+            const size_t slot = __atomic_load_n(&reinterpret_cast<const size_t*>(obj)[2], __ATOMIC_RELAXED);
             void* p = npfasttls::EmutlsPeek(npfasttls::PteGet(r, ek), slot);
             if (__builtin_expect(p != nullptr, 1)) {
-                if (__builtin_expect(g_verify != 0, 0)) {
-                    ++g_nEmutls;
+                if (__builtin_expect(__atomic_load_n(&g_verify, __ATOMIC_RELAXED) != 0, 0)) {
+                    __atomic_fetch_add(&g_nEmutls, 1ul, __ATOMIC_RELAXED);
                     void* lib = __real___emutls_get_address(obj);
                     if (lib != p) Mismatch("__emutls_get_address", p, lib);
                 }
@@ -187,13 +190,16 @@ void* ThreadCheck(void* p) {
 extern "C" int np_tls_fast_on(void) { return NpTlsFastWord() != 0; }
 
 extern "C" void np_tls_fast_stats(unsigned long* getreent, unsigned long* pte, unsigned long* emutls, unsigned long* mismatch) {
-    if (getreent) *getreent = g_nGetreent;
-    if (pte) *pte = g_nPte;
-    if (emutls) *emutls = g_nEmutls;
-    if (mismatch) *mismatch = g_nMismatch;
+    if (getreent) *getreent = __atomic_load_n(&g_nGetreent, __ATOMIC_RELAXED);
+    if (pte) *pte = __atomic_load_n(&g_nPte, __ATOMIC_RELAXED);
+    if (emutls) *emutls = __atomic_load_n(&g_nEmutls, __ATOMIC_RELAXED);
+    if (mismatch) *mismatch = __atomic_load_n(&g_nMismatch, __ATOMIC_RELAXED);
 }
 
 // MSC_TLS_FAST (default 1), MSC_TLS_FAST_VERIFY (default 0). Call once, on the game's main thread, after the environment is final.
+// Carbon #9: validate ALL fast paths (reent, pthread_getspecific, and emutls across ProbeA/B/C) directly on the main thread
+// while np_tls_fast_word and g_emu remain 0, then publish g_verify -> g_emu -> np_tls_fast_word ONCE (no 0->val->0 toggles
+// that could race with early boot threads like np_log_writer, np_clock_defer, or msc_freezebutton).
 extern "C" int np_tls_fast_init(void) {
     const char* e = getenv("MSC_TLS_FAST");
     if (e && e[0] == '0') { fprintf(stderr, "[tls] fast thread-local lookup: off (MSC_TLS_FAST=0)\n"); return 0; }
@@ -206,59 +212,78 @@ extern "C" int np_tls_fast_init(void) {
     if (pthread_create(&th, nullptr, ThreadCheck, &ta) != 0) { fprintf(stderr, "[tls] fast thread-local lookup: off (no second thread for the check)\n"); return 0; }
     pthread_join(th, nullptr);
     if (!ta.ok) { fprintf(stderr, "[tls] fast thread-local lookup: off (%s)\n", ta.why ? ta.why : "second thread"); return 0; }
-    // (1) pthread_getspecific and __getreent on this thread
     const uintptr_t word = static_cast<uintptr_t>(off) | 1u;
-    __atomic_store_n(&np_tls_fast_word, word, __ATOMIC_RELEASE);
+    // (1) Validate pthread_getspecific directly via PteGet against the library before publishing np_tls_fast_word.
     {
         pthread_key_t key;
         static int marker;
         if (pthread_key_create(&key, nullptr) != 0) {
-            __atomic_store_n(&np_tls_fast_word, 0, __ATOMIC_RELEASE);
             fprintf(stderr, "[tls] fast thread-local lookup: off (no test key)\n");
             return 0;
         }
         const int set = pthread_setspecific(key, &marker);
-        void* v = pthread_getspecific(key);   // through the wrapped pte_osTlsGetValue
+        const unsigned int rawKey = *reinterpret_cast<unsigned int*>(key);
+        void* viaList = npfasttls::PteGet(ReentAt(word), rawKey);
+        void* viaLib = __real_pte_osTlsGetValue(rawKey);
         pthread_setspecific(key, nullptr);
         pthread_key_delete(key);
-        if (set || v != &marker) { __atomic_store_n(&np_tls_fast_word, 0, __ATOMIC_RELEASE); fprintf(stderr, "[tls] fast thread-local lookup: off (test key mismatch)\n"); return 0; }
+        if (set || viaList != &marker || viaLib != &marker) { fprintf(stderr, "[tls] fast thread-local lookup: off (test key mismatch)\n"); return 0; }
     }
-    // (2) emutls: the pthread key of libgcc's emutls is learned from one real call on a probe object (exactly one pthread_getspecific), then the fast lookup must return the library's pointers
-    __atomic_store_n(&np_tls_fast_word, 0, __ATOMIC_RELEASE);   // learning calls use the library
-    __atomic_store_n(&g_emu, 0, __ATOMIC_RELEASE);
+    // (2) Validate emutls directly while both np_tls_fast_word and g_emu are still 0 (no global toggle).
+    auto learnObj = [](int* (*fn)(), int** ptrOut, unsigned* seenOut, uint32_t* keyOut) -> void* {
+        g_learnN = 0;
+        g_learnKey = 0;
+        g_learnObj = nullptr;
+        __atomic_store_n(&g_learnTp, Tp(), __ATOMIC_RELEASE);
+        int* const p = fn();
+        __atomic_store_n(&g_learnTp, 0, __ATOMIC_RELEASE);
+        if (ptrOut) *ptrOut = p;
+        if (seenOut) *seenOut = g_learnN;
+        if (keyOut) *keyOut = g_learnKey;
+        return g_learnObj;
+    };
     int* const realA = ProbeA();   // first touches: libgcc creates its key, this thread's array and both entries
     int* const realB = ProbeB();
     *realA = 1;
     *realB = 2;
-    g_learnN = 0;
-    g_learnObj = nullptr;
-    __atomic_store_n(&g_learnTp, Tp(), __ATOMIC_RELEASE);
-    int* const again = ProbeB();   // known object, array big enough: the library calls pthread_getspecific(emutls_key) once
-    __atomic_store_n(&g_learnTp, 0, __ATOMIC_RELEASE);
-    const unsigned seen = g_learnN;
-    const uint32_t key = g_learnKey;
-    __atomic_store_n(&np_tls_fast_word, word, __ATOMIC_RELEASE);
+    unsigned seen = 0;
+    uint32_t key = 0;
+    int* again = nullptr;
+    void* const objB = learnObj(ProbeB, &again, &seen, &key);
+    void* const objA = learnObj(ProbeA, nullptr, nullptr, nullptr);
     int emuOk = 0;
-    // Verify the actual object/slot seen by the wrapper, not just the result
-    // of two calls which could both have silently forwarded to libgcc.
-    void* const observed = g_learnObj;
-    if (seen == 1 && again == realB && observed && npfasttls::UsableKey(key)) {
-        const size_t slot = __atomic_load_n(&reinterpret_cast<const size_t*>(observed)[2], __ATOMIC_ACQUIRE);
-        void* const arr = npfasttls::PteGet(ReentAt(word), key);
-        if (arr && arr == __real_pte_osTlsGetValue(key) && npfasttls::EmutlsPeek(arr, slot) == realB) {
-            __atomic_store_n(&g_emu, key, __ATOMIC_RELEASE);
-            int* const first = ProbeC();   // an unassigned slot must allocate in libgcc
-            if (first && first != realA && first != realB && first == ProbeC() &&
-                ProbeA() == realA && ProbeB() == realB && *ProbeA() == 1 && *ProbeB() == 2) emuOk = 1;
-            else __atomic_store_n(&g_emu, 0, __ATOMIC_RELEASE);
+    if (seen == 1 && again == realB && objB && objA && npfasttls::UsableKey(key)) {
+        const size_t slotB = __atomic_load_n(&reinterpret_cast<const size_t*>(objB)[2], __ATOMIC_ACQUIRE);
+        const size_t slotA = __atomic_load_n(&reinterpret_cast<const size_t*>(objA)[2], __ATOMIC_ACQUIRE);
+        void* const arr0 = npfasttls::PteGet(ReentAt(word), key);
+        if (arr0 && arr0 == __real_pte_osTlsGetValue(key) &&
+            npfasttls::EmutlsPeek(arr0, slotA) == realA && npfasttls::EmutlsPeek(arr0, slotB) == realB) {
+            // ProbeC: unassigned slot must allocate in libgcc, then match EmutlsPeek directly.
+            int* firstC = nullptr;
+            void* const objC = learnObj(ProbeC, &firstC, nullptr, nullptr);
+            if (firstC && objC && firstC != realA && firstC != realB) {
+                const size_t slotC = __atomic_load_n(&reinterpret_cast<const size_t*>(objC)[2], __ATOMIC_ACQUIRE);
+                void* const arr1 = npfasttls::PteGet(ReentAt(word), key);
+                if (arr1 && arr1 == __real_pte_osTlsGetValue(key) &&
+                    npfasttls::EmutlsPeek(arr1, slotC) == firstC &&
+                    npfasttls::EmutlsPeek(arr1, slotA) == realA &&
+                    npfasttls::EmutlsPeek(arr1, slotB) == realB &&
+                    *realA == 1 && *realB == 2) {
+                    emuOk = 1;
+                }
+            }
         }
     }
-    if (!emuOk) fprintf(stderr, "[tls] emutls fallback: %u key reads, wrapper observed=%d, valid key=%d\n", seen, observed != nullptr, npfasttls::UsableKey(key));
+    const char* v = getenv("MSC_TLS_FAST_VERIFY");
+    const bool verifyOn = (v && v[0] && v[0] != '0');
+    if (verifyOn) __atomic_store_n(&g_verify, 1, __ATOMIC_RELEASE);
+    if (emuOk) __atomic_store_n(&g_emu, key, __ATOMIC_RELEASE);
+    // Single monotonic publication of np_tls_fast_word after all checks and g_verify/g_emu are final.
+    __atomic_store_n(&np_tls_fast_word, word, __ATOMIC_RELEASE);
+    if (!emuOk) fprintf(stderr, "[tls] emutls fallback: %u key reads, wrapper observed=%d, valid key=%d\n", seen, objB != nullptr, npfasttls::UsableKey(key));
     fprintf(stderr, "[tls] fast thread-local lookup: on (slot = TPIDRURO%+ld; 11 slots and a second thread agree); getreent and pthread_getspecific wrapped%s\n", static_cast<long>(off),
             emuOk ? ", emutls wrapped (key learned)" : ", emutls NOT wrapped (key not learned)");
-    const char* v = getenv("MSC_TLS_FAST_VERIFY");
-    if (v && v[0] && v[0] != '0') {
-        g_verify = 1;
+    if (verifyOn) {
         fprintf(stderr, "[tls] verify mode: every wrapped call is compared with the library's (mismatches are printed as \"[tls] MISMATCH\")\n");
     }
     return 1;

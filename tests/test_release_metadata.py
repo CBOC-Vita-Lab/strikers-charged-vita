@@ -32,7 +32,7 @@ class ReleaseMetadataTests(unittest.TestCase):
             self.assertIsNone(vpk.testzip())
             names = set(vpk.namelist())
             self.assertEqual(sha(vpk.read("eboot.bin")), self.manifest["package"]["runtimeSha256"])
-            for required in ("sce_sys/param.sfo", "shadercache/874a13e0.pack", "shadercache/vgx_shaderlist.bin"):
+            for required in ("sce_sys/param.sfo", "shadercache/dec22718.pack", "shadercache/vgx_shaderlist.bin"):
                 self.assertIn(required, names)
             # personal artwork and the boot picture are never shipped
             self.assertNotIn("boot/loading.bin", names)

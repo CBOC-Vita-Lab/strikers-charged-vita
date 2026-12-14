@@ -1,8 +1,25 @@
 # Source Record
 
-Versions are plain numbers: the game's `APP_VER` is `02.02` for 2.0.2, `cboc-release.json` says `"version": "2.0.2"`,
-and the release is tagged `v2.0.2`. Every release is one VPK, `Strikers-Charged-Vita.vpk`, with Settings inside the
+Versions are plain numbers: the game's `APP_VER` is `02.10` for 2.1, `cboc-release.json` says `"version": "2.1"`,
+and the release is tagged `v2.1`. Every release is one VPK, `Strikers-Charged-Vita.vpk`, with Settings inside the
 game (the in-game Settings screen, opened from the pause menu's VITA SETTINGS or OPTIONS > VITA SETTINGS, title ID `MSCN00003`).
+
+## Version 2.1 (`strikers-v2.1`)
+
+| Item | Value |
+| --- | --- |
+| Package | `Strikers-Charged-Vita.vpk` |
+| Title ID | `MSCN00003` (same app as every earlier release; installs as an update) |
+| `APP_VER` | `02.10` |
+| Executable SHA-256 | `ec4c76014a93801961af4a95be1c9373ac59fa503a7cd255f875ae3034bc9998` |
+| VPK SHA-256 | `35e62082a569d8b2bb0b3225cfcba90adc0aecc8398e9446ddc14eb87546f83e` |
+| Shader pack | `shadercache/dec22718.pack` (1,307 compiled retail-Vita shaders, `5ad43489...`) + `vgx_shaderlist.bin` (`curated-v21`: 266,860 B) |
+| Player build flags | `NP_PLAYER=1 NP_LOGGING=0 NP_APP_VER=02.10 NP_ONLINE_APP_VERSION=2.1.0 NP_BUILD_ID=1edcaa37b8b3d269 NP_LINK_BUILD_ID=2.0.0 NP_PGO_ALL=1 NP_MTX_LTO=1 NP_ORDER=order-rel-v21.ld`, ThinLTO `-O2` + clean ARMv7 NEON PGO + `--strip-debug` |
+| Toolchain | VitaSDK GCC 15.2.0, Clang 18.1.3 |
+
+2.1 delivers native `960×544` Direct Display zero-blit presentation (`VP28_DIRECT_DISPLAY`), hardware `DF32M_S8` stencil shadow volumes, broad FP16 SGX543 TEV shaders (`MSC_VGX_FS_HALF=3`), `TEV_CANON=2`, cached vertex fog (`FogLinearCached`, `-2.54 ms` Core 2 FE), zero-DMB single-publish fast TLS & NEON (`0 dmb` verified in ELF), full-program PGO + `NP_MTX_LTO=1` + `NP_ORDER` (`1,315/1,315` matched), native in-game live online player counts (EN/ES/FR) with one-press `△` queue switching (`DELETE /v1/ranked/queue?switch=1`), TURN 438 / TLS 1.3 / 3-server STUN / OLED movie keep-awake fixes, and a slimmed 8.6 MB VPK (`eboot.bin` debug-stripped from 38 MB to 18.6 MB).
+It preserves `2.0`–`2.0.2`'s exact simulation and lockstep link fingerprint (`435ab3e9` via `NP_LINK_BUILD_ID=2.0.0`) so `2.0`, `2.0.1`, `2.0.2`, and `2.1` consoles remain 100% cross-compatible over Online and Local Wi-Fi / Nearby play.
+Full retail PS Vita head-to-head A/B benchmarks (`v2.0.2` vs `v2.1` across Pipeline Central, The Vice, and The Dump) are recorded in [BENCHMARKS-v2.1.md](BENCHMARKS-v2.1.md).
 
 ## Version 2.0.2 (`strikers-v2.0.2`)
 
