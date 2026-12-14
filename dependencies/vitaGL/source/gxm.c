@@ -2140,7 +2140,8 @@ int vgl_dd_forget(texture *tex) {
 		if (vgl_dd_last_sync == so || vgl_dd_dead_n >= VGL_DD_MAX) {
 			if (gxm_initialized) {
 				if (needs_end_scene) {
-					sceGxmEndScene(gxm_context, NULL, NULL);
+					// Carbon #6: preserve VGL_LC_SYNC, VGL_STREAM_SCENE_SUBMIT, RT timers, query_fence, and vgl_unif_gen.
+					scene_end();
 					needs_end_scene = GL_FALSE;
 					needs_scene_reset = GL_TRUE;
 				}

@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "releaseId": "strikers-v2.0.2",
+  "releaseId": "strikers-v2.1",
   "titleId": "MSCN00003",
   "displayName": "Mario Strikers Charged",
-  "version": "2.0.2",
+  "version": "2.1",
   "minInstallerVersion": "0.1.0",
   "visibility": "public",
   "releaseState": "ready",
   "recipeId": "strikers",
   "package": {
     "path": "Strikers-Charged-Vita.vpk",
-    "sha256": "7007a0133ddd89532a5457a75560568c1873378f4ae12c8a6c560f73a36683d5",
-    "runtimeSha256": "9d69958b9e59ba590378c0c11c1f899a3d4c97f7189977129b40a65f8ccc54f5"
+    "sha256": "47f2b484aaf733b497a879001c4e4c8ccc3065e99b390319d6e4d1c14e180c3a",
+    "runtimeSha256": "d8a6cd7286f4b22a95fce727d0d17cf9b1ae835ad6e72ef79e4442e0a9ac6b83"
   },
   "requiredInputs": [
     {
@@ -49,6 +49,7 @@
     "0243f69693d1fc72b0629558c68d6eac990ca7a39d29f2c84c6f3d56ce7143a4",
     "8d58eea7fa849a1220902efe6732e300446c5c6b859e353c1f0c70fdc44d599d",
     "d7bcec2fbab91f232586e453c45462bce27bf1b24c8cdc19562f6d138fe280f7",
-    "830a8cf90e2463ed28d562825b6e38a1e9754d66480d08d0887f4622d4303ccd"
+    "830a8cf90e2463ed28d562825b6e38a1e9754d66480d08d0887f4622d4303ccd",
+    "9d69958b9e59ba590378c0c11c1f899a3d4c97f7189977129b40a65f8ccc54f5"
   ]
 }

@@ -2940,7 +2940,8 @@ bool PresentSplitBegin(unsigned efb, int x, int y, int w, int h, int* displayX, 
     return true;
 }
 void PresentSplitFinish() {
-    PresentSwap(g_heldEfb);
+    // Carbon #6: PresentSplitBegin already stepped CommonDialog once inside PresentDisplayCopy.
+    PresentSwap(g_heldEfb, true);
     vgx::split17::Finish();
     if (ShotWanted(g_presented)) {
         if (ShotHold()) ShotHoldNow();

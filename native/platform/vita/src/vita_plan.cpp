@@ -883,8 +883,8 @@ int Apply(const char** names, int maxNames) {
                                                           // int26/int26b/int31 (26 Nov console 6250 + Carbon #2/S1): bigger sceGxm command rings (+640 KiB CDRAM) and scoped AF in Smooth 60 only (keeps Quality 30's tight CDRAM margin and full blended AF untouched; FBO_KEEP=1 is in kQuality for both).
                                                           {"MSC_VITA_VDM_KIB", "256"}, {"MSC_VITA_FRAGMENT_KIB", "1024"}, {"MSC_VITA_USSE_KIB", "64"}, {"MSC_VITA_ANISO_SCOPE", "1"},
                                                           // v2.1: with HW stencil shadows, HSR, Direct Display, and broad FP16 shaders (Vice ~9.6 ms GPU, Pipe ~12.5 ms GPU, Dump ~14.4 ms GPU), start live play directly at native 960x544 1x (rung 1) while keeping the Smooth-60 dynres ladder ready for heavy Mega Strike / rain spikes.
-                                                          {"MSC_LOCK60_PLAY_START", "1"}, {"MSC_LOCK60_UPFIT", "0.88"}, {"MSC_LOCK60_UPHARD", "0.97"}, {"MSC_LOCK60_PROOF", "90"},
-                                                          {"MSC_LOCK60_PROBEAT", "1.06"}, {"MSC_LOCK60_LATEAT", "1.08"}, {"MSC_CROWD_FLOOR60_LIVE", "1"}, {"MSC_LOCK60_HELD_FULL", "1"}};
+                                                          {"MSC_LOCK60_PLAY_START", "1"}, {"MSC_LOCK60_UPFIT", "0.90"}, {"MSC_LOCK60_UPHARD", "0.97"}, {"MSC_LOCK60_PROOF", "90"},
+                                                          {"MSC_LOCK60_PROBEAT", "1.18"}, {"MSC_LOCK60_LATEAT", "1.25"}, {"MSC_CROWD_FLOOR60_LIVE", "1"}, {"MSC_LOCK60_HELD_FULL", "1"}};
                 char line[1024];
                 size_t n = 0;
                 for (const auto& s : kLock60) {

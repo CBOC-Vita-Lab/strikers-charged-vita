@@ -15599,14 +15599,14 @@ void L60SetKind(int kind, double budget) {
     const int floorLv = std::max(best, L60LevelOfScale(pre.floor));
     const int playStart = static_cast<int>(EnvInt("MSC_LOCK60_PLAY_START", -1));
     static const bool heldFull = EnvInt("MSC_LOCK60_HELD_FULL", 0) != 0;
-    const bool dumpStartFloor = g_holdStadium.load(std::memory_order_relaxed) == 4;   // int33: The Dump starts at its floor 728x512 (avoids 121 ms kickoff resize hitch; still climbs on proof)
+    const bool isPlayKind = (kind == lock60::kPlay || kind == lock60::kHeavy);
     const bool fullStart = heldFull && g_smoothFloors && (kind == lock60::kMenu || kind == lock60::kMega);
     const bool cutStart = heldFull && g_smoothFloors && (kind == lock60::kCut || kind == lock60::kReplay);
     const int sceneBest = cutStart ? std::clamp(2, best, floorLv) : best;
     int want = L.lastLevel[kind] >= 0 ? std::clamp(L.lastLevel[kind], sceneBest, floorLv)
         : fullStart ? best
         : cutStart ? sceneBest
-        : ((playStart >= 0 && kind == lock60::kPlay && g_smoothFloors && !dumpStartFloor) ? std::clamp(playStart, best, floorLv) : L60LevelOfScale(pre.start));
+        : ((playStart >= 0 && isPlayKind && g_smoothFloors) ? std::clamp(playStart, best, floorLv) : L60LevelOfScale(pre.start));
     // (the pass rungs 1.00 / passes .75, .5 sit between the native size and 0.93: a preset at 0.93 and below passes them, which is the ladder's order of cheap things first)
     const int to = lock60::StartLevel(want, sceneBest, floorLv, [](int l) { return L60Ready(l); });
     L.floorNormal = floorLv;

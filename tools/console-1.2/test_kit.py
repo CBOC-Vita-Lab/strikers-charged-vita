@@ -171,6 +171,11 @@ class Generated(unittest.TestCase):
             "MSC_SKIN_POSE_PAR_AVOID", "MSC_STADIUM_CUT_FAR", "MSC_VGX_BEPREFETCH", "MSC_VGX_FEPAR_KEEP",
             "MSC_VGX_HSR_PROVEN", "MSC_VGX_LA88", "MSC_VGX_SHQUAD_HELD", "MSC_VGX_ZERODRAW",
             "MSC_VITA_FBO_KEEP", "MSC_VITA_PRIO_LANE", "MSC_VITA_QUEUE_FIXED60", "MSC_VITA_STREAM_CACHED",
+            # Promoted in v2.1 (verified on retail Vita + host runtime suites):
+            "MSC_FX_TIGHT", "MSC_FX_TIGHT_DROP", "MSC_RENDER_NEON", "MSC_SHADOW_LIVE",
+            "MSC_VGX_CMPRA", "MSC_VGX_HSR_FACTS", "MSC_VGX_LADDER_ALIAS", "MSC_VGX_LAZYCLEAR",
+            "MSC_VGX_MASKFULL", "MSC_VGX_NODEPTH_PASS", "MSC_VGX_TEX16", "MSC_VGX_TILED_RT",
+            "MSC_VGX_VGL_UNIHIST_CAP",
         }
         plan = (REPO / "native/platform/vita/src/vita_plan.cpp").read_text()
         block = plan[plan.index("kQuality[][2]"):]
@@ -533,7 +538,7 @@ class FakeConsole(unittest.TestCase):
         (self.logs / "lookbase.txt").write_text(S.gen_run("lookbase", "tour", seed=31))
         self.out = self.root / "out"
         self.env = dict(os.environ, PATH="%s:%s" % (self.bin, os.environ["PATH"]), FAKE_ROOT=str(self.root), FAKE_LOGS=str(self.logs), VITA_HOST="198.51.100.7",
-                        OUT=str(self.out), FIRST_POLL_S="1", NAP="0", VERSIONS=str(self.root / "versions"))
+                        OUT=str(self.out), FIRST_POLL_S="1", NAP="0", VERSIONS=str(self.root / "versions"), VITA_LOCK="0")
 
     def sh(self, *args, **extra):
         env = dict(self.env, **extra)
@@ -657,7 +662,7 @@ class FakeConsole(unittest.TestCase):
         self.assertNotIn("MSCN00003", (self.root / "nc.log").read_text())
         self.assertEqual((self.root / "fs/ux0/app/MSCN00003/eboot.bin").read_bytes(), b"installed port, never touched")
         for line in (self.root / "nc.log").read_text().splitlines():
-            self.assertIn(line, {"version", "help", "quit CDXMP0001", "launch CDXMP0001"})
+            self.assertIn(line, {"version", "help", "quit CDXMP0001", "launch CDXMP0001", "nosleep on", "screen off", "screen on", "unlock"})
 
     def test_driver_only_accepts_targeted_quit(self):
         script = (HERE / "session.sh").read_text()

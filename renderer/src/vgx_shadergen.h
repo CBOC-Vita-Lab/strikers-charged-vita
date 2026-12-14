@@ -77,7 +77,7 @@ enum : uint8_t {
     FSP_NOFC = 64,   // MSC_VGX_FINCLAMP=2: no final clamp of the output where the ranges prove it idle, for every draw
 };
 enum : uint8_t { VSP_TEX2 = 1 }; // MSC_VGX_TEX2D=1: the same in the vertex shader (chan[0].pad)
-int FsHalfMode();  // MSC_VGX_FS_HALF: 0 off (default), 1 strict arithmetic, 2 strict arithmetic + colour varyings, 3 broad [0,1] clamped TEV arithmetic (safe vec4 varyings, excludes ind/cmp/zfreeze/FSK_WIDE)
+int FsHalfMode();  // MSC_VGX_FS_HALF: 0 off (default), 1 strict arithmetic, 2 strict arithmetic + colour varyings, 3 broad TEV arithmetic (safe vec4 varyings, excludes ind/cmp/zfreeze; <= 4/255 over [0,1] or [-4,4] when FSK_WIDE)
 bool Tex2dOn();    // MSC_VGX_TEX2D
 // MSC_VGX_FS_TRIM. The Vita's compiler keeps every clamp of the text, each a VMIN and a VMAX: about a fifth of a typical shader. FsTrimAnalyze follows the range of every TEV value through
 // a key and says which side of which clamp can act: texels, konst colours, vertex colours and the registers are 0..1, unless FSK_WIDE says a register holds a value GX's 8-bit calls
@@ -146,7 +146,7 @@ VsKey ShaderSwitchKey(const VsKey& k);
 float FsHalfBound(const FsKey& k, float regLo, float regHi);
 // An admitted key: at most one 8-bit step of difference with registers in 0..1 (what materials hold; the same limit Galaxy's GXV_FS_HALF notes state), at most four at the registers' full range.
 bool FsHalfEligible(const FsKey& k);
-// v2.1 (MSC_VGX_FS_HALF=3): broad FP16 TEV admission for clamped [0,1] shaders (skips ind, compare, zfreeze, and FSK_WIDE; allows <= 4/255 bound in [0,1]).
+// v2.1 (MSC_VGX_FS_HALF=3): broad FP16 TEV admission (skips ind, compare, zfreeze; checks <= 4/255 bound over [0,1], or over [-4.0157, 4.0118] when FSK_WIDE is set).
 bool FsHalfEligibleBroad(const FsKey& k);
 uint64_t HashKey(const void* key, size_t size);
 // Bump when the key structs or what is generated from them change: shader

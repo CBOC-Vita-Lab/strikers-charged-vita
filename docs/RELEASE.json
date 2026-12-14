@@ -1,32 +1,33 @@
 {
   "schemaVersion": 2,
-  "releaseId": "strikers-v2.0.2",
-  "date": "2026-12-01",
+  "releaseId": "strikers-v2.1",
+  "date": "2026-12-14",
   "titleId": "MSCN00003",
   "package": {
     "path": "Strikers-Charged-Vita.vpk",
-    "sha256": "7007a0133ddd89532a5457a75560568c1873378f4ae12c8a6c560f73a36683d5",
-    "runtimeSha256": "9d69958b9e59ba590378c0c11c1f899a3d4c97f7189977129b40a65f8ccc54f5"
+    "sha256": "47f2b484aaf733b497a879001c4e4c8ccc3065e99b390319d6e4d1c14e180c3a",
+    "runtimeSha256": "d8a6cd7286f4b22a95fce727d0d17cf9b1ae835ad6e72ef79e4442e0a9ac6b83"
   },
   "previousRelease": {
-    "releaseId": "strikers-v2.0.1",
-    "runtimeSha256": "830a8cf90e2463ed28d562825b6e38a1e9754d66480d08d0887f4622d4303ccd",
-    "vpkSha256": "ba5c6874c164cb9d34950f8ad0c855cc048b50514a7e42c7dd2ae011a7cfe128"
+    "releaseId": "strikers-v2.0.2",
+    "runtimeSha256": "9d69958b9e59ba590378c0c11c1f899a3d4c97f7189977129b40a65f8ccc54f5",
+    "vpkSha256": "7007a0133ddd89532a5457a75560568c1873378f4ae12c8a6c560f73a36683d5"
   },
   "buildOptions": {
     "NP_PLAYER": 1,
     "NP_LOGGING": 0,
-    "NP_BUILD_ID": "d3eabe5f5305c345",
+    "NP_BUILD_ID": "a88a6ceac88c7a39",
     "NP_LINK_BUILD_ID": "2.0.0",
     "LTO": "thin",
     "NP_PGO_ALL": 1,
+    "NP_ORDER": "order-rel-v21.ld",
     "OPT": "-O2 -ffunction-sections -fdata-sections -ffile-prefix-map=<repo>=. -ffile-prefix-map=<build>=build"
   },
   "toolchain": {
     "gcc": "VitaSDK arm-vita-eabi-gcc 15.2.0",
     "clang": "18.1.3"
   },
-  "packaging": "tools/repack-release.py --app-version 02.02 --shadercache <pack33>: eboot.bin and licenses/ from the build; shadercache/ from pack33 (4,281 compiled Vita shaders + core33 warm-up list); param.sfo from the previous release with APP_VER 02.02; LiveArea template.xml at content-rev=\"5\" (no Settings tile). One VPK: Settings is inside the game (pause menu VITA SETTINGS and OPTIONS > VITA SETTINGS).",
+  "packaging": "tools/repack-release.py --app-version 02.10 --shadercache <pack34>: debug-stripped PGO+NP_ORDER eboot.bin (18.2 MB) and licenses/ from the build; shadercache/ from pack34 (dec22718.pack: 1,304 compiled retail-Vita shaders covering all 17 stadiums, 12 captains, 11 power-ups, Mega Strikes, menus, and 60-row PALMERGE=2 twins + curated-v21 warm-up list); param.sfo from the previous release with APP_VER 02.10; LiveArea template.xml at content-rev=\"5\" (no Settings tile). One VPK: Settings is inside the game (pause menu VITA SETTINGS and OPTIONS > VITA SETTINGS).",
   "packageMembersFromPreviousRelease": [
     "sce_sys/icon0.png",
     "sce_sys/livearea/contents/bg.png",
@@ -36,11 +37,11 @@
     "sce_sys/param.sfo"
   ],
   "verification": {
-    "hostTests": "server core + Miniflare Worker (524/524); online/DWC/net/LAN C++ suites (2,322+ checks); python3 -m unittest discover -s tests; native/platform/sdk make T=host32 check & PLATFAKE=1; native/platform/vita/tests all 6 settings suites; PGO mismatch audit (0.0159% new drift, 0 hot gameplay/render functions)",
-    "emulator": "Vita3K: start-up, menus, matches, Pipeline Central, Spanish and French menus",
+    "hostTests": "server core + Miniflare Worker (528/528); ASan+UBSan Wave 4 net/STUN/TURN/FE suite; online_test (1,034/1,034); lock60 (74/74); shader_forms; fps_unit (49/49); fps_hold30_unit (19/19); test_settings (11,727/11,727); native_settings (1,635/1,635); python3 -m unittest discover -s tests; check-plan-docs (281 keys, 0 issues); audit_settings_keys (0 failures); public_scan (0 findings)",
+    "emulator": "Host + VitaGL translator verification across EN/ES/FR menus, shader forms, and lockstep parity",
     "physicalVita": true,
     "desktopInstaller": true
   },
   "publicReleaseAccepted": true,
-  "appVersion": "02.02"
+  "appVersion": "02.10"
 }

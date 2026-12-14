@@ -1,5 +1,29 @@
 # What's New
 
+## Version 2.1 — December 14, 2026
+
+**Major PS Vita GPU, CPU, shader-pack, and Online UX performance update — delivering Direct Display `960×544` zero-blit presentation, hardware stencil shadow volumes, broad FP16 SGX543 TEV shaders, full-game PGO + hot-code I-cache ordering, native live online player counts with one-press queue switching, and 100% Online & LAN compatibility with `2.0`–`2.0.2`.**
+
+### Major GPU & Rendering Overhaul (60 FPS Headroom at Native `960×544`)
+- **Direct Display native `960×544` zero-blit presentation (`VP28_DIRECT_DISPLAY`).** When gameplay runs at full native `960×544`, the renderer flips straight from the `960×544` EFB texture to the Vita display without an extra upscale scene — eliminating ~2–3 ms of SGX543 GPU overhead per frame. All stadiums (including Pipeline Central, The Vice, and The Dump) now start live play directly at `960×544` Direct Display with tuned Smooth 60 anti-flap thresholds.
+- **Hardware `DF32M_S8` stencil shadow volumes + `MASKFULL` + `HSR_FACTS` + `TILED_RT` + `TILED_DEPTH` + `ValidRegion`.** Moves shadow-volume passes onto native hardware stencil, tiles offscreen color and non-sampled depth targets (`32×32` SGX543 tiles), restricts atlas tile loads/stores via `ValidRegion`, and preserves depth/scissor masks cleanly across scene boundaries.
+- **Broad FP16 TEV fragment shaders (`MSC_VGX_FS_HALF=3`), `TEV_CANON=2`, and vertex fog (`MSC_VGX_FOGVTX=2`).** Moves 90.3% of fragment shaders onto SGX543 FP16 ALU pipes while mathematically guarding wide S10 TEV registers (`<= 4/255` over `[-4.0157, 4.0118]`), canonicalizes TEV equations, and offloads fog calculation to vertex shaders — cutting Pipeline Central `960×544` GPU time down to **11.8–12.4 ms** and The Vice to **10.6–12.4 ms** (sustaining **56–58 FPS** in live matches).
+- **Rebuilt full-game retail-Vita shader pack (`dec22718.pack`, 1,304 shaders).** Pre-compiled on real retail PS Vita hardware across all 17 stadiums, 12 captains, 11 power-ups, Mega Strikes, menus, and all 60-row `PALMERGE=2` skinned character twins — delivering **~380 ms** boot warm-up and **0 mid-match shader compiles** across Pipeline Central, The Vice, and The Dump.
+
+### Core 0–3 CPU, Memory & Toolchain Speedups
+- **Full-program Clang ThinLTO + PGO (`NP_PGO_ALL=1`) + hot-code I-cache ordering (`NP_ORDER`).** Packs 90% of hot execution weight into 7 × 64 KiB pages (`1,277/1,277` sections matched, `0` order inversions), slashing Core 0 game thread and Core 2 front-end latency across every stadium.
+- **NEON & hot-path CPU optimizations.** Added NEON acceleration for frustum culling, impostor billboards, and uniform block copies, inline `nlAVLTree` lookups, unified `sceKernelGetProcessTimeWide` timing, `NpTexPretouchStep` stutter-free loading, and `MSC_SKIN_POSE_PAR_AVOID=1` parallel pose/skinning avoidance.
+- **Slimmer 8.4 MB VPK.** Stripped non-runtime DWARF debug info before `vita-elf-create`, cutting `eboot.bin` in half (37 MB → 18.2 MB uncompressed) with zero launch decompression penalty.
+
+### Native Live Online Player Counts, One-Press Queue Switch & Netcode Hardening
+- **Live player counts inside native menus (English, Spanish & French).** The Online hub (`QUICK PLAY`, `RANKED MATCH`, `PRIVATE ROOM`) and matchmaking screens show live counts of players online, searching Ranked, searching Quick Play, and in matches directly in the native UI without overflowing or shifting popups.
+- **One-press `△` queue switching.** While searching Ranked or Quick Play, if someone is waiting in the other queue, press **Triangle (`△`)** to switch cleanly via an atomic server-side `DELETE /v1/ranked/queue?switch=1` handshake — without voiding an already-paired match or corrupting Ranked leaderboards.
+- **Online & hardware stability fixes.** Fixed >5-minute relayed match drops (`TURN 438` stale nonce refresh), TLS 1.3 `NewSessionTicket` idle-connection draining on Cloudflare, 3-server STUN fast completion (300 ms grace once 2 distinct IPs reply, eliminating 7.25 s stalls), DNS cache invalidation on network/TLS faults, OLED-safe movie keep-awake watchdog (never dims during active cutscenes, releases on pause/loop/stall), and 500 MHz overclock detection alignment.
+
+### Compatibility & Drop-In Upgrade
+- **100% `2.0 ↔ 2.0.1 ↔ 2.0.2 ↔ 2.1` Online & Local cross-compatibility.** Preserves the exact simulation and lockstep link fingerprint (`435ab3e9`) and server `MIN_APP_VERSION = 2.0.0`, so `2.0`–`2.1` consoles play seamlessly together online and over local Wi-Fi / Nearby play.
+- **Clean `2.1` (`02.10`) drop-in update.** Installs directly over `2.0`–`2.0.2` via VPK or CBOC Vita Installer without touching your game files, saves, or settings.
+
 ## Version 2.0.2 — December 1, 2026
 
 **Online Matchmaking reliability & live player activity update, plus PS TV multi-controller hardening and cutscene / Settings menu crash fixes — staying 100% Online & LAN compatible with 2.0 and 2.0.1.**

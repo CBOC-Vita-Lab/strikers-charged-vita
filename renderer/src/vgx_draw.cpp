@@ -573,7 +573,7 @@ int ExtMemoMode() {
 }
 uint64_t g_extChecked = 0, g_extBad = 0, g_extHits = 0;
 inline bool TevRegsWide() {
-    if (!(FsTrimOn() || TevCanonMode())) return false;
+    if (!(FsTrimOn() || TevCanonMode() || FsHalfMode())) return false;
     const int mode = ExtMemoMode();
     if (mode == 0) return TevRegsWideCalc();
     static uint32_t gen = 0;
