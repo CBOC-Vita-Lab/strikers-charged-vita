@@ -32,7 +32,7 @@ constexpr uint8_t kLayerWarbleBlobs = 31;
 static uint32_t g_w19MapTex = 0;
 static uint64_t g_w19Seen = 0, g_w19Skipped = 0;
 static long Warble19Bits() {
-    static const long v = static_cast<long>(VGX_KNOB(EnvInt("MSC_WARBLE_LITE", 0)));
+    const long v = static_cast<long>(VGX_KNOB(EnvInt("MSC_WARBLE_LITE", 0)));
     return v;
 }
 static int Warble19Period() {

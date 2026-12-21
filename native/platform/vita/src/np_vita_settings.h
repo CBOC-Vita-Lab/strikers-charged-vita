@@ -22,6 +22,8 @@ Result Run(bool running = false);
 void RequestOpen();
 // Called at the game thread's frame boundary. Opens a pending request; an old LiveArea tile's press is logged and dropped.
 void Pump();
+// True when SAFE START (L+R) disabled kubridge flush for this boot (survives LoadExec via "-nokubridge" and in-process fallback).
+bool SafeNoKubridge();
 // True while the screen (startup or pause menu) is open: the freeze button's thread does not count a hold then.
 bool IsOpen();
 // Recover an interrupted settings replacement before either startup or UI reads.

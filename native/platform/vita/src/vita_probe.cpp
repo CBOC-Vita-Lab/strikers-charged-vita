@@ -14,6 +14,7 @@
 //    The verdict line says whether a job lane on core 3 is plausible: the job pool takes MSC_JOBS=4 MSC_JOBS_CORES=213 (np_jobs.h) after that.
 #include "np_vita_internal.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -73,11 +74,18 @@ double MeasureLoop2M() {
     return best == ~0ull ? 0.0 : 2000000.0 / double(best);   // iterations per microsecond = MHz
 }
 
-uint32_t g_sink;
+std::atomic<int> g_measureBusy{0};
 
 } // namespace
 
 double MeasureMHz(uint32_t tries, uint32_t windowMs) {
+    int expected = 0;
+    for (int spin = 0; !g_measureBusy.compare_exchange_weak(expected, 1, std::memory_order_acquire, std::memory_order_relaxed); ++spin) {
+        if (spin >= 50) return 0.0;
+        expected = 0;
+        sceKernelDelayThread(1000);
+    }
+    struct ReleaseGuard { ~ReleaseGuard() { g_measureBusy.store(0, std::memory_order_release); } } guard;
     double best = 0.0;
     uint32_t acc = 0;
     for (uint32_t t = 0; t < tries; ++t) {
@@ -92,7 +100,7 @@ double MeasureMHz(uint32_t tries, uint32_t windowMs) {
         const double mhz = double(iters) * kChain / double(t1 - t0);   // cycles per microsecond
         if (mhz > best) best = mhz;
     }
-    g_sink += acc;
+    __asm__ volatile("" : "+r"(acc));
     return best;
 }
 
@@ -157,6 +165,7 @@ struct Spinner {
     uint32_t maxGapUs = 0, over1ms = 0, over5ms = 0, over20ms = 0;
     uint32_t window[kWindows] = {};
     uint8_t* buffer = nullptr;
+    bool poisoned = false;
 };
 
 int SpinMain(SceSize, void* argp) {
@@ -194,7 +203,7 @@ int SpinMain(SceSize, void* argp) {
     }
     s.endUs = NowUs();
     s.cpuMaskSeen |= 1u << (sceKernelGetCpuId() & 7);
-    g_sink += acc;
+    __asm__ volatile("" : "+r"(acc));
     s.done = 1;
     return 0;
 }
@@ -221,7 +230,12 @@ bool Create(Spinner& s) {
     if (s.tid < 0) return false;
     Spinner* self = &s;
     s.startRc = sceKernelStartThread(s.tid, sizeof(self), &self);
-    return s.startRc >= 0;
+    if (s.startRc < 0) {
+        sceKernelDeleteThread(s.tid);
+        s.tid = -1;
+        return false;
+    }
+    return true;
 }
 
 struct Result {
@@ -232,8 +246,12 @@ struct Result {
     uint32_t cpuMaskSeen = 0;
 };
 
-// One phase: the listed spinners run for `ms` together; returns each one's result.
-void Phase(Spinner** list, int n, int ms, Result* out) {
+// One phase: the listed spinners run for `ms` together; returns false if any spinner is poisoned or failed to terminate.
+bool Phase(Spinner** list, int n, int ms, Result* out) {
+    for (int i = 0; i < n; ++i) {
+        out[i] = Result();
+        if (list[i]->poisoned) return false;
+    }
     for (int i = 0; i < n; ++i) {
         Spinner& s = *list[i];
         s.stop = s.done = 0;
@@ -247,17 +265,44 @@ void Phase(Spinner** list, int n, int ms, Result* out) {
     for (int i = 0; i < n; ++i) if (ok[i]) list[i]->go = 1;
     sceKernelDelayThread(ms * 1000);
     for (int i = 0; i < n; ++i) if (ok[i]) list[i]->stop = 1;
+    bool allEnded = true;
     for (int i = 0; i < n; ++i) {
         Spinner& s = *list[i];
         Result& r = out[i];
         r = Result();
         r.created = ok[i];
         if (!ok[i]) continue;
+        bool ended = false;
         int status = 0;
         SceUInt timeout = 3 * 1000 * 1000;
-        sceKernelWaitThreadEnd(s.tid, &status, &timeout);
-        sceKernelDeleteThread(s.tid);
+        const int rc = sceKernelWaitThreadEnd(s.tid, &status, &timeout);
+        if (rc >= 0) {
+            sceKernelDeleteThread(s.tid);
+            ended = true;
+        } else {
+            sceKernelChangeThreadPriority(s.tid, 191);
+            sceKernelChangeThreadCpuAffinityMask(s.tid, SCE_KERNEL_CPU_MASK_USER_2);
+            SceUInt grace = 50000u;
+            if (sceKernelWaitThreadEnd(s.tid, &status, &grace) >= 0) {
+                sceKernelDeleteThread(s.tid);
+                ended = true;
+            } else {
+                SceKernelThreadInfo info{};
+                info.size = sizeof(info);
+                if (sceKernelGetThreadInfo(s.tid, &info) >= 0 &&
+                    (info.status & (SCE_THREAD_DORMANT | SCE_THREAD_DEAD | SCE_THREAD_DELETED))) {
+                    sceKernelDeleteThread(s.tid);
+                    ended = true;
+                }
+            }
+        }
         s.tid = -1;
+        if (!ended) {
+            s.poisoned = true;
+            allEnded = false;
+            std::fprintf(stderr, "[core4] WARNING: spinner core %d%s timed out; leaving detached and aborting further use\n", s.core, s.stream ? "m" : "");
+            continue;
+        }
         const double secs = double(s.endUs - s.startUs) / 1e6;
         const double units = s.stream ? double(s.bytes) / (1 << 20) : double(s.bursts);
         r.rate = secs > 0 ? units / secs : 0;
@@ -276,6 +321,7 @@ void Phase(Spinner** list, int n, int ms, Result* out) {
         r.maxGapUs = s.maxGapUs; r.over1ms = s.over1ms; r.over5ms = s.over5ms; r.over20ms = s.over20ms;
         r.cpuMaskSeen = s.cpuMaskSeen;
     }
+    return allEnded;
 }
 
 } // namespace
@@ -291,10 +337,15 @@ void RunCore4Probe() {
     for (int c = 0; c < 4; ++c) { sp[c].core = c; sm[c].core = c; sm[c].stream = true; }
     Result r[4];
     double alone[4] = {};
+    bool spAborted = false;
     // A: each core alone
     for (int c = 0; c < 4; ++c) {
         Spinner* l[1] = { &sp[c] };
-        Phase(l, 1, ms, r);
+        if (!Phase(l, 1, ms, r)) {
+            spAborted = true;
+            std::fprintf(stderr, "[core4] aborting remaining CPU phases after spinner timeout on core %d\n", c);
+            break;
+        }
         alone[c] = r[0].rate;
         if (!r[0].created) {
             std::fprintf(stderr, "[core4] core %d: thread NOT usable: create 0x%X start 0x%X affinity-change 0x%X\n", c, static_cast<unsigned>(sp[c].createRc),
@@ -309,7 +360,7 @@ void RunCore4Probe() {
     int users = 0;
     for (int c = 0; c < 3; ++c) if (alone[c] > 0) { userRate += alone[c]; ++users; }
     userRate = users ? userRate / users : 0;
-    const bool have3 = alone[3] > 0;
+    const bool have3 = !spAborted && alone[3] > 0;
     const double share3 = (have3 && userRate > 0) ? alone[3] / userRate : 0;
     if (have3) {
         std::fprintf(stderr, "[core4] core 3 alone: %.1f %% of a user core (mean of cores 0-2: %.0f bursts/s), %s\n", 100.0 * share3, userRate,
@@ -317,28 +368,33 @@ void RunCore4Probe() {
     }
     // B: cores 0-2 together; C: all four
     Result three[3], four[4];
-    { Spinner* l[3] = { &sp[0], &sp[1], &sp[2] }; Phase(l, 3, ms, three); }
-    if (have3) { Spinner* l[4] = { &sp[0], &sp[1], &sp[2], &sp[3] }; Phase(l, 4, ms, four); }
+    if (!spAborted) { Spinner* l[3] = { &sp[0], &sp[1], &sp[2] }; if (!Phase(l, 3, ms, three)) spAborted = true; }
+    if (!spAborted && have3) { Spinner* l[4] = { &sp[0], &sp[1], &sp[2], &sp[3] }; if (!Phase(l, 4, ms, four)) spAborted = true; }
     double worst = 1.0;
-    for (int c = 0; c < 3; ++c) {
-        const double w3 = three[c].rate / (alone[c] > 0 ? alone[c] : 1);
-        std::fprintf(stderr, "[core4] core %d with cores 0-2 busy: %.1f %% of alone", c, 100.0 * w3);
-        if (have3) {
-            const double w4 = four[c].rate / (alone[c] > 0 ? alone[c] : 1);
-            std::fprintf(stderr, ", with core 3 busy as well: %.1f %% of alone (min 10 ms window %.0f against median %.0f), longest gap %u us", 100.0 * w4, four[c].min10, four[c].median, four[c].maxGapUs);
-            if (w4 / (w3 > 0 ? w3 : 1) < worst) worst = w4 / (w3 > 0 ? w3 : 1);
+    if (!spAborted) {
+        for (int c = 0; c < 3; ++c) {
+            const double w3 = three[c].rate / (alone[c] > 0 ? alone[c] : 1);
+            std::fprintf(stderr, "[core4] core %d with cores 0-2 busy: %.1f %% of alone", c, 100.0 * w3);
+            if (have3) {
+                const double w4 = four[c].rate / (alone[c] > 0 ? alone[c] : 1);
+                std::fprintf(stderr, ", with core 3 busy as well: %.1f %% of alone (min 10 ms window %.0f against median %.0f), longest gap %u us", 100.0 * w4, four[c].min10, four[c].median, four[c].maxGapUs);
+                if (w4 / (w3 > 0 ? w3 : 1) < worst) worst = w4 / (w3 > 0 ? w3 : 1);
+            }
+            std::fprintf(stderr, "\n");
         }
-        std::fprintf(stderr, "\n");
+        if (have3)
+            std::fprintf(stderr, "[core4] core 3 with all cores busy: %.1f %% of a user core, 10 ms windows min %.0f median %.0f, longest gap %u us (>5 ms: %u, >20 ms: %u)\n",
+                         100.0 * four[3].rate / (userRate > 0 ? userRate : 1), four[3].min10, four[3].median, four[3].maxGapUs, four[3].over5ms, four[3].over20ms);
     }
-    if (have3)
-        std::fprintf(stderr, "[core4] core 3 with all cores busy: %.1f %% of a user core, 10 ms windows min %.0f median %.0f, longest gap %u us (>5 ms: %u, >20 ms: %u)\n",
-                     100.0 * four[3].rate / (userRate > 0 ? userRate : 1), four[3].min10, four[3].median, four[3].maxGapUs, four[3].over5ms, four[3].over20ms);
     // D: memory streams
     double streamWorst = 1.0;
-    bool streams = true;
-    if (const char* t = std::getenv("MSC_VITA_PROBE_MEM")) streams = *t != '0';
+    bool streams = !spAborted;
+    if (streams) {
+        if (const char* t = std::getenv("MSC_VITA_PROBE_MEM")) streams = *t != '0';
+    }
     if (streams) {
         for (int c = 0; c < 4; ++c) {
+            if (sm[c].poisoned) { streams = false; break; }
             sm[c].buffer = static_cast<uint8_t*>(std::malloc(kStreamBytes));
             if (!sm[c].buffer) { streams = false; break; }
             std::memset(sm[c].buffer, 1, kStreamBytes);
@@ -346,18 +402,29 @@ void RunCore4Probe() {
     }
     if (streams) {
         Result s3[3], s4[4], s1[1];
-        { Spinner* l[1] = { &sm[2] }; Phase(l, 1, ms, s1); }
-        { Spinner* l[3] = { &sm[0], &sm[1], &sm[2] }; Phase(l, 3, ms, s3); }
-        double t3 = s3[0].rate + s3[1].rate + s3[2].rate;
-        std::fprintf(stderr, "[core4] memory streams (4 MiB read per core): core 2 alone %.0f MiB/s; cores 0-2 together %.0f + %.0f + %.0f = %.0f MiB/s\n", s1[0].rate, s3[0].rate, s3[1].rate, s3[2].rate, t3);
-        if (have3) {
-            { Spinner* l[4] = { &sm[0], &sm[1], &sm[2], &sm[3] }; Phase(l, 4, ms, s4); }
-            const double t4 = s4[0].rate + s4[1].rate + s4[2].rate + s4[3].rate;
-            std::fprintf(stderr, "[core4] memory streams, four cores: %.0f + %.0f + %.0f + %.0f = %.0f MiB/s; cores 0-2 keep %.1f %% of their three-core rate, core 3 gets %.0f MiB/s\n",
-                         s4[0].rate, s4[1].rate, s4[2].rate, s4[3].rate, t4, t3 > 0 ? 100.0 * (s4[0].rate + s4[1].rate + s4[2].rate) / t3 : 0.0, s4[3].rate);
-            if (t3 > 0) streamWorst = (s4[0].rate + s4[1].rate + s4[2].rate) / t3;
+        bool smAborted = false;
+        { Spinner* l[1] = { &sm[2] }; if (!Phase(l, 1, ms, s1)) smAborted = true; }
+        if (!smAborted) { Spinner* l[3] = { &sm[0], &sm[1], &sm[2] }; if (!Phase(l, 3, ms, s3)) smAborted = true; }
+        if (!smAborted) {
+            double t3 = s3[0].rate + s3[1].rate + s3[2].rate;
+            std::fprintf(stderr, "[core4] memory streams (4 MiB read per core): core 2 alone %.0f MiB/s; cores 0-2 together %.0f + %.0f + %.0f = %.0f MiB/s\n", s1[0].rate, s3[0].rate, s3[1].rate, s3[2].rate, t3);
+            if (have3) {
+                { Spinner* l[4] = { &sm[0], &sm[1], &sm[2], &sm[3] }; if (!Phase(l, 4, ms, s4)) smAborted = true; }
+                if (!smAborted) {
+                    const double t4 = s4[0].rate + s4[1].rate + s4[2].rate + s4[3].rate;
+                    std::fprintf(stderr, "[core4] memory streams, four cores: %.0f + %.0f + %.0f + %.0f = %.0f MiB/s; cores 0-2 keep %.1f %% of their three-core rate, core 3 gets %.0f MiB/s\n",
+                                 s4[0].rate, s4[1].rate, s4[2].rate, s4[3].rate, t4, t3 > 0 ? 100.0 * (s4[0].rate + s4[1].rate + s4[2].rate) / t3 : 0.0, s4[3].rate);
+                    if (t3 > 0) streamWorst = (s4[0].rate + s4[1].rate + s4[2].rate) / t3;
+                }
+            }
         }
-        for (int c = 0; c < 4; ++c) { std::free(sm[c].buffer); sm[c].buffer = nullptr; }
+    }
+    // Never free buffers belonging to a poisoned (still-running) spinner thread.
+    for (int c = 0; c < 4; ++c) {
+        if (sm[c].buffer && !sm[c].poisoned) {
+            std::free(sm[c].buffer);
+            sm[c].buffer = nullptr;
+        }
     }
     // verdict
     const char* v;

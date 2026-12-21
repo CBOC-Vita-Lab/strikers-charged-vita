@@ -60,10 +60,127 @@ bool LeanVaryOn() {
     return on;
 }
 
-// MSC_VGX_VS_NOBRANCH (default 0, see vgx_shadergen.h)
-bool VsNoBranchOn() {
-    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_VS_NOBRANCH", 0) != 0));
+// MSC_VGX_VS_NOBRANCH (default 0, see vgx_shadergen.h): 0 off, 1 exact branchless, 2 branchless inversesqrt normal/texgen normalization (and inversesqrt per-light when MSC_VGX_VS_NOBRANCH_LIGHT=1)
+int VsNoBranchMode() {
+    const int m = static_cast<int>(VGX_KNOB([] {
+        const long v = EnvInt("MSC_VGX_VS_NOBRANCH", 0);
+        return v >= 1 && v <= 2 ? static_cast<int>(v) : 0;
+    }()));
+    return m;
+}
+bool VsNoBranchOn() { return VsNoBranchMode() != 0; }
+
+// Wave 4 fragment shader switches (all default 0 so kGolden stays bit-exact when unset)
+int FsAtFastMode() {
+    const int m = static_cast<int>(VGX_KNOB([] {
+        const long v = EnvInt("MSC_VGX_FS_ATFAST", 0);
+        return v >= 1 && v <= 2 ? static_cast<int>(v) : 0;
+    }()));
+    return m;
+}
+int FsAtEarlyMode() {
+    const int m = static_cast<int>(VGX_KNOB(EnvInt("MSC_VGX_FS_ATEARLY", 0) != 0 ? 1 : 0));
+    return m;
+}
+bool FsTexReuseOn() {
+    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_FS_TEXREUSE", 0) != 0));
     return on;
+}
+bool FsADeadOn() {
+    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_FS_ADEAD", 0) != 0));
+    return on;
+}
+bool FsNoColorOn() {
+    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_FS_NOCOLOR", 0) != 0));
+    return on;
+}
+
+namespace {
+int AtCmpClass(uint32_t c) {
+    switch (c) {
+    case 1: case 3: return 2; // LESS, LEQUAL -> upper bound
+    case 4: case 6: return 1; // GREATER, GEQUAL -> lower bound
+    case 2: return 3;         // EQUAL -> both
+    case 7: return 4;         // ALWAYS -> no bound
+    default: return 0;        // NEVER, NEQUAL -> not an interval
+    }
+}
+int AtFastKind(uint8_t alphaTest) {
+    const int a = AtCmpClass(alphaTest & 7), b = AtCmpClass((alphaTest >> 3) & 7), op = (alphaTest >> 6) & 3;
+    if (!a || !b) return 0;
+    if (op == 0) { // AND: intersection
+        const bool anyLo = a == 1 || a == 3 || b == 1 || b == 3;
+        const bool anyHi = a == 2 || a == 3 || b == 2 || b == 3;
+        return anyLo && anyHi ? 3 : (anyLo ? 1 : (anyHi ? 2 : 0));
+    }
+    if (op == 1 && a == b && (a == 1 || a == 2)) return a; // OR of two lower (or two upper) bounds
+    return 0;
+}
+bool FsAtEarlySplitEligible(const FsKey& k) {
+    if (!k.alphaTestOn) return false;
+    if ((k.pad & (FSK_NODISCARD | FSK_NOCOLOR)) != 0 || k.zfreeze != 0) return false;
+    if (k.numStages < 1 || k.numStages > 16) return false;
+    for (int s = 0; s < k.numStages; ++s) {
+        const FsKey::Stage& st = k.stage[s];
+        // Alpha compare with scale < 3 compares colour operands a, b.
+        if (bits(st.alpha, 16, 2) == 3 && bits(st.alpha, 20, 2) < 3) return false;
+        // Indirect addPrev carries state across stages.
+        if (st.ind && bits(st.ind, 20, 1)) return false;
+    }
+    return true;
+}
+} // namespace
+
+int FsAtFastKey(const FsKey& k) {
+    if (!k.alphaTestOn || k.fog != 0 || k.numIndStages != 0 || k.zfreeze != 0) return 0;
+    const uint8_t f = k.stage[0].pad[0];
+    const int mode = (f & FSP2_ATFAST2) ? 2 : ((f & FSP2_ATFAST1) ? 1 : FsAtFastMode());
+    if (mode < 1) return 0;
+    const int kind = AtFastKind(k.alphaTest);
+    if (kind == 0 || (kind == 3 && mode < 2)) return 0;
+    return kind;
+}
+
+void AtFastValues(const FsKey& k, float ref0, float ref1, float out[4]) {
+    out[0] = out[1] = out[2] = out[3] = 0.0f;
+    if (!k.alphaTestOn) return;
+    const int kind = AtFastKind(k.alphaTest);
+    if (kind == 0) return;
+    const uint32_t c[2] = {static_cast<uint32_t>(k.alphaTest & 7), static_cast<uint32_t>((k.alphaTest >> 3) & 7)};
+    const double r[2] = {static_cast<double>(ref0), static_cast<double>(ref1)};
+    const int op = (k.alphaTest >> 6) & 3;
+    double lo[2] = {-1e30, -1e30}, hi[2] = {1e30, 1e30};
+    for (int i = 0; i < 2; ++i) {
+        switch (c[i]) {
+        case 1: hi[i] = r[i] - 0.5; break;                     // LESS
+        case 3: hi[i] = r[i] + 0.5; break;                     // LEQUAL
+        case 4: lo[i] = r[i] + 0.5; break;                     // GREATER
+        case 6: lo[i] = r[i] - 0.5; break;                     // GEQUAL
+        case 2: lo[i] = r[i] - 0.5; hi[i] = r[i] + 0.5; break; // EQUAL
+        default: break;                                        // ALWAYS
+        }
+    }
+    double L, U;
+    if (op == 0) { L = lo[0] > lo[1] ? lo[0] : lo[1]; U = hi[0] < hi[1] ? hi[0] : hi[1]; }
+    else { L = lo[0] < lo[1] ? lo[0] : lo[1]; U = hi[0] > hi[1] ? hi[0] : hi[1]; }
+    if (kind == 1) {
+        out[0] = static_cast<float>(L / 255.0);
+    } else if (kind == 2) {
+        out[1] = static_cast<float>(U / 255.0);
+    } else if (kind == 3) {
+        out[0] = static_cast<float>((L + U) * 0.5 / 255.0);
+        out[1] = static_cast<float>((U - L) * 0.5 / 255.0);
+    }
+}
+
+bool VsNeedsNormal(const VsKey& k) {
+    for (int i = 0; i < 4; ++i) {
+        const VsKey::Chan& c = k.chan[i];
+        if ((i & 1) < k.numChans && c.enable && c.lightMask && (c.diffuse || c.attn == 1)) return true;
+    }
+    for (int i = 0; i < k.numTexGens; ++i)
+        if (k.tg[i].type < 2 && k.tg[i].src == 1) return true;
+    return false;
 }
 
 // MSC_VGX_VS_NOBRANCH_LIGHT (default 0, see vgx_shadergen.h): the per-light part of VS_NOBRANCH (direction guard, spot gate). Needs VS_NOBRANCH.
@@ -89,7 +206,8 @@ int FsZFreezeVec(const FsKey& k) {
 }
 int FsTevCount(const FsKey& k) {
     if (!UniformPacking() || k.numIndStages) return 28;
-    return (k.fog ? 11 : 9) + (k.zfreeze ? 1 : 0); // registers, konst, misc (+ fog parameters and colour) (+ Z-freeze plane)
+    const int base = k.fog ? 11 : (FsAtFastKey(k) ? 10 : 9); // registers, konst, misc (+ fog / ATFAST thresholds)
+    return base + (k.zfreeze ? 1 : 0); // (+ Z-freeze plane)
 }
 int VsLightCount(const VsKey& k) {
     int maxLight = -1;
@@ -586,8 +704,11 @@ float FsHalfBound(const FsKey& k, float regLo, float regHi) {
         rc[bits(cc, 22, 2)] = nc;
         ra[bits(ca, 22, 2)] = na;
     }
+    const bool aDead = (k.pad & FSK_ADEAD) != 0 && !k.alphaTestOn && !k.dstAlpha;
+    const bool noColor = (k.pad & FSK_NOCOLOR) != 0;
     const FsKey::Stage& last = k.stage[k.numStages - 1];
-    const float ec = rc[bits(last.color, 22, 2)].e, ea = ra[bits(last.alpha, 22, 2)].e;
+    const float ec = noColor ? 0.0f : rc[bits(last.color, 22, 2)].e;
+    const float ea = aDead ? 0.0f : ra[bits(last.alpha, 22, 2)].e;
     return ec > ea ? ec : ea;
 }
 
@@ -812,6 +933,10 @@ FsKey ShaderSwitchKey(const FsKey& k) {
     if (canon) r.prec = static_cast<uint8_t>(r.prec | (canon == 2 ? FSP_CANON2 : FSP_CANON));
     if (FinClampMode() == 2) r.prec = static_cast<uint8_t>(r.prec | FSP_NOFC);
     if (FinClampMode() == 3) r.prec = static_cast<uint8_t>(r.prec | FSP_NOFC3);
+    const int atFast = FsAtFastMode();
+    if (atFast && FsAtFastKey(k)) r.stage[0].pad[0] |= static_cast<uint8_t>(atFast == 1 ? FSP2_ATFAST1 : FSP2_ATFAST2);
+    if (FsAtEarlyMode() && FsAtEarlySplitEligible(k)) r.stage[0].pad[0] |= FSP2_ATEARLY;
+    if (FsTexReuseOn()) r.stage[0].pad[0] |= FSP2_TEXREUSE;
     return r;
 }
 VsKey ShaderSwitchKey(const VsKey& k) {
@@ -888,6 +1013,14 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
     const bool canonOn = (k.prec & (FSP_CANON | FSP_CANON2)) != 0;
     const int canonMode = !canonOn ? 0 : ((k.prec & FSP_CANON2) ? 2 : 1);
     const bool trim = (k.prec & (FSP_TRIM | FSP_CANON | FSP_CANON2)) != 0;   // (the canon form includes the trim)
+    const bool aDead = (k.pad & FSK_ADEAD) != 0 && !k.alphaTestOn && !k.dstAlpha;
+    const bool noColor = (k.pad & FSK_NOCOLOR) != 0;
+    const uint8_t f2 = k.stage[0].pad[0];
+    const int atFastModeK = (f2 & FSP2_ATFAST2) ? 2 : ((f2 & FSP2_ATFAST1) ? 1 : 0);
+    const int atFastRaw = (atFastModeK && k.alphaTestOn && !k.fog && !k.numIndStages && !k.zfreeze) ? AtFastKind(k.alphaTest) : 0;
+    const int atFastKind = (atFastRaw == 3 && atFastModeK < 2) ? 0 : atFastRaw;
+    const int nTev = (!UniformPacking() || k.numIndStages) ? 28 : (k.fog ? (k.zfreeze ? 12 : 11) : ((k.zfreeze || atFastKind != 0) ? 10 : 9));
+    const bool texReuse = (f2 & FSP2_TEXREUSE) != 0;
     FsTrimInfo ti;
     StagePlan plan[17];
     bool liveC[16] = {}, liveA[16] = {};   // canon: the stage's colour / alpha part is read by a later stage or by the output
@@ -895,8 +1028,8 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
         TrimRun(k, ti, plan);
         bool rc[4] = {}, ra[4] = {};
         const FsKey::Stage& lst = k.stage[k.numStages - 1];
-        rc[bits(lst.color, 22, 2)] = true;
-        ra[bits(lst.alpha, 22, 2)] = true;
+        rc[bits(lst.color, 22, 2)] = !noColor;
+        ra[bits(lst.alpha, 22, 2)] = !aDead;
         for (int s = k.numStages - 1; s >= 0; --s) {
             const uint32_t cc = k.stage[s].color, ca = k.stage[s].alpha;
             const int dc = static_cast<int>(bits(cc, 22, 2)), da = static_cast<int>(bits(ca, 22, 2));
@@ -911,11 +1044,19 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
                     const uint32_t a = bits(cc, i * 4, 4);
                     if (a < 8) { if (a & 1) ra[a / 2] = true; else rc[a / 2] = true; }
                 }
-            if (wa)
+            if (wa) {
                 for (int i = 0; i < 4; ++i) {
                     const uint32_t a = bits(ca, 4 + i * 3, 3);
                     if (a < 4) ra[a] = true;
                 }
+                // Alpha compare stage with scale < 3 compares colour operands A, B.
+                if (bits(ca, 16, 2) == 3 && bits(ca, 20, 2) < 3) {
+                    for (int i = 2; i <= 3; ++i) {
+                        const uint32_t a = bits(cc, i * 4, 4);
+                        if (a < 8) { if (a & 1) ra[a / 2] = true; else rc[a / 2] = true; }
+                    }
+                }
+            }
         }
         // At the start of the chain rc/ra are the incoming registers
         // feeding live output. Keep both halves for compare stages:
@@ -929,6 +1070,10 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
                 if (rc[i] || ra[i]) src.tevInitMask |= static_cast<uint8_t>(1u << i);
         }
     } else if (trim) FsTrimAnalyze(k, ti);
+    bool anyColorAfter = (k.fog != 0) && !noColor;
+    for (int s = 0; s < k.numStages; ++s)
+        if (!canonOn || liveC[s]) anyColorAfter = true;
+    const bool atEarly = ((k.stage[0].pad[0] & FSP2_ATEARLY) != 0) && FsAtEarlySplitEligible(k) && anyColorAfter;
     const bool noDiscard = k.alphaTestOn && (k.pad & FSK_NODISCARD) != 0;   // MSC_VGX_DISCARD_BLEND (BuildFsKey decides; the bit is part of the key)
     for (int s = 0; s < k.numStages; ++s) {
         if (k.stage[s].texEnable) texMask |= static_cast<uint8_t>(1u << k.stage[s].texMap);
@@ -952,20 +1097,20 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
     o("#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n");
     for (int m = 0; m < 8; ++m)
         if (texMask & (1u << m)) o("uniform sampler2D u_tex%d;\n", m);
-    o("uniform vec4 u_tev[%d];\n", FsTevCount(k));
+    o("uniform vec4 u_tev[%d];\n", nTev);
     const char* const colVar = (k.prec & FSP_HALFVAR) ? "HV4" : "vec4";
     if (usesCol[0]) o("varying %s v_col0;\n", colVar);
     if (usesCol[1]) o("varying %s v_col1;\n", colVar);
-    if (k.fog & FOG_LINEAR) o("varying float v_fz;\n"); // MSC_VGX_FOGVTX: the eye-space depth, interpolated perspective-correctly
+    if ((k.fog & FOG_LINEAR) && !noColor) o("varying float v_fz;\n"); // MSC_VGX_FOGVTX: the eye-space depth, interpolated perspective-correctly
     // MSC_VGX_TEX2D (FSP_TEX2): the projective bit says whether the third component is read. The vertex shader decides from the same register bit (VsKey::TexGen::proj).
     for (int i = 0; i < k.numTexGens; ++i) o("varying %s v_tex%d;\n", ((k.prec & FSP_TEX2) && !(k.texProjMask & (1u << i))) ? "vec2" : "vec3", i);
     o("void main() {\n");
     if (hf) {
         o("  HV4 prev = HV4(u_tev[0]), c0 = HV4(u_tev[1]), c1 = HV4(u_tev[2]), c2 = HV4(u_tev[3]);\n");
-        o("  HV4 tex = HV4(1.0), ras = HV4(0.0);\n  HV3 kc = HV3(1.0);\n  HF ka = HF(1.0);\n");
+        if (!atEarly) o("  HV4 tex = HV4(1.0), ras = HV4(0.0);\n  HV3 kc = HV3(1.0);\n  HF ka = HF(1.0);\n");
     } else {
         o("  vec4 prev = u_tev[0], c0 = u_tev[1], c1 = u_tev[2], c2 = u_tev[3];\n");
-        o("  vec4 tex = vec4(1.0), ras = vec4(0.0);\n  vec3 kc = vec3(1.0);\n  float ka = 1.0;\n");
+        if (!atEarly) o("  vec4 tex = vec4(1.0), ras = vec4(0.0);\n  vec3 kc = vec3(1.0);\n  float ka = 1.0;\n");
     }
     // Texture coordinates (normalised).
     // MSC_VGX_FS_PROJ: a projective coordinate that only plain (not indirect) reads use is not divided here: the read is texture2DProj(sampler, vec3), the divide in the texture unit.
@@ -992,48 +1137,547 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
         if (c >= k.numTexGens) return "vec2(0.0)";
         return "uv" + std::to_string(c);
     };
+    auto EmitIndWarp = [&](int s, std::string& coord) {
+        const FsKey::Stage& st = k.stage[s];
+        const uint32_t ind = st.ind;
+        const uint32_t bt = bits(ind, 0, 2), fmt = bits(ind, 2, 2), bias = bits(ind, 4, 3), mid = bits(ind, 9, 4);
+        const uint32_t sw = bits(ind, 13, 3), tw = bits(ind, 16, 3), addPrev = bits(ind, 20, 1);
+        const int map = st.texMap;
+        o("  {\n    vec2 tsz = u_tev[%d].%s;\n", V_TEXSIZE + map / 2, (map & 1) ? "zw" : "xy");
+        o("    vec2 tcx = %s * tsz;\n", coord.c_str());
+        if (bt < k.numIndStages) o("    vec3 iv = ind%u;\n", bt);
+        else o("    vec3 iv = vec3(0.0);\n");
+        static const float kMod[4] = {256.0f, 32.0f, 16.0f, 8.0f};
+        // Not mod(): vitaGL's GLSL translator maps it to Cg fmod, which truncates instead of flooring.
+        if (fmt) o("    iv = iv - %.1f * floor(iv / %.1f);\n", kMod[fmt], kMod[fmt]);
+        const float bv = fmt == 0 ? -128.0f : 1.0f;
+        o("    iv += vec3(%.1f, %.1f, %.1f);\n", (bias & 1) ? bv : 0.0f, (bias & 2) ? bv : 0.0f, (bias & 4) ? bv : 0.0f);
+        if (mid == 0) o("    vec2 io = vec2(0.0);\n");
+        else if (mid <= 3) o("    vec2 io = vec2(dot(u_tev[%d].xyz, iv), dot(u_tev[%d].xyz, iv));\n", V_INDMTX + (mid - 1) * 2, V_INDMTX + (mid - 1) * 2 + 1);
+        else if (mid >= 5 && mid <= 7) o("    vec2 io = tcx * (iv.x / 256.0) * u_tev[%d].w;\n", V_INDMTX + (mid - 5) * 2);
+        else if (mid >= 9 && mid <= 11) o("    vec2 io = tcx * (iv.y / 256.0) * u_tev[%d].w;\n", V_INDMTX + (mid - 9) * 2);
+        else o("    vec2 io = vec2(0.0);\n");
+        static const float kWrap[8] = {0, 256, 128, 64, 32, 16, 0, 0};
+        if (sw == 6) o("    tcx.x = 0.0;\n");
+        else if (sw) o("    tcx.x = tcx.x - %.1f * floor(tcx.x / %.1f);\n", kWrap[sw], kWrap[sw]);
+        if (tw == 6) o("    tcx.y = 0.0;\n");
+        else if (tw) o("    tcx.y = tcx.y - %.1f * floor(tcx.y / %.1f);\n", kWrap[tw], kWrap[tw]);
+        if (addPrev) o("    itc = tcx + io + itc;\n");
+        else o("    itc = tcx + io;\n");
+        o("    itc = itc / tsz;\n  }\n");
+        coord = "itc";
+    };
+    auto EmitAlphaTest = [&](const char* av) {
+        if (atFastKind != 0) {
+            char pass[128];
+            if (atFastKind == 1) std::snprintf(pass, sizeof pass, "(%s >= u_tev[%d].x)", av, V_FOG);
+            else if (atFastKind == 2) std::snprintf(pass, sizeof pass, "(%s < u_tev[%d].y)", av, V_FOG);
+            else std::snprintf(pass, sizeof pass, "(abs(%s - u_tev[%d].x) < u_tev[%d].y)", av, V_FOG, V_FOG);
+            if (noDiscard) {
+#ifdef VGX_DISCARD_BLEND_BREAK
+                o("  bool vgx_ok = true;\n");
+#else
+                o("  bool vgx_ok = %s;\n", pass);
+#endif
+            } else {
+                o("  if (!%s) discard;\n", pass);
+            }
+            return;
+        }
+        char b0[160], b1[160], r0[32], r1[32];
+        std::snprintf(r0, sizeof r0, "u_tev[%d].x", V_MISC);
+        std::snprintf(r1, sizeof r1, "u_tev[%d].y", V_MISC);
+        const char* e0 = CompareExpr(k.alphaTest & 7, r0, b0, sizeof b0);
+        const char* e1 = CompareExpr((k.alphaTest >> 3) & 7, r1, b1, sizeof b1);
+        static const char* const kOp[4] = {"&&", "||", "!=", "=="};
+        const char* ThrTest = nullptr;   // MSC_VGX_TEV_CANON=2: the whole test as one comparison (see below)
+        if (trim) {
+            // (MSC_VGX_FS_TRIM: floor(x) against a whole number is x against that number, without the floor; only == and != need it)
+            auto ordered = [](uint32_t c, const char* ref, char* buf, size_t n, const char* have) -> const char* {
+                switch (c) {
+                case 1: std::snprintf(buf, n, "(ax < %s)", ref); break;
+                case 3: std::snprintf(buf, n, "(ax < %s + 1.0)", ref); break;
+                case 4: std::snprintf(buf, n, "(ax >= %s + 1.0)", ref); break;
+                case 6: std::snprintf(buf, n, "(ax >= %s)", ref); break;
+                default: return have;
+                }
+                return buf;
+            };
+            e0 = ordered(k.alphaTest & 7, r0, b0, sizeof b0, e0);
+            e1 = ordered((k.alphaTest >> 3) & 7, r1, b1, sizeof b1, e1);
+            const uint32_t c0 = k.alphaTest & 7, c1 = (k.alphaTest >> 3) & 7, aop = (k.alphaTest >> 6) & 3;
+            // MSC_VGX_TEV_CANON=2: tests that are lower bounds on the alpha (GREATER, GEQUAL, or ALWAYS beside one) are one comparison of fin.a against a threshold built from the
+            // references (uniform arithmetic: the compiler's once-per-draw program): `ax >= r + 1` is `fin.a >= (r + 0.5) / 255`. The same decision except for an alpha within float
+            // rounding of half a step of the reference; the colour is not touched.
+#ifdef VGX_TEV_CANON_BREAK2
+#define VGX_THR_HALF "0.0"   // (the second deliberate break of run_tev_canon_test.sh, BREAK=2: the threshold is half a step off, no colour changes, the discard decision does)
+#else
+#define VGX_THR_HALF "0.5"
+#endif
+            auto lowerD = [](uint32_t c) -> int { return c == 4 ? 1 : (c == 6 ? 0 : -1); };
+            const int d0 = lowerD(c0), d1 = lowerD(c1);
+            if (canonMode == 2 && aop <= 1 && d0 >= 0 && d1 >= 0) {
+                std::snprintf(b0, sizeof b0, "(%s >= (%s(%s + %s, %s + %s) - " VGX_THR_HALF ") * 0.00392156862745098)", av, aop == 0 ? "max" : "min", r0, d0 ? "1.0" : "0.0", r1, d1 ? "1.0" : "0.0");
+                ThrTest = b0;
+            } else if (canonMode == 2 && aop == 0 && ((d0 >= 0 && c1 == 7) || (d1 >= 0 && c0 == 7))) {
+                std::snprintf(b0, sizeof b0, "(%s >= (%s + %s - " VGX_THR_HALF ") * 0.00392156862745098)", av, d0 >= 0 ? r0 : r1, (d0 >= 0 ? d0 : d1) ? "1.0" : "0.0");
+                ThrTest = b0;
+            }
+            if (!ThrTest) o("  float ax = %s * 255.0 + 0.5;\n", av);
+            if (!ThrTest && (c0 == 2 || c0 == 5 || c1 == 2 || c1 == 5)) o("  float ai = floor(ax);\n");
+        } else
+        o("  float ai = floor(%s * 255.0 + 0.5);\n", av);
+        if (noDiscard) {
+            // (MSC_VGX_DISCARD_BLEND: the same test, kept for the output; the key's blend makes vec4(0.0) a no-op)
+#ifdef VGX_DISCARD_BLEND_BREAK
+            o("  bool vgx_ok = true;\n");   // (the deliberate break of run_discard_blend_test.sh: the test is lost)
+#else
+            if (ThrTest) o("  bool vgx_ok = %s;\n", ThrTest);
+            else o("  bool vgx_ok = %s %s %s;\n", e0, kOp[(k.alphaTest >> 6) & 3], e1);
+#endif
+        } else if (ThrTest) o("  if (!%s) discard;\n", ThrTest);
+        else
+        o("  if (!(%s %s %s)) discard;\n", e0, kOp[(k.alphaTest >> 6) & 3], e1);
+    };
+    const FsKey::Stage& last = k.stage[k.numStages - 1];
+    auto FinPart = [&](const char* n, const char* sw, bool lo, bool hi, const char* ty) {
+        char b[96];
+        if (lo && hi) std::snprintf(b, sizeof b, "clamp(%s%s, 0.0, 1.0)", n, sw);
+        else if (lo) std::snprintf(b, sizeof b, "max(%s%s, %s(0.0))", n, sw, ty);
+        else if (hi) std::snprintf(b, sizeof b, "min(%s%s, %s(1.0))", n, sw, ty);
+        else std::snprintf(b, sizeof b, "%s%s", n, sw);
+        return std::string(b);
+    };
+
+    if (atEarly) {
+        // ---- MSC_VGX_FS_ATEARLY: Phase 1 (all texture fetches + alpha stages + discard), Phase 2 (colour stages + fog) ----
+        // SGX543 implicit-LOD safety: EVERY texture2D/texture2DProj executes in Phase 1 before `discard;`.
+        int texProd[16];
+        uint8_t texEffSwap[16];
+        bool prodProj[16] = {};
+        int curProd = -1;
+        uint8_t curSwap = 0xE4;
+        for (int s = 0; s < k.numStages; ++s) {
+            const FsKey::Stage& st = k.stage[s];
+            if (st.texEnable) {
+                const bool pr = !st.ind && st.texCoord < 8 && (projRead & (1u << st.texCoord));
+                int found = -1;
+                if (texReuse && !st.ind) {
+                    for (int p = 0; p < s; ++p) {
+                        if (k.stage[p].texEnable && !k.stage[p].ind && k.stage[p].texMap == st.texMap &&
+                            k.stage[p].texCoord == st.texCoord && prodProj[p] == pr) { found = p; break; }
+                    }
+                }
+                if (found >= 0) curProd = found;
+                else { curProd = s; prodProj[s] = pr; }
+                curSwap = st.texSwap;
+            }
+            texProd[s] = curProd;
+            texEffSwap[s] = curSwap;
+        }
+        bool texUsedAlpha[16] = {}, texUsedColor[16] = {}, texNeedRgb[16] = {}, texNeedA[16] = {};
+        bool texHasCons[16] = {}, texAllSameSwap[16] = {};
+        uint8_t texFirstSwap[16] = {};
+        for (int s = 0; s < k.numStages; ++s) {
+            const int p = texProd[s];
+            if (p < 0) continue;
+            const uint32_t tc = k.stage[s].color, ta = k.stage[s].alpha;
+            bool rRgb = false, rColA = false, rAlpA = false;
+            if (!canonOn || liveC[s]) {
+                for (int i = 0; i < 4; ++i) {
+                    const uint32_t a = bits(tc, i * 4, 4);
+                    if (a == 8) rRgb = true;
+                    else if (a == 9) rColA = true;
+                }
+            }
+            if (!canonOn || liveA[s]) {
+                for (int i = 0; i < 4; ++i)
+                    if (bits(ta, 4 + i * 3, 3) == 4) rAlpA = true;
+            }
+            if (rRgb || rColA || rAlpA) {
+                if (rAlpA) { texUsedAlpha[p] = true; texNeedA[p] = true; }
+                if (rRgb) { texUsedColor[p] = true; texNeedRgb[p] = true; }
+                if (rColA) { texUsedColor[p] = true; texNeedA[p] = true; }
+                if (!texHasCons[p]) { texHasCons[p] = true; texFirstSwap[p] = texEffSwap[s]; texAllSameSwap[p] = true; }
+                else if (texFirstSwap[p] != texEffSwap[s]) texAllSameSwap[p] = false;
+            }
+        }
+        bool texNeed[16] = {};
+        int texWidth[16] = {};
+        for (int p = 0; p < k.numStages; ++p) {
+            texNeed[p] = texUsedAlpha[p] || texUsedColor[p];
+            if (!texNeed[p]) continue;
+            if (texAllSameSwap[p] && !texNeedRgb[p] && texNeedA[p]) texWidth[p] = 1;
+            else if (texAllSameSwap[p] && texNeedRgb[p] && !texNeedA[p]) texWidth[p] = 3;
+            else texWidth[p] = 4;
+        }
+        bool indUsed[4] = {};
+        bool anyIndUsed = false;
+        for (int s = 0; s < k.numStages; ++s) {
+            if (texNeed[s] && k.stage[s].ind) {
+                anyIndUsed = true;
+                const uint32_t bt = bits(k.stage[s].ind, 0, 2);
+                if (bt < k.numIndStages) indUsed[bt] = true;
+            }
+        }
+        for (int i = 0; i < k.numIndStages; ++i) {
+            if (indUsed[i])
+                o("  vec3 ind%d = texture2D(u_tex%d, %s * u_tev[%d].xy).abg * 255.0;\n", i, k.ind[i].texMap, Uv(k.ind[i].texCoord).c_str(), V_INDSCALE + i);
+        }
+        if (anyIndUsed) o("  vec2 itc = vec2(0.0);\n");
+
+        // Snapshot pre-overwrite alpha registers read by Phase 2 colour stages (.aaa).
+        int colAlphaVer[16][4];
+        bool colAlphaOverwritten[16][4] = {};
+        bool saveStageA[16] = {};
+        int lastAWrite[4] = {-1, -1, -1, -1};
+        for (int s = 0; s < k.numStages; ++s) {
+            const uint32_t tc = k.stage[s].color, ta = k.stage[s].alpha;
+            if (!canonOn || liveC[s]) {
+                for (int i = 0; i < 4; ++i) {
+                    colAlphaVer[s][i] = -2;
+                    const uint32_t sel = bits(tc, 12 - 4 * i, 4);
+                    if (sel < 8 && (sel & 1u)) {
+                        const int r = static_cast<int>(sel / 2);
+                        const int ver = lastAWrite[r];
+                        colAlphaVer[s][i] = ver;
+                        bool over = false;
+                        for (int s2 = s; s2 < k.numStages; ++s2)
+                            if ((!canonOn || liveA[s2]) && static_cast<int>(bits(k.stage[s2].alpha, 22, 2)) == r) { over = true; break; }
+                        colAlphaOverwritten[s][i] = over;
+                        if (over && ver >= 0) saveStageA[ver] = true;
+                    }
+                }
+            }
+            if (!canonOn || liveA[s]) lastAWrite[bits(ta, 22, 2)] = s;
+        }
+
+        auto EmitAtTex = [&](int p) {
+            const FsKey::Stage& st = k.stage[p];
+            std::string coord = Uv(st.texCoord);
+            if (st.ind) EmitIndWarp(p, coord);
+            const bool pr = !st.ind && st.texCoord < 8 && (projRead & (1u << st.texCoord));
+            char pc[16];
+            std::snprintf(pc, sizeof pc, FsProjMode() == 1 ? "pq%d" : "v_tex%d", static_cast<int>(st.texCoord));
+            const char* const fn = pr ? "texture2DProj" : "texture2D";
+            const char* const cs = pr ? pc : coord.c_str();
+            const std::string sw = Swizzle(texFirstSwap[p]);
+            if (texWidth[p] == 1) {
+                if (hf) o("  HF at_t%d = HF(%s(u_tex%d, %s).%c);\n", p, fn, st.texMap, cs, sw[3]);
+                else o("  float at_t%d = %s(u_tex%d, %s).%c;\n", p, fn, st.texMap, cs, sw[3]);
+            } else if (texWidth[p] == 3) {
+                if (hf) o("  HV3 at_t%d = HV3(%s(u_tex%d, %s).%s);\n", p, fn, st.texMap, cs, sw.substr(0, 3).c_str());
+                else o("  vec3 at_t%d = %s(u_tex%d, %s).%s;\n", p, fn, st.texMap, cs, sw.substr(0, 3).c_str());
+            } else {
+                if (hf) o("  HV4 at_t%d = HV4(%s(u_tex%d, %s));\n", p, fn, st.texMap, cs);
+                else o("  vec4 at_t%d = %s(u_tex%d, %s);\n", p, fn, st.texMap, cs);
+            }
+        };
+        auto AtTexRgb = [&](int s) -> std::string {
+            const int p = texProd[s];
+            if (p < 0 || !texNeed[p]) return std::string(V3) + "(1.0)";
+            if (texWidth[p] == 3) return "at_t" + std::to_string(p);
+            return "at_t" + std::to_string(p) + "." + Swizzle(texEffSwap[s]).substr(0, 3);
+        };
+        auto AtTexAaa = [&](int s) -> std::string {
+            const int p = texProd[s];
+            if (p < 0 || !texNeed[p]) return std::string(V3) + "(1.0)";
+            if (texWidth[p] == 1) return std::string(V3) + "(at_t" + std::to_string(p) + ")";
+            return "at_t" + std::to_string(p) + "." + std::string(3, Swizzle(texEffSwap[s])[3]);
+        };
+        auto AtTexA = [&](int s) -> std::string {
+            const int p = texProd[s];
+            if (p < 0 || !texNeed[p]) return hf ? "HF(1.0)" : "1.0";
+            if (texWidth[p] == 1) return "at_t" + std::to_string(p);
+            return "at_t" + std::to_string(p) + "." + Swizzle(texEffSwap[s])[3];
+        };
+        static const char* const kBias[3] = {"", " + 0.5", " - 0.5"};
+        static const char* const kScale[4] = {"", " * 2.0", " * 4.0", " * 0.5"};
+
+        // Phase 1: alpha-used texture fetches + alpha TEV stages
+        for (int s = 0; s < k.numStages; ++s) {
+            if (texNeed[s] && texUsedAlpha[s]) EmitAtTex(s);
+            if (canonOn && !liveA[s]) continue;
+            const FsKey::Stage& st = k.stage[s];
+            const uint32_t ta = st.alpha;
+            if (saveStageA[s]) o("  %s at_sa%d;\n", F1, s);
+            bool rasAUsed = false, kaUsed = false;
+            for (int i = 0; i < 4; ++i) {
+                const uint32_t a = bits(ta, 4 + i * 3, 3);
+                if (a == 5) rasAUsed = true;
+                if (a == 6) kaUsed = true;
+            }
+            o("  {\n");
+            if (rasAUsed && st.rasChan < 2) {
+                const char rcCh = Swizzle(st.rasSwap)[3];
+                o(hf ? "    HF ras_a = HF(v_col%d.%c);\n" : "    float ras_a = v_col%d.%c;\n", st.rasChan, rcCh);
+            }
+            if (canonOn && bits(ta, 16, 2) != 3) {
+                auto alpArg = [&](int i) -> CV {
+                    const Rng r = plan[s].aa[i];
+                    if (r.lo == r.hi) return CNum(r.lo);
+                    const uint32_t a = bits(ta, 13 - 3 * i, 3);
+                    if (a < 4) return CVar(std::string(RegName(a)) + ".a");
+                    if (a == 4) return CVar(AtTexA(s));
+                    if (a == 5) return st.rasChan < 2 ? CVar("ras_a") : CNum(0.0f);
+                    if (a == 6) return CVar(hf ? ("HF(" + KonstAlpha(st.kasel) + ")") : KonstAlpha(st.kasel));
+                    return CNum(0.0f);
+                };
+                const Rng& res = plan[s].resA;
+                const FsTrimClamp& act = ti.a[s];
+                if (res.lo == res.hi) {
+                    o("    %s ra = %s;\n", F1, CText(CNum(res.lo), false, hf).c_str());
+                } else {
+                    const uint32_t bias = bits(ta, 16, 2), minus = bits(ta, 18, 1), clampOn = bits(ta, 19, 1), scale = bits(ta, 20, 2);
+                    const CV m = CMix(alpArg(0), alpArg(1), alpArg(2), false, hf);
+                    CV r = minus ? CSub(alpArg(3), m, false, hf) : CAdd(alpArg(3), m, false, hf);
+                    if (bias) r = CAdd(r, CNum(bias == 1 ? 0.5f : -0.5f), false, hf);
+                    static const float kS[4] = {1.0f, 2.0f, 4.0f, 0.5f};
+                    r = CMul(r, CNum(kS[scale]), false, hf);
+                    o("    %s ra = %s;\n", F1, CText(r, false, hf).c_str());
+                    if (!(act.lo && act.hi)) {
+                        if (act.lo) o("    ra = max(ra, %s(%s));\n", F1, clampOn ? "0.0" : "-4.0157");
+                        else if (act.hi) o("    ra = min(ra, %s(%s));\n", F1, clampOn ? "1.0" : "4.0118");
+                    } else if (hf) {
+                        if (clampOn) o("    ra = clamp(ra, HF(0.0), HF(1.0));\n");
+                        else o("    ra = clamp(ra, HF(-4.0157), HF(4.0118));\n");
+                    } else if (clampOn) o("    ra = clamp(ra, 0.0, 1.0);\n");
+                    else o("    ra = clamp(ra, -4.0157, 4.0118);\n");
+                }
+            } else {
+                if (kaUsed) o(hf ? "    HF ka = HF(%s);\n" : "    float ka = %s;\n", KonstAlpha(st.kasel).c_str());
+                auto aArg = [&](uint32_t a) -> std::string {
+                    switch (a & 7) {
+                    case 0: case 1: case 2: case 3: return std::string(RegName(a)) + ".a";
+                    case 4: return AtTexA(s);
+                    case 5: return st.rasChan < 2 ? "ras_a" : (hf ? "HF(0.0)" : "0.0");
+                    case 6: return "ka";
+                    default: return hf ? "HF(0.0)" : "0.0";
+                    }
+                };
+                o("    %s aa = %s, ab = %s, ac = %s, ad = %s;\n", F1, aArg(bits(ta, 13, 3)).c_str(), aArg(bits(ta, 10, 3)).c_str(),
+                  aArg(bits(ta, 7, 3)).c_str(), aArg(bits(ta, 4, 3)).c_str());
+                const uint32_t bias = bits(ta, 16, 2), op = bits(ta, 18, 1), clampOn = bits(ta, 19, 1), scale = bits(ta, 20, 2);
+                if (bias != 3 && hf) {
+                    if (bias) o("    HF ra = (ad %s mix(aa, ab, ac) %s HF(0.5));\n", op ? "-" : "+", bias == 1 ? "+" : "-");
+                    else o("    HF ra = (ad %s mix(aa, ab, ac));\n", op ? "-" : "+");
+                    if (scale == 1 || scale == 2) o("    ra = ra + ra;\n");
+                    if (scale == 2) o("    ra = ra + ra;\n");
+                    if (scale == 3) o("    ra = mix(HF(0.0), ra, HF(0.5));\n");
+                } else if (bias != 3) {
+                    o("    float ra = (ad %s mix(aa, ab, ac)%s)%s;\n", op ? "-" : "+", kBias[bias], kScale[scale]);
+                } else {
+                    // scale == 3 guaranteed by FsAtEarlySplitEligible
+                    const float e = 0.25f / 255.0f;
+                    if (op) o("    %s ra = ad + ((abs(aa - ab) < %.6f) ? ac : %s(0.0));\n", F1, e * 2, F1);
+                    else o("    %s ra = ad + ((aa > ab + %.6f) ? ac : %s(0.0));\n", F1, e, F1);
+                }
+                const FsTrimClamp act = trim ? ti.a[s] : FsTrimClamp{};
+                if (trim && !(act.lo && act.hi)) {
+                    if (act.lo) o("    ra = max(ra, %s(%s));\n", F1, clampOn ? "0.0" : "-4.0157");
+                    else if (act.hi) o("    ra = min(ra, %s(%s));\n", F1, clampOn ? "1.0" : "4.0118");
+                } else if (hf) {
+                    if (clampOn) o("    ra = clamp(ra, HF(0.0), HF(1.0));\n");
+                    else o("    ra = clamp(ra, HF(-4.0157), HF(4.0118));\n");
+                } else if (clampOn) o("    ra = clamp(ra, 0.0, 1.0);\n");
+                else o("    ra = clamp(ra, -4.0157, 4.0118);\n");
+            }
+            o("    %s.a = ra;\n", RegName(bits(ta, 22, 2)));
+            if (saveStageA[s]) o("    at_sa%d = ra;\n", s);
+            o("  }\n");
+        }
+        // Remaining (colour-only) texture fetches MUST stay in Phase 1 before discard (SGX543 implicit-LOD rule).
+        for (int s = 0; s < k.numStages; ++s)
+            if (texNeed[s] && !texUsedAlpha[s] && texUsedColor[s]) EmitAtTex(s);
+
+        // Final alpha (Galaxy r92 guardrail: always keep [0,1] clamp under FSP_HALF) + early alpha discard.
+        const char* const an = RegName(bits(last.alpha, 22, 2));
+        if (hf) o("  float fin_a = float(clamp(%s.a, HF(0.0), HF(1.0)));\n", an);
+        else if (trim && (k.prec & FSP_NOFC3)) o("  float fin_a = %s;\n", FinPart(an, ".a", ti.finA.lo, ti.finA.hi, "float").c_str());
+        else if (trim && ((k.prec & FSP_NOFC) || ((k.pad & FSK_NOFC) && FinClampMode() == 1))) {
+            const bool aIdle = !ti.finA.lo && !ti.finA.hi;
+            o("  float fin_a = %s%s.a%s;\n", aIdle ? "" : "clamp(", an, aIdle ? "" : ", 0.0, 1.0)");
+        } else o("  float fin_a = clamp(%s.a, 0.0, 1.0);\n", an);
+        EmitAlphaTest("fin_a");
+
+        // Phase 2: surviving fragments only — colour TEV stages (zero texture fetches!)
+        auto AtColRegAaa = [&](int s, int slotI, int r) -> std::string {
+            if (colAlphaOverwritten[s][slotI]) {
+                const int ver = colAlphaVer[s][slotI];
+                if (ver < 0) return hf ? ("HV3(u_tev[" + std::to_string(r) + "].aaa)") : ("u_tev[" + std::to_string(r) + "].aaa");
+                return (hf ? "HV3(at_sa" : "vec3(at_sa") + std::to_string(ver) + ")";
+            }
+            return std::string(RegName(static_cast<uint32_t>(r))) + ".aaa";
+        };
+        for (int s = 0; s < k.numStages; ++s) {
+            if (canonOn && !liveC[s]) continue;
+            const FsKey::Stage& st = k.stage[s];
+            const uint32_t tc = st.color;
+            bool rasRgbUsed = false, rasAUsed = false, kcUsed = false;
+            for (int i = 0; i < 4; ++i) {
+                const uint32_t a = bits(tc, i * 4, 4);
+                if (a == 10) rasRgbUsed = true;
+                if (a == 11) rasAUsed = true;
+                if (a == 14) kcUsed = true;
+            }
+            o("  {\n");
+            if (st.rasChan < 2 && (rasRgbUsed || rasAUsed)) {
+                const std::string rsw = Swizzle(st.rasSwap);
+                if (rasRgbUsed && rasAUsed) o(hf ? "    HV4 ras = HV4(v_col%d.%s);\n" : "    vec4 ras = v_col%d.%s;\n", st.rasChan, rsw.c_str());
+                else if (rasRgbUsed) o(hf ? "    HV3 ras_rgb = HV3(v_col%d.%s);\n" : "    vec3 ras_rgb = v_col%d.%s;\n", st.rasChan, rsw.substr(0, 3).c_str());
+                else o(hf ? "    HF ras_a = HF(v_col%d.%c);\n" : "    float ras_a = v_col%d.%c;\n", st.rasChan, rsw[3]);
+            }
+            auto rasRgbExpr = [&]() -> std::string { return st.rasChan < 2 ? (rasAUsed ? "ras.rgb" : "ras_rgb") : (std::string(V3) + "(0.0)"); };
+            auto rasAaaExpr = [&]() -> std::string { return st.rasChan < 2 ? (rasRgbUsed ? "ras.aaa" : (std::string(V3) + "(ras_a)")) : (std::string(V3) + "(0.0)"); };
+            if (canonOn && bits(tc, 16, 2) != 3) {
+                auto colArg = [&](int i) -> CV {
+                    const Rng r = plan[s].ca[i];
+                    if (r.lo == r.hi) return CNum(r.lo);
+                    const uint32_t a = bits(tc, 12 - 4 * i, 4);
+                    if (a < 8) return CVar((a & 1) ? AtColRegAaa(s, i, static_cast<int>(a / 2)) : (std::string(RegName(a / 2)) + ".rgb"));
+                    switch (a) {
+                    case 8: return CVar(AtTexRgb(s));
+                    case 9: return CVar(AtTexAaa(s));
+                    case 10: return st.rasChan < 2 ? CVar(rasRgbExpr()) : CNum(0.0f);
+                    case 11: return st.rasChan < 2 ? CVar(rasAaaExpr()) : CNum(0.0f);
+                    case 14: return CVar(hf ? ("HV3(" + KonstColor(st.kcsel) + ")") : KonstColor(st.kcsel));
+                    default: return CNum(0.0f);
+                    }
+                };
+                const Rng& res = plan[s].resC;
+                const FsTrimClamp& act = ti.c[s];
+                if (res.lo == res.hi) {
+                    o("    %s rc = %s;\n", V3, CText(CNum(res.lo), true, hf).c_str());
+                } else {
+                    const uint32_t bias = bits(tc, 16, 2), minus = bits(tc, 18, 1), clampOn = bits(tc, 19, 1), scale = bits(tc, 20, 2);
+                    const CV m = CMix(colArg(0), colArg(1), colArg(2), true, hf);
+                    CV r = minus ? CSub(colArg(3), m, true, hf) : CAdd(colArg(3), m, true, hf);
+                    if (bias) r = CAdd(r, CNum(bias == 1 ? 0.5f : -0.5f), true, hf);
+                    static const float kS[4] = {1.0f, 2.0f, 4.0f, 0.5f};
+                    r = CMul(r, CNum(kS[scale]), true, hf);
+                    o("    %s rc = %s;\n", V3, CText(r, true, hf).c_str());
+                    if (!(act.lo && act.hi)) {
+                        if (act.lo) o("    rc = max(rc, %s(%s));\n", V3, clampOn ? "0.0" : "-4.0157");
+                        else if (act.hi) o("    rc = min(rc, %s(%s));\n", V3, clampOn ? "1.0" : "4.0118");
+                    } else if (hf) {
+                        if (clampOn) o("    rc = clamp(rc, HV3(0.0), HV3(1.0));\n");
+                        else o("    rc = clamp(rc, HV3(-4.0157), HV3(4.0118));\n");
+                    } else if (clampOn) o("    rc = clamp(rc, 0.0, 1.0);\n");
+                    else o("    rc = clamp(rc, -4.0157, 4.0118);\n");
+                }
+            } else {
+                if (kcUsed) o(hf ? "    HV3 kc = HV3(%s);\n" : "    vec3 kc = %s;\n", KonstColor(st.kcsel).c_str());
+                auto cArg = [&](int slotI, uint32_t a) -> std::string {
+                    a &= 15;
+                    if (a < 8) return (a & 1) ? AtColRegAaa(s, slotI, static_cast<int>(a / 2)) : (std::string(RegName(a / 2)) + ".rgb");
+                    switch (a) {
+                    case 8: return AtTexRgb(s);
+                    case 9: return AtTexAaa(s);
+                    case 10: return rasRgbExpr();
+                    case 11: return rasAaaExpr();
+                    case 12: return std::string(V3) + "(1.0)";
+                    case 13: return std::string(V3) + "(0.5)";
+                    case 14: return "kc";
+                    default: return std::string(V3) + "(0.0)";
+                    }
+                };
+                o("    %s a = %s, b = %s, c = %s, d = %s;\n", V3, cArg(0, bits(tc, 12, 4)).c_str(), cArg(1, bits(tc, 8, 4)).c_str(),
+                  cArg(2, bits(tc, 4, 4)).c_str(), cArg(3, bits(tc, 0, 4)).c_str());
+                const uint32_t bias = bits(tc, 16, 2), op = bits(tc, 18, 1), clampOn = bits(tc, 19, 1), scale = bits(tc, 20, 2);
+                if (bias != 3 && hf) {
+                    if (bias) o("    HV3 rc = (d %s mix(a, b, c) %s HV3(0.5));\n", op ? "-" : "+", bias == 1 ? "+" : "-");
+                    else o("    HV3 rc = (d %s mix(a, b, c));\n", op ? "-" : "+");
+                    if (scale == 1 || scale == 2) o("    rc = rc + rc;\n");
+                    if (scale == 2) o("    rc = rc + rc;\n");
+                    if (scale == 3) o("    rc = mix(HV3(0.0), rc, HV3(0.5));\n");
+                } else if (bias != 3) {
+                    o("    vec3 rc = (d %s mix(a, b, c)%s)%s;\n", op ? "-" : "+", kBias[bias], kScale[scale]);
+                } else {
+                    const bool eq = op != 0;
+                    const float e = 0.25f / 255.0f;
+                    char buf[256];
+                    switch (scale) {
+                    case 0:
+                        if (eq) std::snprintf(buf, sizeof buf, "(abs(a.r - b.r) < %.6f)", e * 2);
+                        else std::snprintf(buf, sizeof buf, "(a.r > b.r + %.6f)", e);
+                        break;
+                    case 1:
+                        if (eq) std::snprintf(buf, sizeof buf, "(abs(dot(a.rg - b.rg, vec2(255.0, 65280.0))) < 0.5)");
+                        else std::snprintf(buf, sizeof buf, "(dot(a.rg - b.rg, vec2(255.0, 65280.0)) > 0.25)");
+                        break;
+                    case 2:
+                        if (eq) std::snprintf(buf, sizeof buf, "(abs(dot(a.rgb - b.rgb, vec3(255.0, 65280.0, 16711680.0))) < 0.5)");
+                        else std::snprintf(buf, sizeof buf, "(dot(a.rgb - b.rgb, vec3(255.0, 65280.0, 16711680.0)) > 0.25)");
+                        break;
+                    default:
+                        if (eq) std::snprintf(buf, sizeof buf, "(vec3(1.0) - step(vec3(%.6f), abs(a - b)))", e * 2);
+                        else std::snprintf(buf, sizeof buf, "(vec3(1.0) - step(a, b + vec3(%.6f)))", e);
+                        break;
+                    }
+                    if (scale == 3) o("    %s rc = d + c * %s;\n", V3, buf);
+                    else o("    %s rc = d + (%s ? c : %s(0.0));\n", V3, buf, V3);
+                }
+                const FsTrimClamp act = trim ? ti.c[s] : FsTrimClamp{};
+                if (trim && !(act.lo && act.hi)) {
+                    if (act.lo) o("    rc = max(rc, %s(%s));\n", V3, clampOn ? "0.0" : "-4.0157");
+                    else if (act.hi) o("    rc = min(rc, %s(%s));\n", V3, clampOn ? "1.0" : "4.0118");
+                } else if (hf) {
+                    if (clampOn) o("    rc = clamp(rc, HV3(0.0), HV3(1.0));\n");
+                    else o("    rc = clamp(rc, HV3(-4.0157), HV3(4.0118));\n");
+                } else if (clampOn) o("    rc = clamp(rc, 0.0, 1.0);\n");
+                else o("    rc = clamp(rc, -4.0157, 4.0118);\n");
+            }
+            o("    %s.rgb = rc;\n  }\n", RegName(bits(tc, 22, 2)));
+        }
+        const char* const cn = RegName(bits(last.color, 22, 2));
+        if (hf) o("  vec3 fin_rgb = vec3(clamp(%s.rgb, HV3(0.0), HV3(1.0)));\n", cn);
+        else if (trim && (k.prec & FSP_NOFC3)) o("  vec3 fin_rgb = %s;\n", FinPart(cn, ".rgb", ti.finC.lo, ti.finC.hi, "vec3").c_str());
+        else if (trim && ((k.prec & FSP_NOFC) || ((k.pad & FSK_NOFC) && FinClampMode() == 1))) {
+            const bool cIdle = !ti.finC.lo && !ti.finC.hi;
+            o("  vec3 fin_rgb = %s%s.rgb%s;\n", cIdle ? "" : "clamp(", cn, cIdle ? "" : ", 0.0, 1.0)");
+        } else o("  vec3 fin_rgb = clamp(%s.rgb, 0.0, 1.0);\n", cn);
+        o("  vec4 fin = vec4(fin_rgb, fin_a);\n");
+    } else {
     // Indirect lookups: three 8-bit offsets per indirect stage, taken from A, B, G.
     for (int i = 0; i < k.numIndStages; ++i) {
         o("  vec3 ind%d = texture2D(u_tex%d, %s * u_tev[%d].xy).abg * 255.0;\n", i, k.ind[i].texMap, Uv(k.ind[i].texCoord).c_str(),
           V_INDSCALE + i);
     }
     if (k.numIndStages) o("  vec2 itc = vec2(0.0);\n");
+    // Dead-stage texture fetch elision when FSK_ADEAD / FSK_NOCOLOR killed stages under canonOn.
+    bool texLive[16];
+    for (int s = 0; s < 16; ++s) texLive[s] = true;
+    if (canonOn && (aDead || noColor)) {
+        for (int s = 0; s < k.numStages; ++s) {
+            if (!k.stage[s].texEnable) { texLive[s] = false; continue; }
+            bool used = false;
+            for (int s2 = s; s2 < k.numStages; ++s2) {
+                if (s2 > s && k.stage[s2].texEnable) break;
+                const uint32_t tc2 = k.stage[s2].color, ta2 = k.stage[s2].alpha;
+                const bool needColCmp = liveA[s2] && bits(ta2, 16, 2) == 3 && bits(ta2, 20, 2) < 3;
+                if (liveC[s2] || needColCmp) {
+                    for (int i = 0; i < 4; ++i) {
+                        const uint32_t a = bits(tc2, i * 4, 4);
+                        if (a == 8 || a == 9) used = true;
+                    }
+                }
+                if (liveA[s2]) {
+                    for (int i = 0; i < 4; ++i)
+                        if (bits(ta2, 4 + i * 3, 3) == 4) used = true;
+                }
+            }
+            texLive[s] = used;
+        }
+    }
 
+    std::string texLast; // MSC_VGX_FS_TEXREUSE: last direct texture statement stored in `tex`
     for (int s = 0; s < k.numStages; ++s) {
         const FsKey::Stage& st = k.stage[s];
         o("  // stage %d\n", s);
         std::string coord = Uv(st.texCoord);
-        if (st.ind) {
-            // Indirect texture coordinate computation, in texels of this stage's texture.
-            const uint32_t ind = st.ind;
-            const uint32_t bt = bits(ind, 0, 2), fmt = bits(ind, 2, 2), bias = bits(ind, 4, 3), mid = bits(ind, 9, 4);
-            const uint32_t sw = bits(ind, 13, 3), tw = bits(ind, 16, 3), addPrev = bits(ind, 20, 1);
-            const int map = st.texMap;
-            o("  {\n    vec2 tsz = u_tev[%d].%s;\n", V_TEXSIZE + map / 2, (map & 1) ? "zw" : "xy");
-            o("    vec2 tcx = %s * tsz;\n", coord.c_str());
-            if (bt < k.numIndStages) o("    vec3 iv = ind%u;\n", bt);
-            else o("    vec3 iv = vec3(0.0);\n");
-            static const float kMod[4] = {256.0f, 32.0f, 16.0f, 8.0f};
-            // Not mod(): vitaGL's GLSL translator maps it to Cg fmod, which truncates instead of flooring.
-            if (fmt) o("    iv = iv - %.1f * floor(iv / %.1f);\n", kMod[fmt], kMod[fmt]);
-            const float bv = fmt == 0 ? -128.0f : 1.0f;
-            o("    iv += vec3(%.1f, %.1f, %.1f);\n", (bias & 1) ? bv : 0.0f, (bias & 2) ? bv : 0.0f, (bias & 4) ? bv : 0.0f);
-            if (mid == 0) o("    vec2 io = vec2(0.0);\n");
-            else if (mid <= 3) o("    vec2 io = vec2(dot(u_tev[%d].xyz, iv), dot(u_tev[%d].xyz, iv));\n", V_INDMTX + (mid - 1) * 2, V_INDMTX + (mid - 1) * 2 + 1);
-            else if (mid >= 5 && mid <= 7) o("    vec2 io = tcx * (iv.x / 256.0) * u_tev[%d].w;\n", V_INDMTX + (mid - 5) * 2);
-            else if (mid >= 9 && mid <= 11) o("    vec2 io = tcx * (iv.y / 256.0) * u_tev[%d].w;\n", V_INDMTX + (mid - 9) * 2);
-            else o("    vec2 io = vec2(0.0);\n");
-            static const float kWrap[8] = {0, 256, 128, 64, 32, 16, 0, 0};
-            if (sw == 6) o("    tcx.x = 0.0;\n");
-            else if (sw) o("    tcx.x = tcx.x - %.1f * floor(tcx.x / %.1f);\n", kWrap[sw], kWrap[sw]);
-            if (tw == 6) o("    tcx.y = 0.0;\n");
-            else if (tw) o("    tcx.y = tcx.y - %.1f * floor(tcx.y / %.1f);\n", kWrap[tw], kWrap[tw]);
-            if (addPrev) o("    itc = tcx + io + itc;\n");
-            else o("    itc = tcx + io;\n");
-            o("    itc = itc / tsz;\n  }\n");
-            coord = "itc";
-        }
-        if (st.texEnable) {
+        if (st.ind) EmitIndWarp(s, coord);
+        if (st.texEnable && texLive[s]) {
+            const size_t texAt = o.s.size();
             const bool pr = !st.ind && st.texCoord < 8 && (projRead & (1u << st.texCoord));
             char pc[16];
             std::snprintf(pc, sizeof pc, FsProjMode() == 1 ? "pq%d" : "v_tex%d", static_cast<int>(st.texCoord));
@@ -1041,10 +1685,19 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
             const char* const cs = pr ? pc : coord.c_str();
             if (hf) o("  tex = HV4(%s(u_tex%d, %s).%s);\n", fn, st.texMap, cs, Swizzle(st.texSwap).c_str());
             else o("  tex = %s(u_tex%d, %s).%s;\n", fn, st.texMap, cs, Swizzle(st.texSwap).c_str());
+            if (texReuse) {
+                const std::string rd = o.s.substr(texAt);
+                const bool reusable = coord != "itc";
+                if (reusable && rd == texLast) o.s.resize(texAt);
+                else texLast = reusable ? rd : std::string();
+            }
         }
-        if (st.rasChan < 2) o(hf ? "  ras = HV4(v_col%d.%s);\n" : "  ras = v_col%d.%s;\n", st.rasChan, Swizzle(st.rasSwap).c_str());
-        else o("  ras = %s(0.0);\n", V4);
+        if (!(canonOn && (aDead || noColor) && !liveC[s] && !liveA[s])) {
+            if (st.rasChan < 2) o(hf ? "  ras = HV4(v_col%d.%s);\n" : "  ras = v_col%d.%s;\n", st.rasChan, Swizzle(st.rasSwap).c_str());
+            else o("  ras = %s(0.0);\n", V4);
+        }
         const uint32_t tc = st.color, ta = st.alpha;
+        if (canonOn && (aDead || noColor) && !liveC[s] && !liveA[s]) continue;
         if (canonOn && bits(tc, 16, 2) != 3 && bits(ta, 16, 2) != 3) {
             // MSC_VGX_TEV_CANON: the stage as expressions of what it reads (compare stages keep the text below: their tests need the operands as variables)
             auto colArg = [&](int i) -> CV {
@@ -1184,9 +1837,30 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
         Combine(ta, false);
         o("    %s.rgb = rc;\n    %s.a = ra;\n  }\n", RegName(bits(tc, 22, 2)), RegName(bits(ta, 22, 2)));
     }
-    const FsKey::Stage& last = k.stage[k.numStages - 1];
     // (MSC_VGX_FS_TRIM keeps the final clamp, colour and alpha, whatever the ranges say: the Galaxy port's console turned shadows and decals into static where its trim
     // dropped it (r86 follow-up). The ranges are real numbers; a value an ulp past 1 is harmless in GL, but the console's output conversion is not to be trusted with it.)
+    if (noColor && aDead) {
+        o("  vec4 fin = vec4(0.0);\n");
+    } else if (noColor || aDead) {
+        const char* const cn = RegName(bits(last.color, 22, 2));
+        const char* const an = RegName(bits(last.alpha, 22, 2));
+        std::string cExpr, aExpr;
+        if (noColor) cExpr = "vec3(0.0)";
+        else if (hf) cExpr = std::string("vec3(clamp(") + cn + ".rgb, HV3(0.0), HV3(1.0)))";
+        else if (trim && (k.prec & FSP_NOFC3) && !k.zfreeze) cExpr = FinPart(cn, ".rgb", ti.finC.lo, ti.finC.hi, "vec3");
+        else if (trim && ((k.prec & FSP_NOFC) || ((k.pad & FSK_NOFC) && FinClampMode() == 1)) && !k.zfreeze) {
+            const bool cIdle = !ti.finC.lo && !ti.finC.hi;
+            cExpr = (cIdle ? "" : "clamp(") + std::string(cn) + ".rgb" + (cIdle ? "" : ", 0.0, 1.0)");
+        } else cExpr = std::string("clamp(") + cn + ".rgb, 0.0, 1.0)";
+        if (aDead) aExpr = "0.0";
+        else if (hf) aExpr = std::string("float(clamp(") + an + ".a, HF(0.0), HF(1.0)))";
+        else if (trim && (k.prec & FSP_NOFC3) && !k.zfreeze) aExpr = FinPart(an, ".a", ti.finA.lo, ti.finA.hi, "float");
+        else if (trim && ((k.prec & FSP_NOFC) || ((k.pad & FSK_NOFC) && FinClampMode() == 1)) && !k.zfreeze) {
+            const bool aIdle = !ti.finA.lo && !ti.finA.hi;
+            aExpr = (aIdle ? "" : "clamp(") + std::string(an) + ".a" + (aIdle ? "" : ", 0.0, 1.0)");
+        } else aExpr = std::string("clamp(") + an + ".a, 0.0, 1.0)";
+        o("  vec4 fin = vec4(%s, %s);\n", cExpr.c_str(), aExpr.c_str());
+    } else {
 #ifdef VGX_FS_TRIM_FINAL_BREAK
     if (trim && !ti.finC.lo && !ti.finC.hi && !ti.finA.lo && !ti.finA.hi) o("  vec4 fin = vec4(%s.rgb, %s.a);\n", RegName(bits(last.color, 22, 2)), RegName(bits(last.alpha, 22, 2)));   // (the deliberate break of run_fs_trim_test.sh)
     else
@@ -1195,15 +1869,7 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
     if (hf) o("  vec4 fin = vec4(clamp(HV4(%s.rgb, %s.a), HV4(0.0), HV4(1.0)));\n", RegName(bits(last.color, 22, 2)), RegName(bits(last.alpha, 22, 2)));
     else if (trim && (k.prec & FSP_NOFC3) && !k.zfreeze) {
         // MSC_VGX_FINCLAMP=3: per part the side(s) the ranges leave open. Exact by the range proof (inputs in 0..1), so a draw of any blend keeps what it had
-        auto part = [&](const char* n, const char* sw, bool lo, bool hi, const char* ty) {
-            char b[96];
-            if (lo && hi) std::snprintf(b, sizeof b, "clamp(%s%s, 0.0, 1.0)", n, sw);
-            else if (lo) std::snprintf(b, sizeof b, "max(%s%s, %s(0.0))", n, sw, ty);
-            else if (hi) std::snprintf(b, sizeof b, "min(%s%s, %s(1.0))", n, sw, ty);
-            else std::snprintf(b, sizeof b, "%s%s", n, sw);
-            return std::string(b);
-        };
-        o("  vec4 fin = vec4(%s, %s);\n", part(RegName(bits(last.color, 22, 2)), ".rgb", ti.finC.lo, ti.finC.hi, "vec3").c_str(), part(RegName(bits(last.alpha, 22, 2)), ".a", ti.finA.lo, ti.finA.hi, "float").c_str());
+        o("  vec4 fin = vec4(%s, %s);\n", FinPart(RegName(bits(last.color, 22, 2)), ".rgb", ti.finC.lo, ti.finC.hi, "vec3").c_str(), FinPart(RegName(bits(last.alpha, 22, 2)), ".a", ti.finA.lo, ti.finA.hi, "float").c_str());
     }
     else if (trim && ((k.prec & FSP_NOFC) || ((k.pad & FSK_NOFC) && FinClampMode() == 1)) && !k.zfreeze) {
         // MSC_VGX_FINCLAMP: the part the ranges prove inside 0..1 is not clamped (colour and alpha apart)
@@ -1213,63 +1879,10 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
         o("  vec4 fin = vec4(%s%s.rgb%s, %s%s.a%s);\n", cIdle ? "" : "clamp(", cn, cIdle ? "" : ", 0.0, 1.0)", aIdle ? "" : "clamp(", an, aIdle ? "" : ", 0.0, 1.0)");
     }
     else o("  vec4 fin = clamp(vec4(%s.rgb, %s.a), 0.0, 1.0);\n", RegName(bits(last.color, 22, 2)), RegName(bits(last.alpha, 22, 2)));
-    if (k.alphaTestOn) {
-        char b0[96], b1[96], r0[32], r1[32];
-        std::snprintf(r0, sizeof r0, "u_tev[%d].x", V_MISC);
-        std::snprintf(r1, sizeof r1, "u_tev[%d].y", V_MISC);
-        const char* e0 = CompareExpr(k.alphaTest & 7, r0, b0, sizeof b0);
-        const char* e1 = CompareExpr((k.alphaTest >> 3) & 7, r1, b1, sizeof b1);
-        static const char* const kOp[4] = {"&&", "||", "!=", "=="};
-        const char* ThrTest = nullptr;   // MSC_VGX_TEV_CANON=2: the whole test as one comparison (see below)
-        if (trim) {
-            // (MSC_VGX_FS_TRIM: floor(x) against a whole number is x against that number, without the floor; only == and != need it)
-            auto ordered = [](uint32_t c, const char* ref, char* buf, size_t n, const char* have) -> const char* {
-                switch (c) {
-                case 1: std::snprintf(buf, n, "(ax < %s)", ref); break;
-                case 3: std::snprintf(buf, n, "(ax < %s + 1.0)", ref); break;
-                case 4: std::snprintf(buf, n, "(ax >= %s + 1.0)", ref); break;
-                case 6: std::snprintf(buf, n, "(ax >= %s)", ref); break;
-                default: return have;
-                }
-                return buf;
-            };
-            e0 = ordered(k.alphaTest & 7, r0, b0, sizeof b0, e0);
-            e1 = ordered((k.alphaTest >> 3) & 7, r1, b1, sizeof b1, e1);
-            const uint32_t c0 = k.alphaTest & 7, c1 = (k.alphaTest >> 3) & 7, aop = (k.alphaTest >> 6) & 3;
-            // MSC_VGX_TEV_CANON=2: tests that are lower bounds on the alpha (GREATER, GEQUAL, or ALWAYS beside one) are one comparison of fin.a against a threshold built from the
-            // references (uniform arithmetic: the compiler's once-per-draw program): `ax >= r + 1` is `fin.a >= (r + 0.5) / 255`. The same decision except for an alpha within float
-            // rounding of half a step of the reference; the colour is not touched.
-#ifdef VGX_TEV_CANON_BREAK2
-#define VGX_THR_HALF "0.0"   // (the second deliberate break of run_tev_canon_test.sh, BREAK=2: the threshold is half a step off, no colour changes, the discard decision does)
-#else
-#define VGX_THR_HALF "0.5"
-#endif
-            auto lowerD = [](uint32_t c) -> int { return c == 4 ? 1 : (c == 6 ? 0 : -1); };
-            const int d0 = lowerD(c0), d1 = lowerD(c1);
-            if (canonMode == 2 && aop <= 1 && d0 >= 0 && d1 >= 0) {
-                std::snprintf(b0, sizeof b0, "(fin.a >= (%s(%s + %s, %s + %s) - " VGX_THR_HALF ") * 0.00392156862745098)", aop == 0 ? "max" : "min", r0, d0 ? "1.0" : "0.0", r1, d1 ? "1.0" : "0.0");
-                ThrTest = b0;
-            } else if (canonMode == 2 && aop == 0 && ((d0 >= 0 && c1 == 7) || (d1 >= 0 && c0 == 7))) {
-                std::snprintf(b0, sizeof b0, "(fin.a >= (%s + %s - " VGX_THR_HALF ") * 0.00392156862745098)", d0 >= 0 ? r0 : r1, (d0 >= 0 ? d0 : d1) ? "1.0" : "0.0");
-                ThrTest = b0;
-            }
-            if (!ThrTest) o("  float ax = fin.a * 255.0 + 0.5;\n");
-            if (!ThrTest && (c0 == 2 || c0 == 5 || c1 == 2 || c1 == 5)) o("  float ai = floor(ax);\n");
-        } else
-        o("  float ai = floor(fin.a * 255.0 + 0.5);\n");
-        if (noDiscard) {
-            // (MSC_VGX_DISCARD_BLEND: the same test, kept for the output; the key's blend makes vec4(0.0) a no-op)
-#ifdef VGX_DISCARD_BLEND_BREAK
-            o("  bool vgx_ok = true;\n");   // (the deliberate break of run_discard_blend_test.sh: the test is lost)
-#else
-            if (ThrTest) o("  bool vgx_ok = %s;\n", ThrTest);
-            else o("  bool vgx_ok = %s %s %s;\n", e0, kOp[(k.alphaTest >> 6) & 3], e1);
-#endif
-        } else if (ThrTest) o("  if (!%s) discard;\n", ThrTest);
-        else
-        o("  if (!(%s %s %s)) discard;\n", e0, kOp[(k.alphaTest >> 6) & 3], e1);
     }
-    if (k.fog) {
+    if (k.alphaTestOn) EmitAlphaTest("fin.a");
+    } // (!atEarly)
+    if (k.fog && !noColor) {
         const int fsel = k.fog & 7;
         if (k.fog & FOG_LINEAR) {
             // MSC_VGX_FOGVTX: the draw's fog is a linear function of the eye-space depth (FogLinearOf in vgx_draw.cpp proves it for the draw's registers):
@@ -1302,7 +1915,7 @@ void GenerateFragmentShader(const FsKey& k, ShaderSource& src) {
     src.text = std::move(o.s);
     src.texMask = texMask;
     src.numTexGens = k.numTexGens;
-    src.nTev = static_cast<uint8_t>(FsTevCount(k));
+    src.nTev = static_cast<uint8_t>(nTev);
     src.zfVec = static_cast<uint8_t>(FsZFreezeVec(k));
     {
         const FsFacts f = AnalyzeFs(k);
@@ -1429,8 +2042,10 @@ void GenerateVertexShader(const VsKey& k, ShaderSource& src) {
     if (needTmi) o("attribute vec4 a_tmi0;\nattribute vec4 a_tmi1;\n");
     o("uniform mat4 u_proj;\n");
     const bool shortPal = k.perVtxPos == 2;
-    const int palPos = PalPosRows(k); // position rows of a short palette (the normal rows follow them)
-    if (needPal) o("uniform vec4 u_pal[%d];\n", shortPal ? 2 * palPos : kPalRowsFull);
+    const bool posOnlyPal = k.perVtxPos == 3 && !needNrm;
+    const int palPos = PalPosRows(k); // position rows of a short or pos-only palette
+    const int palTotal = posOnlyPal ? palPos : (shortPal ? 2 * palPos : kPalRowsFull);
+    if (needPal) o("uniform vec4 u_pal[%d];\n", palTotal);
     if (!k.perVtxPos) o("uniform vec4 u_mv[6];\n");
     if (needTm) o("uniform vec4 u_tm[%d];\n", k.numTexGens * 3);
     if (needPtm) o("uniform vec4 u_ptm[%d];\n", k.numTexGens * 3);
@@ -1465,11 +2080,11 @@ void GenerateVertexShader(const VsKey& k, ShaderSource& src) {
               " + a_bw.w * vec3(dot(u_bone[b3].xyz, a_nrm), dot(u_bone[b3 + 1].xyz, a_nrm), dot(u_bone[b3 + 2].xyz, a_nrm));\n");
     }
     if (k.perVtxPos) {
-        const bool nbPi = RowIndexClamped(o, "  ", "pi", "a_pos.w", shortPal ? palPos - 3 : 61);
+        const int maxPi = (shortPal || posOnlyPal) ? (palPos - 3) : 61;
+        const bool nbPi = RowIndexClamped(o, "  ", "pi", "a_pos.w", maxPi);
         if (!nbPi) {
             RowIndex(o, "  ", "pi", "a_pos.w");
-            if (shortPal) o("  if (pi > %d) pi = %d;\n", palPos - 3, palPos - 3);
-            else o("  if (pi > 61) pi = 61;\n");
+            o("  if (pi > %d) pi = %d;\n", maxPi, maxPi);
         }
         o("  vec3 eye = vec3(dot(u_pal[pi], p), dot(u_pal[pi + 1], p), dot(u_pal[pi + 2], p));\n");
         if (needNrm) {
@@ -1483,7 +2098,8 @@ void GenerateVertexShader(const VsKey& k, ShaderSource& src) {
         if (needNrm) o("  vec3 n = vec3(dot(u_mv[3].xyz, %s), dot(u_mv[4].xyz, %s), dot(u_mv[5].xyz, %s));\n", nrmV, nrmV, nrmV);
     }
     if (needNrm) {
-        if (VsNoBranchOn()) o(VGX_NOBRANCH_BREAK == 2 ? "  float nl = length(n);\n  n = n / (nl + step(nl, 1.0e-3));\n" : "  float nl = length(n);\n  n = n / (nl + step(nl, 0.0));\n");   // (nl is 0 or more: step(nl, 0.0) is 1 only for nl == 0, which divides by exactly 1)
+        if (VsNoBranchMode() >= 2) o("  float n2 = dot(n, n);\n  n *= inversesqrt(max(n2, 1.0e-12));\n");
+        else if (VsNoBranchOn()) o(VGX_NOBRANCH_BREAK == 2 ? "  float nl = length(n);\n  n = n / (nl + step(nl, 1.0e-3));\n" : "  float nl = length(n);\n  n = n / (nl + step(nl, 0.0));\n");   // (nl is 0 or more: step(nl, 0.0) is 1 only for nl == 0, which divides by exactly 1)
         else o("  float nl = length(n);\n  if (nl > 0.0) n = n / nl;\n");
     }
     o("  gl_Position = u_proj * vec4(eye, 1.0);\n");
@@ -1510,8 +2126,15 @@ void GenerateVertexShader(const VsKey& k, ShaderSource& src) {
                     if (!(c.lightMask & (1u << l))) continue;
                     const int b = 4 + l * 5; // pos, dir, col, cosatt, distatt
                     const bool one = (cosOne >> l) & 1, dOne = (distOne >> l) & 1;
-                    if (c.attn == 2 && ((farDir >> l) & 1)) o("    {\n      vec3 ld = u_lt[%d].xyz;\n      ld = ld / sqrt(dot(ld, ld));\n      float at = 1.0;\n", b);
-                    else
+                    if (c.attn == 2 && ((farDir >> l) & 1)) {
+                        if (VsNoBranchMode() >= 2) o("    {\n      vec3 ld = u_lt[%d].xyz;\n      ld *= inversesqrt(max(dot(ld, ld), 1.0e-12));\n      float at = 1.0;\n", b);
+                        else o("    {\n      vec3 ld = u_lt[%d].xyz;\n      ld = ld / sqrt(dot(ld, ld));\n      float at = 1.0;\n", b);
+                    } else if (VsNoBranchMode() >= 2 && VsNoBranchLightOn()) {
+                        if (c.attn == 2 && !dOne)
+                            o("    {\n      vec3 ld = u_lt[%d].xyz - eye;\n      float d2 = dot(ld, ld);\n      float invd = inversesqrt(max(d2, 1.0e-12));\n      ld *= invd;\n      float d1 = d2 * invd;\n      float at = 1.0;\n", b);
+                        else
+                            o("    {\n      vec3 ld = u_lt[%d].xyz - eye;\n      float d2 = dot(ld, ld);\n      ld *= inversesqrt(max(d2, 1.0e-12));\n      float at = 1.0;\n", b);
+                    } else
                     o("    {\n      vec3 ld = u_lt[%d].xyz - eye;\n      float d2 = dot(ld, ld);\n      float d1 = sqrt(d2);\n"
                       "%s      float at = 1.0;\n", b, VsNoBranchLightOn() ? (VGX_NOBRANCH_BREAK == 3 ? "      ld = ld / d1;\n" : "      ld = ld / (d1 + step(d1, 0.0));\n") : "      if (d1 > 0.0) ld = ld / d1;\n");
                     if (c.attn == 2 && one && dOne) {
@@ -1582,7 +2205,8 @@ void GenerateVertexShader(const VsKey& k, ShaderSource& src) {
         }
         if (t.post) {
             if (t.post == 2) {
-                if (VsNoBranchOn()) o("    float tl = length(tc);\n    tc = tc / (tl + step(tl, 0.0));\n");
+                if (VsNoBranchMode() >= 2) o("    float t2 = dot(tc, tc);\n    tc *= inversesqrt(max(t2, 1.0e-12));\n");
+                else if (VsNoBranchOn()) o("    float tl = length(tc);\n    tc = tc / (tl + step(tl, 0.0));\n");
                 else o("    float tl = length(tc);\n    if (tl > 0.0) tc = tc / tl;\n");
             }
             o("    vec4 q = vec4(tc, 1.0);\n    tc = vec3(dot(u_ptm[%d], q), dot(u_ptm[%d], q), dot(u_ptm[%d], q));\n", i * 3, i * 3 + 1, i * 3 + 2);
@@ -1599,7 +2223,7 @@ void GenerateVertexShader(const VsKey& k, ShaderSource& src) {
     src.nMv = k.perVtxPos ? 0 : 6;
     src.nTm = needTm ? static_cast<uint8_t>(k.numTexGens * 3) : 0;
     src.nPtm = needPtm ? static_cast<uint8_t>(k.numTexGens * 3) : 0;
-    src.nPal = needPal ? static_cast<uint8_t>(shortPal ? 2 * palPos : kPalRowsFull) : 0;
+    src.nPal = needPal ? static_cast<uint8_t>(palTotal) : 0;
     src.nLt = static_cast<uint8_t>(4 + (maxLight + 1) * 5);
     src.nBone = skin ? static_cast<uint8_t>(SkinBones(k.chan[0].skin) * 3u) : 0;
     src.cZero = VsZeroFacts(k);

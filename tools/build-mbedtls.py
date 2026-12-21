@@ -3,10 +3,10 @@
 
     python3 tools/build-mbedtls.py [--target vita|host32|both] [--work DIR] [--fetch-only] [--rebuild]
 
-Pins and exact cleanup backport: dependencies/lock.json, "network_dependencies". Recipe: dependencies/Makefile.mbedtls
+Pins and optional patches: dependencies/lock.json, "network_dependencies". Recipe: dependencies/Makefile.mbedtls
 (client-only profile dependencies/mbedtls/np_user_config.h). Output, under DIR (default build/dependencies):
     sources/Mbed-TLS_mbedtls/            the pinned checkout (never reset or modified)
-    overlays/Mbed-TLS_mbedtls/<hash>/    verified one-file TLS 1.3 cleanup overlay
+    overlays/Mbed-TLS_mbedtls/<hash>/    verified one-file overlay (created only when lock.json lists a patch)
     mbedtls/<target>/include, lib        the private prefix; pass it to the game build as NP_MBEDTLS=<that path>
     mbedtls/<target>/build-inputs.json   immutable prefix build identity (different inputs require a NEW work root)
     mbedtls/<target>/build-receipt.json  patch, source, tools, flags, .d/object/input and library hashes
@@ -51,9 +51,13 @@ def reject_symlinks(path):
 
 def checked_patch(row):
     patches = row.get("patches", [])
+    if not isinstance(patches, list):
+        raise ValueError("TLS patches entry must be a list")
+    if not patches:
+        return None
     fields = {"path", "sha256", "upstream_commit", "source", "before_sha256", "after_sha256"}
-    if len(patches) != 1 or set(patches[0]) != fields:
-        raise ValueError("Exactly one complete TLS 1.3 cleanup patch descriptor is required")
+    if len(patches) != 1 or not isinstance(patches[0], dict) or set(patches[0]) != fields:
+        raise ValueError("At most one complete TLS 1.3 cleanup patch descriptor is supported")
     patch = patches[0]
     relative = Path(patch["path"])
     if (relative.is_absolute() or ".." in relative.parts or
@@ -80,6 +84,10 @@ def verify_overlay(directory, patch):
 
 def prepare_overlay(source, destination, row):
     patch = checked_patch(row)
+    if patch is None:
+        reject_symlinks(source)
+        reject_symlinks(source / "library/ssl_tls13_keys.c")
+        return None, []
     original = source / patch["source"]
     patch_file = ROOT / patch["path"]
     for path in (source, original, patch_file, destination):
@@ -202,13 +210,14 @@ def collect_compile_inputs(source, prefix, overlay):
         if not separator or Path(target.strip()) != objects[stem]:
             raise ValueError("Unexpected TLS depfile target")
         dependencies = shlex.split(prerequisites)
-        expected_source = overlay / "library/ssl_tls13_keys.c" if stem == "ssl_tls13_keys" else source / ("library/" + stem + ".c")
+        expected_source = (overlay / "library/ssl_tls13_keys.c") if overlay is not None and stem == "ssl_tls13_keys" else source / ("library/" + stem + ".c")
         if str(expected_source) not in dependencies:
             raise ValueError("TLS object does not name its expected source input")
+        roots = (("source", source), ("prefix", prefix)) + ((("overlay", overlay),) if overlay is not None else ())
         for name in dependencies:
             path = Path(name)
             reject_symlinks(path)
-            for label, base in (("source", source), ("prefix", prefix), ("overlay", overlay)):
+            for label, base in roots:
                 try:
                     relative = path.relative_to(base)
                 except ValueError:
@@ -237,16 +246,19 @@ def build_identity(source, prefix, overlay, row, target, sdk, proofs):
     env = dict(os.environ, VITASDK=str(sdk), LC_ALL="C")
     for key in ("MAKEFLAGS", "MFLAGS", "MAKELEVEL"):
         env.pop(key, None)
+    tls13_src = (overlay / "library/ssl_tls13_keys.c") if overlay is not None else (source / "library/ssl_tls13_keys.c")
     command = ["make", "-f", str(ROOT / row["recipe"]), "-j2", "SRC=" + str(source),
                "OUT=" + str(prefix), "TARGET=" + target,
-               "TLS13_KEYS_SRC=" + str(overlay / "library/ssl_tls13_keys.c")]
+               "TLS13_KEYS_SRC=" + str(tls13_src)]
     config = subprocess.check_output(command + ["--silent", "print-build-config"], cwd=ROOT, env=env)
     parts = config.decode("utf-8").split("\0")
     if len(parts) != 4 or parts[-1] or not all(parts[:3]):
         raise ValueError("Unexpected TLS recipe build configuration")
     cc, ar, flags, _ = parts
-    for original, normalized in ((overlay, "@OVERLAY@"), (source, "@SOURCE@"),
-                                 (prefix, "@PREFIX@"), (ROOT, "@PROJECT@")):
+    replacements = [(source, "@SOURCE@"), (prefix, "@PREFIX@"), (ROOT, "@PROJECT@")]
+    if overlay is not None:
+        replacements.insert(0, (overlay, "@OVERLAY@"))
+    for original, normalized in replacements:
         flags = flags.replace(str(original), normalized)
     identity = {"schema_version": 2, "dependency": row, "target": target,
                 "profile_sha256": sha256(ROOT / row["profile"]),
@@ -309,7 +321,8 @@ def main():
         if "vita" in targets and not (sdk / "bin/arm-vita-eabi-gcc").is_file():
             raise ValueError("Set VITASDK to your Linux VitaSDK directory")
         patch = checked_patch(row)
-        overlay, proofs = prepare_overlay(source, work / "overlays" / row["name"] / patch["sha256"], row)
+        overlay_dest = (work / "overlays" / row["name"] / patch["sha256"]) if patch is not None else None
+        overlay, proofs = prepare_overlay(source, overlay_dest, row)
         for target in targets:
             prefix = work / "mbedtls" / target
             build_target(source, prefix, overlay, row, target, sdk, proofs, args.rebuild)

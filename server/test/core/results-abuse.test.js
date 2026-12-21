@@ -2,6 +2,7 @@
 import { describe, it, expect } from 'vitest';
 import { makeServer, signUp, startMatch } from '../helpers.js';
 import { loadConfig } from '../../src/core/config.js';
+import { createApp } from '../../src/core/app.js';
 
 const adm = { authorization: 'Bearer test-admin-token-0123456789' };
 const res = (s, id, token, o) => s.call('POST', `/v1/matches/${id}/result`, { result: 0, score0: 3, score1: 1, checksum: 'deadbeefcafe0001', ...o }, token);
@@ -300,5 +301,272 @@ describe('finding 6: the loser cannot dodge the loss', () => {
     expect((await flags(s, 'dodger'))).toHaveLength(1);
     expect(allowance(s, b.pid)).toBe(0);
     expect((await me(s, b)).rating).toBe(1000);
+  });
+});
+
+describe('SRV-1: early forged result cannot turn an active opponent into a leaver', () => {
+  it('forged result:3 1 s after kickoff while honest victim polls for 130 s -> deferred so victim finishes and only cheater is blamed', async () => {
+    const s = makeServer({ MIN_MATCH_SEC: '60' });
+    const cheater = await signUp(s, 'Cheat1');
+    const victim = await signUp(s, 'Vic11');
+    const { matchId, code } = await ranked(s, cheater, victim);
+    s.advance(1_000);
+    const early = await res(s, matchId, cheater.token, { result: 3, score0: 0, score1: 0, checksum: '00000000' });
+    expect(early.status).toBe(200);
+    expect(early.data.status).toBe('awaiting_peer');
+    // Victim keeps playing and polling the room every 10 s for 130 s (past the 120 s result window)
+    for (let i = 0; i < 13; i++) {
+      s.advance(10_000);
+      const p = await s.call('GET', `/v1/rooms/${code}`, undefined, victim.token);
+      expect(p.status).toBe(200);
+    }
+    const mid = (await s.call('GET', `/v1/matches/${matchId}`, undefined, victim.token)).data;
+    expect(mid).toMatchObject({ status: 'awaiting_peer', final: false, leaverSlot: null });
+    // Victim finishes the match and submits honest result:0 -> no_contest blaming ONLY cheater (slot 0)
+    s.advance(20_000);
+    const vView = (await res(s, matchId, victim.token, { result: 0, score0: 1, score1: 3 })).data;
+    expect(vView).toMatchObject({ status: 'no_contest', final: true, leaverSlot: null, credit: null, penalty: null });
+    const pCheat = await me(s, cheater);
+    const pVic = await me(s, victim);
+    expect(pVic).toMatchObject({ wins: 0, losses: 0, abandons: 0, rating: 1000, cooldownUntilMs: 0 });
+    expect(pCheat).toMatchObject({ wins: 0, losses: 0, rating: 1000 });
+    expect(allowance(s, victim.pid)).toBe(5); // victim keeps restore, never punished
+    // Cheater (slot 0) is blamed (bit 1); victim (slot 1) is not blamed (bit 2)
+    const row = s.store.sql.exec('SELECT blame FROM matches WHERE match_id = ?', matchId).toArray()[0];
+    expect(row.blame).toBe(1);
+  });
+
+  it('SRV-1a: attacker calls POST /leave at T=1s + submits result:3 -> room stays open for victim, victim is not abandoned at T=130s and can submit honest result', async () => {
+    const s = makeServer({ MIN_MATCH_SEC: '60' });
+    const attacker = await signUp(s, 'AtkL1');
+    const victim = await signUp(s, 'VicL2');
+    const { matchId, code } = await ranked(s, attacker, victim);
+    s.advance(1_000);
+    expect((await s.call('POST', `/v1/rooms/${code}/leave`, undefined, attacker.token)).status).toBe(200);
+    expect((await res(s, matchId, attacker.token, { result: 3, score0: 0, score1: 0, checksum: '00000000' })).status).toBe(200);
+    // Room stays started for Victim so Victim's HttpSignal keeps polling past the 120 s result window
+    for (let i = 0; i < 13; i++) {
+      s.advance(10_000);
+      const p = await s.call('GET', `/v1/rooms/${code}`, undefined, victim.token);
+      expect(p.status).toBe(200);
+      expect(p.data.state).toBe('started');
+    }
+    const mid = (await s.call('GET', `/v1/matches/${matchId}`, undefined, victim.token)).data;
+    expect(mid).toMatchObject({ status: 'awaiting_peer', final: false, leaverSlot: null });
+    s.advance(20_000);
+    const end = (await res(s, matchId, victim.token, { result: 0, score0: 0, score1: 2 })).data;
+    expect(end).toMatchObject({ status: 'no_contest', final: true, leaverSlot: null });
+    expect((await me(s, victim))).toMatchObject({ wins: 0, losses: 0, abandons: 0, rating: 1000 });
+    expect((await me(s, attacker))).toMatchObject({ wins: 0, losses: 0, rating: 1000 });
+    expect(s.store.sql.exec('SELECT blame FROM matches WHERE match_id = ?', matchId).toArray()[0].blame).toBe(1);
+    // Settling the match closes the room cleanly
+    expect((await s.call('GET', `/v1/rooms/${code}`, undefined, victim.token)).data.state).toBe('closed');
+  });
+
+  it('SRV-1b: cheater cuts UDP + keeps polling HTTP while honest victim submits result:3 -> settles no_contest blaming both (victim not framed as sole dodger)', async () => {
+    const s = makeServer({ MIN_MATCH_SEC: '60', DODGE_MIN_SAMPLE: '1', DODGE_RATE_PCT: '1' });
+    const victim = await signUp(s, 'HonV1');
+    const cheater = await signUp(s, 'CutU2');
+    const { matchId, code } = await ranked(s, victim, cheater);
+    s.advance(60_000);
+    expect((await res(s, matchId, victim.token, { result: 3, score0: 2, score1: 0, checksum: '00000000' })).status).toBe(200);
+    // Cheater withholds /result while polling the room past deferEnd (240 s after submission)
+    for (let i = 0; i < 25; i++) {
+      s.advance(10_000);
+      await s.call('GET', `/v1/rooms/${code}`, undefined, cheater.token);
+    }
+    const fin = (await s.call('GET', `/v1/matches/${matchId}`, undefined, victim.token)).data;
+    expect(fin).toMatchObject({ status: 'no_contest', final: true, leaverSlot: null });
+    // Both slots blamed (bitmask 3): cheater cannot stay clean while framing honest victim as sole dodger
+    const row = s.store.sql.exec('SELECT blame FROM matches WHERE match_id = ?', matchId).toArray()[0];
+    expect(row.blame).toBe(3);
+    expect((await me(s, victim)).abandons).toBe(0);
+    expect((await me(s, cheater)).wins).toBe(0);
+  });
+
+  it('SRV-1c: malicious loser withholds /result while polling HTTP after honest winner submits result:0 -> bounded deferral with zero extra writes, then abandoned blaming loser', async () => {
+    const s = makeServer({ MIN_MATCH_SEC: '60' });
+    const winner = await signUp(s, 'WinH1');
+    const loser = await signUp(s, 'LosM2');
+    const { matchId, code } = await ranked(s, winner, loser);
+    s.advance(180_000);
+    expect((await res(s, matchId, winner.token, { result: 0, score0: 4, score1: 1 })).status).toBe(200);
+    let rewrites = 0;
+    const realExec = s.store.sql.exec.bind(s.store.sql);
+    s.store.sql.exec = (q, ...b) => {
+      if (/UPDATE\s+matches\s+SET\s+first_result_ms/i.test(q)) rewrites++;
+      return realExec(q, ...b);
+    };
+    // Loser polls HTTP every 10 s for 130 s -> still awaiting_peer at T+130s, ZERO first_result_ms rewrites
+    for (let i = 0; i < 13; i++) {
+      s.advance(10_000);
+      await s.call('GET', `/v1/rooms/${code}`, undefined, loser.token);
+      await s.call('GET', `/v1/matches/${matchId}`, undefined, winner.token);
+    }
+    expect(rewrites).toBe(0);
+    expect((await s.call('GET', `/v1/matches/${matchId}`, undefined, winner.token)).data.status).toBe('awaiting_peer');
+    // Continue polling past bounded deferEnd (240 s after winner's submission -> T+250s total, well below 90 min MAX_MATCH_SEC)
+    for (let i = 0; i < 12; i++) {
+      s.advance(10_000);
+      await s.call('GET', `/v1/rooms/${code}`, undefined, loser.token);
+    }
+    expect(rewrites).toBe(0);
+    const fin = (await s.call('GET', `/v1/matches/${matchId}`, undefined, winner.token)).data;
+    expect(fin).toMatchObject({ status: 'abandoned', final: true, leaverSlot: 1 });
+    expect((await me(s, loser))).toMatchObject({ losses: 1, abandons: 1 });
+    expect((await me(s, winner)).wins).toBe(1);
+  });
+
+  it('early forged result:0 at MIN_MATCH_SEC while honest victim keeps polling defers so victim finishes and disputes it', async () => {
+    const s = makeServer({ MIN_MATCH_SEC: '60' });
+    const cheater = await signUp(s, 'Cheat2');
+    const victim = await signUp(s, 'Vic22');
+    const { matchId, code } = await ranked(s, cheater, victim);
+    s.advance(60_000);
+    expect((await res(s, matchId, cheater.token, { result: 0, score0: 9, score1: 0 })).status).toBe(200);
+    // Victim keeps polling the room past 120 s (130 s elapsed since cheater's report)
+    for (let i = 0; i < 13; i++) {
+      s.advance(10_000);
+      await s.call('GET', `/v1/rooms/${code}`, undefined, victim.token);
+    }
+    const mid = (await s.call('GET', `/v1/matches/${matchId}`, undefined, victim.token)).data;
+    expect(mid.status).toBe('awaiting_peer'); // deferred, NOT abandoned!
+    expect(mid.final).toBe(false);
+    // Victim finishes the real match 20 s later and posts honest score 1-3
+    s.advance(20_000);
+    const end = await res(s, matchId, victim.token, { result: 0, score0: 1, score1: 3 });
+    expect(end.status).toBe(200);
+    expect(end.data.status).toBe('disputed');
+    expect((await me(s, victim)).abandons).toBe(0);
+    expect((await me(s, cheater)).wins).toBe(0);
+  });
+
+  it('a genuine abandon still settles abandoned: the leaver stops polling, the stayer reports result:3 and keeps polling', async () => {
+    const s = makeServer({ MIN_MATCH_SEC: '60' });
+    const stayer = await signUp(s, 'Stay1');
+    const leaver = await signUp(s, 'Gone2');
+    const { matchId, code } = await ranked(s, stayer, leaver);
+    // both play 3 minutes, the leaver's last room poll is at 180 s, then it vanishes (power off / quit without leaving)
+    for (let i = 0; i < 6; i++) {
+      s.advance(30_000);
+      await s.call('GET', `/v1/rooms/${code}`, undefined, stayer.token);
+      await s.call('GET', `/v1/rooms/${code}`, undefined, leaver.token);
+    }
+    s.advance(20_000); // the stayer's link times out
+    expect((await res(s, matchId, stayer.token, { result: 3, score0: 1, score1: 0 })).data.status).toBe('awaiting_peer');
+    for (let i = 0; i < 13; i++) {
+      s.advance(10_000);
+      await s.call('GET', `/v1/rooms/${code}`, undefined, stayer.token);
+    }
+    const v = (await s.call('GET', `/v1/matches/${matchId}`, undefined, stayer.token)).data;
+    expect(v).toMatchObject({ status: 'abandoned', final: true, leaverSlot: 1 });
+    expect((await me(s, leaver))).toMatchObject({ losses: 1, abandons: 1 });
+    expect((await me(s, stayer)).wins).toBe(1);
+  });
+
+  it('SRV-1 over_budget guard: when daily budget is over (blocking room polls), !peerPresent does not immediately brand opponent a leaver', async () => {
+    const s = makeServer({ MIN_MATCH_SEC: '60', DAILY_REQUEST_BUDGET: '25' });
+    const cheater = await signUp(s, 'BudC1');
+    const victim = await signUp(s, 'BudV2');
+    const { matchId, code } = await ranked(s, cheater, victim);
+    // Exhaust daily budget so GET /v1/rooms/:code returns 503 over_budget
+    for (let i = 0; i < 30; i++) await s.call('GET', '/v1/info');
+    expect((await s.call('GET', `/v1/rooms/${code}`, undefined, victim.token)).status).toBe(503);
+    s.advance(1_000);
+    // POST /result is exempt from budget
+    expect((await res(s, matchId, cheater.token, { result: 3, score0: 0, score1: 0, checksum: '00000000' })).status).toBe(200);
+    // Advance 130 s without any room polls (blocked by budget) -> must still defer rather than immediately settling abandoned!
+    s.advance(130_000);
+    s.app.sweep();
+    const row = s.store.sql.exec('SELECT status, resolved_ms FROM matches WHERE match_id = ?', matchId).toArray()[0];
+    expect(row.status).toBe('awaiting_peer');
+    expect(row.resolved_ms).toBeNull();
+    // Victim submits honest result:0 -> no_contest, victim not abandoned
+    const fin = await res(s, matchId, victim.token, { result: 0, score0: 1, score1: 3 });
+    expect(fin.status).toBe(200);
+    expect(fin.data.status).toBe('no_contest');
+  });
+
+  it('Carbon #6A-1: honest player who calls /leave on an unresolved started ranked room can re-queue and create invite rooms immediately (even after DO restart)', async () => {
+    const s = makeServer({ MIN_MATCH_SEC: '60', RESULT_WINDOW_SEC: '120', LINK_LOST_SEC: '60' });
+    const a = await signUp(s, 'RequeueA1');
+    const b = await signUp(s, 'RequeueB2');
+    const { code } = await ranked(s, a, b);
+    expect((await s.call('POST', `/v1/rooms/${code}/leave`, {}, a.token)).status).toBe(200);
+    // Player A must NOT be locked out with 409 in_ranked_match when re-queuing or creating an invite room
+    const q = await s.call('POST', '/v1/ranked/queue', { mode: 'quick' }, a.token);
+    expect(q.status).toBe(200);
+    expect(q.data.status).toBe('queued');
+    await s.call('DELETE', '/v1/ranked/queue', undefined, a.token);
+    const cr = await s.call('POST', '/v1/rooms', {}, a.token);
+    expect(cr.status).toBe(200);
+    expect(cr.data.code).toBeTruthy();
+
+    // Simulate a Durable Object restart (fresh App on the same SQLite DB): persisted host_left/join_left must survive
+    const app2 = createApp({ sql: s.store.sql, tx: s.store.tx, env: s.env, now: () => s.clock.now });
+    const call2 = async (method, path, body, token) => {
+      const headers = { 'cf-connecting-ip': '203.0.113.55', authorization: `Bearer ${token}`, ...(body ? { 'content-type': 'application/json' } : {}) };
+      const r = await app2.handle(new Request(`https://test.invalid${path}`, { method, headers, ...(body ? { body: JSON.stringify(body) } : {}) }));
+      return { status: r.status, data: JSON.parse(await r.text()) };
+    };
+    const qAfterRestart = await call2('POST', '/v1/ranked/queue', { mode: 'quick' }, a.token);
+    expect(qAfterRestart.status).toBe(200);
+    expect(qAfterRestart.data.status).toBe('queued');
+    await call2('DELETE', '/v1/ranked/queue', undefined, a.token);
+    const crAfterRestart = await call2('POST', '/v1/rooms', {}, a.token);
+    expect(crAfterRestart.status).toBe(200);
+    // Staying peer B still sees A as peer.link === 'lost' after DO restart, and leaving closes the room
+    const roomB = await call2('GET', `/v1/rooms/${code}`, undefined, b.token);
+    expect(roomB.status).toBe(200);
+    expect(roomB.data.state).toBe('started');
+    expect(roomB.data.peer.link).toBe('lost');
+    expect((await call2('POST', `/v1/rooms/${code}/leave`, {}, b.token)).status).toBe(200);
+    expect((await call2('GET', `/v1/rooms/${code}`, undefined, b.token)).data.state).toBe('closed');
+  });
+
+  it('SRV-1 Bo3 window: forged result at minute 12 while honest opponent is still active defers past resultWindowMs so victim can finish', async () => {
+    const s = makeServer({ MIN_MATCH_SEC: '60' });
+    const cheater = await signUp(s, 'Bo3Cheat1');
+    const victim = await signUp(s, 'Bo3Vic2');
+    const { matchId, code } = await ranked(s, cheater, victim);
+    // Play a 12-minute Best-of-3 series so far (past the old 10-minute cap, well within the 30-minute Bo3 cap)
+    for (let i = 0; i < 24; i++) {
+      s.advance(30_000);
+      await s.call('GET', `/v1/rooms/${code}`, undefined, cheater.token);
+      await s.call('GET', `/v1/rooms/${code}`, undefined, victim.token);
+    }
+    // Minute 12: cheater submits a forged early result:0 while victim is still playing Game 3
+    expect((await res(s, matchId, cheater.token, { result: 0, score0: 9, score1: 0 })).status).toBe(200);
+    // Victim keeps polling every 10 s for 130 s (past 120 s resultWindowMs -> minute 14:10)
+    for (let i = 0; i < 13; i++) {
+      s.advance(10_000);
+      await s.call('GET', `/v1/rooms/${code}`, undefined, victim.token);
+    }
+    const mid = (await s.call('GET', `/v1/matches/${matchId}`, undefined, victim.token)).data;
+    expect(mid).toMatchObject({ status: 'awaiting_peer', final: false, leaverSlot: null });
+    // Victim finishes Game 3 20 s later and submits honest result -> disputed, victim NOT abandoned
+    s.advance(20_000);
+    const fin = (await res(s, matchId, victim.token, { result: 0, score0: 1, score1: 3 })).data;
+    expect(fin).toMatchObject({ status: 'disputed', final: true, leaverSlot: null });
+    expect((await me(s, victim)).abandons).toBe(0);
+    expect((await me(s, cheater)).wins).toBe(0);
+  });
+});
+
+describe('SRV-7: disputed and no_contest matches count toward RATED_PER_PAIR_DAY', () => {
+  it('a pair reaching RATED_PER_PAIR_DAY via disputed/no_contest matches is no longer paired that UTC day', async () => {
+    const s = makeServer({ RATED_PER_PAIR_DAY: '2', ONE_OPP_MIN_WINS: '100', QUEUE_BASE_WINDOW: '1000' });
+    const a = await signUp(s, 'CapA1');
+    const b = await signUp(s, 'CapB2');
+    // 1st: disputed
+    const m1 = await playOut(s, a, b, { a: { score0: 3, score1: 0 }, b: { score0: 0, score1: 3 } });
+    expect(m1.last.data.status).toBe('disputed');
+    // 2nd: no_contest (desync claim)
+    const m2 = await playOut(s, a, b, { b: { result: 2, score0: 0, score1: 0 } });
+    expect(m2.last.data.status).toBe('no_contest');
+    // 3rd attempt same day: pair cap reached -> matchmaker refuses to pair them
+    await s.call('POST', '/v1/ranked/queue', undefined, a.token);
+    const qb = await s.call('POST', '/v1/ranked/queue', undefined, b.token);
+    expect(qb.data.status).toBe('queued');
   });
 });

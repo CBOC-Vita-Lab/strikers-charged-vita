@@ -23,7 +23,7 @@ import { createUsageReader } from './turn_usage.js';
 import * as guess from './guess.js';
 import * as admin from './admin.js';
 import * as reports from './reports.js';
-import { liveStats } from './live.js';
+import { liveStats, normalizeQueueBuild } from './live.js';
 import { archiveSeasons } from './archive.js';
 import { createBudget, classify, refusedAt, overBudget } from './budget.js';
 import { createHolds } from './hold.js';
@@ -51,11 +51,11 @@ export function createApp(deps) {
   const regSeen = deps.regSeen || new Map(); // ipk -> registration times of the last 24 h (pow.js bitsFor), memory only
   const tx = deps.tx;
   // held polls (hold.js): what changed in this request, so the right waiters wake at its end
-  const dirty = { rooms: new Set(), roomsAll: false, queue: new Set(), friends: new Set() };
+  const dirty = { rooms: new Set(), roomsAll: false, queue: new Set(), queueAll: false, friends: new Set() };
   const seen = deps.seen || new Map(); // pid -> ms of the last authenticated request (friends presence; memory only, a restart shows everyone offline for a minute)
   const holds = createHolds({ timers: deps.timers, onPark: deps.onHoldPark, onResume: deps.onHoldResume });
   const holding = new Map(); // `${room code}:${slot}` -> held polls open: a member with a held poll open is present
-  const holdingQueue = new Set(); // pids with a held queue poll open
+  const holdingQueue = new Map(); // pid -> held queue polls open (ref-counted like `holding`, SRV-11)
   const ROOM_SQL = /^\s*(?:UPDATE|INSERT(?: OR \w+)? INTO|DELETE FROM)\s+rooms\b/i;
   const QUEUE_PAIR_SQL = /^\s*UPDATE\s+queue\s+SET\s+status\s*=\s*'matched'/i;
   const LIVE_TOUCH_SQL = /^\s*(?:UPDATE|INSERT(?: OR \w+)? INTO|DELETE FROM)\s+(?:rooms|queue|matches)\b/i;
@@ -71,14 +71,21 @@ export function createApp(deps) {
     }
   }
   function flushDirty() {
-    if (dirty.roomsAll) holds.wakePrefix('room:');
-    else for (const code of dirty.rooms) holds.wake(`room:${code}`);
-    for (const pid of dirty.queue) holds.wake(`queue:${pid}`);
-    for (const pid of dirty.friends) holds.wake(`friends:${pid}`);
+    const roomsAll = dirty.roomsAll;
+    const roomsList = [...dirty.rooms];
+    const queueAll = dirty.queueAll;
+    const queueList = [...dirty.queue];
+    const friendsList = [...dirty.friends];
     dirty.friends.clear();
     dirty.rooms.clear();
     dirty.roomsAll = false;
     dirty.queue.clear();
+    dirty.queueAll = false;
+    if (roomsAll) holds.wakePrefix('room:');
+    else for (const code of roomsList) holds.wake(`room:${code}`);
+    if (queueAll) holds.wakePrefix('queue:');
+    else for (const pid of queueList) holds.wake(`queue:${pid}`);
+    for (const pid of friendsList) holds.wake(`friends:${pid}`);
   }
   // every statement goes through here, so every write path is counted: the cursor's `rowsWritten` (the platform's own figure, index rows
   // included) feeds the budget's rows-written estimate (budget.js). A statement that writes through RETURNING comes in by all / get.
@@ -120,13 +127,16 @@ export function createApp(deps) {
   };
 
   function ctxFor(now) {
+    const lv = budget.level(now);
     return {
-      refuseNew: () => refusedAt(budget.level(now), 'new'),
-      overBudget: () => overBudget(budget.level(now), now),
+      budgetLevel: lv,
+      refuseNew: () => refusedAt(lv, 'new'),
+      overBudget: () => overBudget(lv, now),
       log: deps.log || ((line) => console.log(line)),
       db, tx, now, cfg, turn: turnProvider, turnUsage, presence, seen, powUsed, regSeen, holding, holdingQueue, fill, pruneState: state, liveCache,
       limit: (key, cap, sec) => limit(null, key, cap, sec, now),
       friendTouch: (...pids) => { for (const pid of pids) dirty.friends.add(pid); },
+      wakeQueue: () => { dirty.queueAll = true; },
       budgetSummary: () => ({ ...budget.summary(now), holdsOpen: holds.parked() }),
       killSwitches: () => loadSettings().kill,
       invalidateSettings: () => { settings = null; },
@@ -259,7 +269,7 @@ export function createApp(deps) {
       resultWindowSec: cfg.matches.resultWindowMs / 1000,
       app: { min: cfg.minApp || null, latest: cfg.latestApp || null },
       link: { pingAfterSec: cfg.rooms.quietMs / 1000, lostAfterSec: cfg.rooms.lostMs / 1000, queueDropSec: cfg.queue.staleMs / 1000, joinAckSec: cfg.rooms.ackMs / 1000, natLifeSec: cfg.rooms.natLifeMs / 1000 },
-      live: liveStats(c, { build: r && r.build ? r.build : '', includeOtherBuild: true }),
+      live: liveStats(c, { build: r && r.build ? normalizeQueueBuild(r.build) : '', includeOtherBuild: true }),
       servers: cfg.serverList,
     };
   }
@@ -345,6 +355,7 @@ export function createApp(deps) {
 
   async function handle(request) {
     let now = clock();
+    budget.activeStart(now);
     try {
       const url = new URL(request.url);
       if (cfg.allowTestClock && request.headers.get('x-test-time')) now = Number(request.headers.get('x-test-time'));
@@ -445,9 +456,17 @@ export function createApp(deps) {
       } else {
         result = await route.handler(c, rq);
       }
+      let held = false;
       if (o.hold && result && typeof result === 'object' && !(result instanceof Response)) {
         const waitSec = parseWait(query.get('wait'));
-        if (waitSec > 0 && cfg.hold.maxMs > 0) result = await holdPoll(o.hold, route, rq, result, Math.min(waitSec * 1000, cfg.hold.maxMs));
+        if (waitSec > 0 && cfg.hold.maxMs > 0) {
+          held = true;
+          result = await holdPoll(o.hold, route, rq, result, Math.min(waitSec * 1000, cfg.hold.maxMs), request.signal);
+        }
+      }
+      // NET-3: include anonymous live counts on GET /v1/friends answers so hub clients do not need extra /v1/info polls.
+      if (o.hold === 'friends' && result && typeof result === 'object' && !(result instanceof Response)) {
+        result.live = liveStats(held ? ctxFor(clock()) : c, { build: rq.build ? normalizeQueueBuild(rq.build) : '', includeOtherBuild: true });
       }
       if (o.pace && result && typeof result === 'object' && !(result instanceof Response)) {
         const scale = budget.pollScale(clock());
@@ -467,7 +486,11 @@ export function createApp(deps) {
       if (cfg.latestApp) internal.extra.latestVersion = cfg.latestApp; // like every other error answer (the Worker adds it at the edge)
       return budgetHeader(errorResponse(internal));
     } finally {
-      flushDirty();
+      try {
+        flushDirty();
+      } finally {
+        budget.activeEnd(clock());
+      }
     }
   }
 
@@ -511,7 +534,7 @@ export function createApp(deps) {
    * `queued` wait here, inside the object, until something wakes them (a write to that room, a pairing) or `waitMs` is up, then answer with the
    * handler's fresh result. `heldMs` in the answer says the service held (a client that sees it can ask again at once; an old server never sends it).
    */
-  async function holdPoll(kind, route, rq, first, waitMs) {
+  async function holdPoll(kind, route, rq, first, waitMs, signal) {
     const started = clock();
     const finish = (res) => { res.heldMs = Math.max(0, clock() - started); return res; };
     if (kind === 'friends') {
@@ -520,10 +543,12 @@ export function createApp(deps) {
       const since = rq.query.get('v');
       let res = first;
       for (;;) {
+        if (signal && signal.aborted) break;
         const t = clock();
         const left = started + waitMs - t;
         if (left <= 0) break;
-        await holds.wait(`friends:${pid}`, left);
+        const why = await holds.wait(`friends:${pid}`, left, signal);
+        if (why === 'abort' || (signal && signal.aborted)) break;
         res = route.handler(ctxFor(clock()), rq);
         flushDirty();
         if (res.changed !== false) break;
@@ -540,10 +565,12 @@ export function createApp(deps) {
       try {
         let res = first;
         for (;;) {
+          if (signal && signal.aborted) break;
           const t = clock();
           const left = started + waitMs - t;
           if (left <= 0) break;
-          await holds.wait(`room:${code}`, Math.min(left, roomChangesIn(code, t)));
+          const why = await holds.wait(`room:${code}`, Math.min(left, roomChangesIn(code, t)), signal);
+          if (why === 'abort' || (signal && signal.aborted)) break;
           res = route.handler(ctxFor(clock()), rq);
           flushDirty();
           if (res.changed !== false || res.state === 'closed' || res.state === 'expired') break;
@@ -557,15 +584,24 @@ export function createApp(deps) {
     // queue
     if (first.status !== 'queued') return finish(first);
     const pid = rq.player.pid;
-    holdingQueue.add(pid);
+    holdingQueue.set(pid, (holdingQueue.get(pid) || 0) + 1);
     try {
       let res = first;
       let touched = started;
+      const wakeFloorMs = Math.min(5000, Math.floor(waitMs / 2));
+      let pendingWake = false;
       for (;;) {
+        if (signal && signal.aborted) break;
         const t = clock();
         const left = started + waitMs - t;
         if (left <= 0) break;
-        await holds.wait(`queue:${pid}`, Math.min(left, cfg.hold.queueTickMs));
+        let step = Math.min(left, cfg.hold.queueTickMs);
+        if (pendingWake) {
+          const toFloor = started + wakeFloorMs - t;
+          if (toFloor > 0 && toFloor < step) step = toFloor;
+        }
+        const why = await holds.wait(`queue:${pid}`, step, signal);
+        if (why === 'abort' || (signal && signal.aborted)) break;
         const t2 = clock();
         // the entry is written (last poll time) at most every 8 s while held: the matchmaker counts a held entry as present anyway
         const c2 = ctxFor(t2);
@@ -574,15 +610,17 @@ export function createApp(deps) {
         if (!c2.skipQueueTouch) touched = t2;
         res = route.handler(c2, rq);
         flushDirty();
-        if (res.status !== 'queued') break;
+        if (why === 'wake') pendingWake = true;
+        if (res.status !== 'queued' || (pendingWake && t2 - started >= wakeFloorMs)) break;
       }
-      if (res && res.status === 'queued' && !res.live) {
+      if (!(signal && signal.aborted) && res && res.status === 'queued' && !res.live) {
         const qRow = db.get(`SELECT build FROM queue WHERE pid = ?`, pid);
-        res = { ...res, live: liveStats(ctxFor(clock()), { build: qRow?.build || '', includeOtherBuild: true }) };
+        res = { ...res, live: liveStats(ctxFor(clock()), { build: normalizeQueueBuild(qRow?.build || ''), includeOtherBuild: true }) };
       }
       return finish(res);
     } finally {
-      holdingQueue.delete(pid);
+      const n = (holdingQueue.get(pid) || 1) - 1;
+      if (n > 0) holdingQueue.set(pid, n); else holdingQueue.delete(pid);
     }
   }
 
@@ -632,13 +670,22 @@ export function createApp(deps) {
         }
       }
       for (const [k, t] of presence) if (now - t > 3600_000) presence.delete(k);
-    for (const [k, t] of seen) if (now - t > 3600_000) seen.delete(k);
+      for (const [k, t] of seen) if (now - t > 3600_000) seen.delete(k);
     });
     flushDirty();
     const pending =
       db.get(`SELECT COUNT(*) AS n FROM rooms`).n + db.get(`SELECT COUNT(*) AS n FROM queue`).n +
       db.get(`SELECT COUNT(*) AS n FROM matches WHERE resolved_ms IS NULL`).n;
     return pending > 0;
+  }
+
+  /** Whether active rooms, queued players, or unresolved matches exist and warrant arming the 60 s DO alarm. */
+  function needsAlarm() {
+    return (
+      db.get(`SELECT 1 AS ok FROM rooms WHERE state IN ('open','joined','ready','started') LIMIT 1`) !== null ||
+      db.get(`SELECT 1 AS ok FROM queue LIMIT 1`) !== null ||
+      db.get(`SELECT 1 AS ok FROM matches WHERE resolved_ms IS NULL LIMIT 1`) !== null
+    );
   }
 
   const routeMeta = routes.map((r) => [r.method, r.pattern, r.opts.admin ? 'admin' : r.opts.auth ? 'player' : 'none', !!r.opts.open]);
@@ -650,5 +697,5 @@ export function createApp(deps) {
     return reports.makeSummary(c);
   }
 
-  return { handle, sweep, dailySummary, cfg, killNames: KILL_NAMES, routeMeta, routeOpts, limiter, brake, budget, holds };
+  return { handle, sweep, needsAlarm, dailySummary, cfg, killNames: KILL_NAMES, routeMeta, routeOpts, limiter, brake, budget, holds };
 }

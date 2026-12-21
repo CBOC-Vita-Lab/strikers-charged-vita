@@ -7,7 +7,7 @@
 #pragma once
 
 #include <cstdint>
-#include <vector>
+#include <memory>
 
 namespace NpBrandArt {
 
@@ -20,8 +20,8 @@ public:
     void Release();
 
     // The picture covering the screen, kWidth x kHeight, already dimmed so that text on it reads. Null before Load / after Release.
-    const uint32_t* Backdrop() const { return backdrop_.empty() ? nullptr : backdrop_.data(); }
-    bool HasFont() const { return !glyphA_.empty(); }
+    const uint32_t* Backdrop() const { return backdrop_.get(); }
+    bool HasFont() const { return static_cast<bool>(glyphA_); }
 
     // Text in the game's heading font in the logo's colours (flame fill, dark outline, soft shadow); `height` is the size of a capital
     // letter's line (the font's 57 units). Returns the width drawn; draw = false only measures. Characters the font lacks are skipped.
@@ -36,8 +36,8 @@ private:
     bool LoadFont(const char* fontRes);
     void ReleaseFont();
 
-    std::vector<uint32_t> backdrop_;
-    std::vector<uint8_t> glyphA_, glyphL_;   // the font page: alpha, and luminance (black fill 0 .. white outline 249)
+    std::unique_ptr<uint32_t[]> backdrop_;
+    std::unique_ptr<uint8_t[]> glyphA_, glyphL_;   // the font page: alpha, and luminance (black fill 0 .. white outline 249)
     Glyph glyphs_[128] = {};
     int pageSize_ = 512, renderHeight_ = 75, lineHeight_ = 57, ascent_ = 46, renderAscent_ = 50;
 };

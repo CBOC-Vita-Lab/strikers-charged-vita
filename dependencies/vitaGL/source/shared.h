@@ -124,12 +124,17 @@ void vgl_stream_next_slice(void);
 void vgl_stream_init(int count);
 void vgl_stream_touch(const void *addr);
 GLboolean vgl_stream_is_cached_addr(const void *addr);
+extern uintptr_t vgl_stream_cached_lo, vgl_stream_cached_span;
+static inline __attribute__((always_inline)) GLboolean vgl_stream_is_cached_addr_fast(const void *addr) {
+	return (((uintptr_t)addr - vgl_stream_cached_lo) < vgl_stream_cached_span) ? GL_TRUE : GL_FALSE;
+}
 #define VGL_STREAM_FLUSH_IF_NEEDED() if (vgl_stream_unflushed && !vgl_stream_scene_mode) vgl_stream_flush(); // 0060: scene mode writes back at the scene submit instead
 #define VGL_STREAM_SCENE_SUBMIT() if (vgl_stream_unflushed) { vgl_stream_scene_flushes++; vgl_stream_flush(); } // 0060: gxm.c scene_end, right before sceGxmEndScene
 #else
 #define VGL_STREAM_FLUSH_IF_NEEDED()
 #define VGL_STREAM_SCENE_SUBMIT()
 #endif
+void vgl_flush_external_cache(const void *ptr, size_t size);
 void vgl_glb_count_tables(uint32_t *progs, uint32_t *shaders, uint32_t *progs_max, uint32_t *shaders_max); // custom_shaders.c
 // RT: scene depth/stencil load and store, scene and GPU timers (rt.c)
 extern uint32_t vgl_rt_flags;
@@ -240,6 +245,7 @@ typedef struct texture {
 	GLboolean use_mips;
 	GLboolean dirty;
 	GLboolean overridden;
+	uint32_t gxm_tex_ver;
 	SceGxmTexture gxm_tex;
 	void *data;
 	void *palette_data;
@@ -287,6 +293,9 @@ extern uint32_t vgl_tex_cache_freq; // Number of frames prior a texture becomes 
 		sceIoRemove(fname); \
 		sceGxmTextureSetData(&tex->gxm_tex, texture_data); \
 		tex->data = texture_data; \
+		tex->gxm_tex_ver++; \
+		vgl_tex_unit_dirty = ~0u; \
+		vgl_tex_unit_stale = ~0u; \
 		tex->last_frame = OBJ_NOT_USED; \
 		mark_as_cacheable(tex) \
 	}
@@ -750,6 +759,7 @@ typedef struct {
 	GLboolean scratch;
 #endif
 	GLboolean mapped;
+	GLboolean used_in_precomp;
 } vbo;
 
 // VAO struct
@@ -983,6 +993,25 @@ extern int vgl_gc_retry_pause(void);
 extern uint32_t vgl_gc_pause_ms; // 0036
 extern void vgl_gc_note_legacy(void);
 extern GLboolean has_cached_mem; // Flag for whether to use cached memory for mempools or not
+static inline __attribute__((always_inline)) GLboolean vgl_addr_needs_dcache_flush(const void *addr) {
+#if !defined(DISABLE_CIRCULAR_POOL) && !defined(CIRCULAR_POOL_SPEEDHACK)
+	if (vgl_stream_is_cached_addr_fast(addr))
+		return GL_TRUE;
+#endif
+	if (addr >= mempool_addr[VGL_MEM_EXTERNAL] && addr < mempool_end[VGL_MEM_EXTERNAL])
+		return GL_TRUE;
+	if (has_cached_mem) {
+		if ((addr >= mempool_addr[VGL_MEM_RAM] && addr < mempool_end[VGL_MEM_RAM]) ||
+			(addr >= mempool_addr[VGL_MEM_PHYCONT] && addr < mempool_end[VGL_MEM_PHYCONT]) ||
+			(addr >= mempool_addr[VGL_MEM_BUDGET] && addr < mempool_end[VGL_MEM_BUDGET]))
+			return GL_TRUE;
+#ifdef PHYCONT_ON_DEMAND
+		if (addr && vgl_mem_get_type_by_addr((void *)addr) == VGL_MEM_PHYCONT)
+			return GL_TRUE;
+#endif
+	}
+	return GL_FALSE;
+}
 extern uint8_t gxm_display_buffer_count; // Display buffers count
 
 extern int legacy_pool_size; // Mempool size for GL1 immediate draw pipeline
@@ -1136,6 +1165,7 @@ extern SceGxmDepthStencilSurface gxm_depth_stencil_surface; // Depth/Stencil sur
 extern GLboolean system_app_mode; // Flag for system app mode usage
 
 extern sampler *samplers[COMBINED_TEXTURE_IMAGE_UNITS_NUM]; // Sampler objects array
+extern uint32_t vgl_samplers_active_mask; // Bitmask of non-NULL samplers[] units
 
 // Blending
 extern GLboolean blend_state; // Current state for GL_BLEND
@@ -1317,6 +1347,7 @@ extern GLboolean dirty_query;
 extern GLboolean fast_texture_compression; // Hints for texture compression
 extern GLboolean recompress_non_native;
 extern GLboolean fast_perspective_correction_hint;
+extern GLfloat line_width; // Current width for glLineWidth
 extern GLfloat point_size; // Size of points for fixed function pipeline
 
 /* gxm.c */
@@ -1330,7 +1361,22 @@ GLboolean init_depth_stencil_buffer(uint32_t w, uint32_t h, SceGxmDepthStencilSu
 void init_display_depth_stencil_surfaces(void); // Creates depth and stencil surfaces for the display
 void start_shader_patcher(void); // Creates a shader patcher instance
 GLboolean scene_reset(void); // Resets drawing scene if required. 1.2: false = no scene could be started, the caller skips what it was going to submit
+extern GLboolean needs_scene_reset;
+static inline __attribute__((always_inline)) GLboolean vgl_scene_ready(void) {
+#ifdef LAZY_CLEAR
+	uint32_t dirty = (uint32_t)(in_use_framebuffer != active_write_fb) | needs_scene_reset | dirty_framebuffer | dirty_query | dirty_scissor_state | vgl_rt_hint_valid | vgl_rt_clear_full | (vgl_lc_pending != 0);
+#else
+	uint32_t dirty = (uint32_t)(in_use_framebuffer != active_write_fb) | needs_scene_reset | dirty_framebuffer | dirty_query | dirty_scissor_state | vgl_rt_hint_valid | vgl_rt_clear_full;
+#endif
+	if (__builtin_expect(dirty == 0, 1))
+		return GL_TRUE;
+	return scene_reset();
+}
 GLboolean start_shader_compiler(void); // Starts a shader compiler instance
+extern GLboolean vgl_lazy_shader_compiler; // Defer loading libshacccg until first uncached compile
+GLboolean vgl_ensure_shader_compiler(void); // Thread-safe lazy shader compiler startup
+void vgl_compiler_enter(void);
+void vgl_compiler_leave(void);
 
 /* framebuffers.c */
 uint32_t get_alpha_channel_size(SceGxmColorFormat type); // Get alpha channel size in bits
@@ -1364,6 +1410,12 @@ GLenum gxm_blend_to_gl(SceGxmBlendFactor factor); // Converts SceGxmBlendFactor 
 GLenum gxm_blend_eq_to_gl(SceGxmBlendFunc factor); // Converts SceGxmBlendFunc to GL blend func equivalent
 
 /* custom_shaders.c */
+extern uint32_t vgl_tex_state_gen;
+extern uint32_t vgl_tex_unit_dirty;
+extern uint32_t vgl_tex_unit_stale;
+extern void *vgl_direct_tex_prog;
+extern uint8_t vgl_direct_tex_prev_ident;
+void vgl_precomp_direct_flush(void);
 void reset_custom_shaders(void); // Resets custom shaders
 float *reserve_attrib_pool(uint8_t count);
 void _vglDrawObjects_CustomShadersIMPL(); // vglDrawObjects implementation for rendering with custom shaders

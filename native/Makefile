@@ -60,6 +60,7 @@ else ifeq ($(TARGET),vita)
     CC      := clang
     CXX     := clang++
     TFLAGS  := --target=armv7a-none-eabihf $(ARCH_ARM) -femulated-tls -fno-pic -munaligned-access -fomit-frame-pointer \
+               -fno-unwind-tables -fno-asynchronous-unwind-tables \
                -D__vita__ -D__USES_INITFINI__ -U_GNU_SOURCE -Wno-builtin-macro-redefined \
                -U__WINT_TYPE__ '-D__WINT_TYPE__=unsigned int' \
                -U__INT_FAST8_TYPE__ -D__INT_FAST8_TYPE__=int -U__INT_FAST16_TYPE__ -D__INT_FAST16_TYPE__=int \
@@ -77,7 +78,7 @@ else ifeq ($(TARGET),vita)
     # __builtin_unreachable(), and RegistryOwner::Relocate (packed registries are built in place over a storage class) lost
     # everything after its first GetValueSlot() call: the first Vita3K run ran off the end of the function into its literal pool.
     # -fno-lifetime-dse: stores before a placement-new constructor are not dead (disc data is loaded in place).
-    TFLAGS  := $(ARCH_ARM) -fno-aggressive-loop-optimizations -fno-devirtualize -fno-lifetime-dse -DNP_TARGET_VITA=1
+    TFLAGS  := $(ARCH_ARM) -fno-aggressive-loop-optimizations -fno-devirtualize -fno-lifetime-dse -fno-unwind-tables -fno-asynchronous-unwind-tables -DNP_TARGET_VITA=1
     EXTRA_CXX := -Wno-narrowing
   endif
 else
@@ -117,7 +118,7 @@ COMMON   := $(GTF) $(DEFS) $(INCLUDES) -fno-strict-aliasing -fwrapv -fno-short-e
             -fno-delete-null-pointer-checks $(WARN) -include np/compat.h
 # Code-generation flags that are not part of the ABI contract (NPP): -fno-math-errno turns sqrtf & co. into the VFP instruction without the
 # errno fallback call (nlSqrt 52 -> 40, nlRecipSqrt 51 -> 37 static instructions; the game never reads errno). PERF= switches them off.
-PERF     ?= -fno-math-errno
+PERF     ?= -fno-math-errno -fno-trapping-math
 # NONEON=1: the C code of the SDK's PSMTXConcat / PSMTX44Concat (A/B of the NEON versions)
 PERFX    := $(PERF) $(if $(filter 1,$(NONEON)),-DNP_NO_NEON,)
 COMMON   += $(PERFX)
@@ -250,7 +251,7 @@ OBJS     := $(patsubst %,$(OUT)/obj/%.o,$(SRCS))
 # link then does not pull (every symbol it defines is already defined). The SDK on the Vita is built by GCC, which cannot join clang's LTO.
 ifeq ($(TARGET)$(WITH_SDK)$(NP_MTX_LTO)$(if $(LTOFLAG),1,),vita111)
 OBJS     += $(OUT)/obj/platform/sdk/src/mtx_native.c.o
-$(OUT)/obj/platform/sdk/src/mtx_native.c.o: CFLAGS := $(filter-out $(NP_CLANG_PGO_FLAGS),$(CFLAGS)) -Iplatform/sdk/shim -Iplatform/sdk/include
+$(OUT)/obj/platform/sdk/src/mtx_native.c.o: CFLAGS := $(filter-out $(NP_CLANG_PGO_FLAGS),$(CFLAGS)) -fno-slp-vectorize -fno-vectorize -Iplatform/sdk/shim -Iplatform/sdk/include
 endif
 SYNS     := $(patsubst %,$(OUT)/syn/%.ok,$(SRCS))
 STUBS    := platform/stubs/sdk_stubs.c
@@ -316,7 +317,7 @@ EXTRALIBS :=
 ifeq ($(WITH_SDK),1)
 SDKLIB     := $(OUT)/sdk/libnpsdk.a
 SDK_COMMON := $(PERFX) $(if $(filter 1,$(NOPIC)),-fno-pic -fno-pie,) -fno-strict-aliasing -fwrapv -fshort-wchar -funsigned-char -fno-short-enums -fno-common \
-              -ffunction-sections -fdata-sections $(if $(filter vita,$(TARGET)),-fno-aggressive-loop-optimizations,) $(OPT) $(DEBUG)
+              -ffunction-sections -fdata-sections $(if $(filter vita,$(TARGET)),-fno-aggressive-loop-optimizations -fno-unwind-tables -fno-asynchronous-unwind-tables,) $(OPT) $(DEBUG)
 SDK_ARCH   := $(if $(filter vita,$(TARGET)),$(ARCH_ARM) -fno-aggressive-loop-optimizations -fno-devirtualize -fno-lifetime-dse -DNP_TARGET_VITA=1,$(TFLAGS)) -DNP_NATIVE=1 -DNP_DISC_HOST_ORDER=1
 CXXFLAGS   += -Iplatform/sdk/include
 CFLAGS     += -Iplatform/sdk/include

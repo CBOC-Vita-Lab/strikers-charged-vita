@@ -201,6 +201,103 @@ struct Shadow {
 };
 extern Shadow gs;
 
+// ---- MSC_VGX_REC_SHADOW=0|1|2 (code default 0): game-thread BP/XF redundant-write filter
+//   0 = off (record stream is bit-identical; MSC_REC_HASH unchanged)
+//   1 = active drop of redundant whitelisted BP / XF writes
+//   2 = verify mode: computes shadow decision, still emits with verify flag, player checks g.bp / g.xfReg
+struct RecShadow {
+    uint32_t bpVal[256] = {};
+    uint32_t bpTag[256] = {};
+    uint32_t xfVal[0x58] = {};
+    uint32_t xfTag[0x58] = {};
+    uint32_t gen = 1;
+    uint32_t bpMask = 0x00FFFFFFu;
+    uint64_t bpTotal = 0, bpDrop = 0, xfTotal = 0, xfDrop = 0;
+    uint64_t dlHits = 0, dlMisses = 0;
+};
+extern RecShadow g_recShadow;
+extern int g_recShadowMode;
+extern std::atomic<int> g_recShadowEnabled; // 0 = off (NoteStateFreeDl / RecShadowNotifyWrite early-return with zero fences)
+void RecShadowSetMode(int mode);
+constexpr uint32_t kRecShadowXfFlag = 0x800000u; // bit 23 of R_XF aux (mode 2 verify marker only)
+
+// Critical exclusions (NEVER shadow-drop):
+//   0xFE (mask), 0xE0..0xE7 (banked TEV reg vs konst), 0x45/0x47/0x48 (PE done/tokens),
+//   0x52 (EFB copy trigger), 0x64..0x67 & 0x80..0xBB (tex/TLUT).
+inline constexpr bool RecShadowBpAllowed(uint32_t reg) {
+    return reg < 256u &&
+           reg != 0xFEu &&
+           !(reg >= 0xE0u && reg <= 0xE7u) &&
+           reg != 0x45u && reg != 0x47u && reg != 0x48u &&
+           reg != 0x52u &&
+           !(reg >= 0x64u && reg <= 0x67u) &&
+           !(reg >= 0x80u && reg <= 0xBBu);
+}
+
+inline bool RecShadowCheckBP(uint32_t reg, uint32_t nv) {
+    ++g_recShadow.bpTotal;
+    if (g_recShadow.bpMask != 0x00FFFFFFu) {
+        g_recShadow.bpMask = 0x00FFFFFFu;
+        if (RecShadowBpAllowed(reg)) {
+            g_recShadow.bpVal[reg] = nv;
+            g_recShadow.bpTag[reg] = g_recShadow.gen;
+        }
+        return false;
+    }
+    if (!RecShadowBpAllowed(reg)) return false;
+    if (g_recShadow.bpTag[reg] == g_recShadow.gen && g_recShadow.bpVal[reg] == nv) {
+        ++g_recShadow.bpDrop;
+        return true;
+    }
+    g_recShadow.bpVal[reg] = nv;
+    g_recShadow.bpTag[reg] = g_recShadow.gen;
+    return false;
+}
+
+inline bool RecShadowCheckBPField(uint32_t reg, uint32_t nv) {
+    ++g_recShadow.bpTotal;
+    if (g_recShadow.bpMask != 0x00FFFFFFu) {
+        g_recShadow.bpMask = 0x00FFFFFFu;
+        if (RecShadowBpAllowed(reg)) {
+            g_recShadow.bpVal[reg] = nv;
+            g_recShadow.bpTag[reg] = g_recShadow.gen;
+        }
+        return false;
+    }
+    if (!RecShadowBpAllowed(reg)) return false;
+    if (g_recShadow.bpTag[reg] == g_recShadow.gen && g_recShadow.bpVal[reg] == nv) {
+        ++g_recShadow.bpDrop;
+        return true;
+    }
+    g_recShadow.bpVal[reg] = nv;
+    g_recShadow.bpTag[reg] = g_recShadow.gen;
+    return false;
+}
+
+inline bool RecShadowCheckXF1(uint32_t addr, uint32_t v) {
+    if (addr < 0x1000u || addr >= 0x1058u) return false;
+    ++g_recShadow.xfTotal;
+    const uint32_t k = addr - 0x1000u;
+    if (g_recShadow.xfTag[k] == g_recShadow.gen && g_recShadow.xfVal[k] == v) {
+        ++g_recShadow.xfDrop;
+        return true;
+    }
+    g_recShadow.xfVal[k] = v;
+    g_recShadow.xfTag[k] = g_recShadow.gen;
+    return false;
+}
+
+// Lock-free 2048-entry 2-way state-free DL set & verify helpers.
+bool HasStateFreeDl(const void* data, uint32_t nbytes);
+void NoteStateFreeDl(const void* data, uint32_t nbytes, uint64_t guestEpochBefore = UINT64_MAX);
+void RecShadowNotifyWrite(const void* hostPtr, uint32_t size);
+void RecShadowVerifyBp(uint8_t reg, uint32_t want, uint32_t actual);
+void RecShadowVerifyXf(uint32_t addr, uint32_t count, const uint32_t* want, const uint32_t* actualXf, uint32_t matIdxA, uint32_t matIdxB);
+uint64_t RecShadowVerifyChecked();
+uint64_t RecShadowVerifyMismatches();
+void RecShadowResetVerifyStats();
+void Flush();
+
 // ---- recording entry points used by vgx_api.cpp
 void Reset();
 void BPSlow(uint32_t regAndValue);              // raw write (mask register honoured): the general path
@@ -216,8 +313,15 @@ inline void BP(uint32_t rv) {
     if (__builtin_expect(g_recFast && gs.bpMask == 0x00FFFFFFu && reg != 0xFE && reg != 0x45 && reg != 0x47 && reg != 0x48 && reg != 0x52, 1)) {
         const uint32_t nv = rv & 0x00FFFFFFu;
         if (__builtin_expect(g_recBreak != 1, 1)) gs.bp[reg] = nv;
+        uint32_t aux = 0;
+        if (__builtin_expect(g_recShadowMode != 0, 0)) {
+            if (RecShadowCheckBP(reg, nv)) {
+                if (g_recShadowMode == 1) return;
+                aux = 1;
+            }
+        }
         uint32_t* r = Reserve(2);
-        r[0] = Hdr(R_BP, 0);
+        r[0] = Hdr(R_BP, aux);
         r[1] = rv;
         CommitState(2);
         return;
@@ -227,11 +331,21 @@ inline void BP(uint32_t rv) {
 inline void BP(uint8_t reg, uint32_t v) { BP((static_cast<uint32_t>(reg) << 24) | (v & 0x00FFFFFFu)); }
 inline void BPField(uint8_t reg, int shift, int count, uint32_t value) {
     if (__builtin_expect(!g_recFast, 0)) { BPFieldSlow(reg, shift, count, value); return; }
+    if (__builtin_expect(gs.bpMask != 0x00FFFFFFu, 0)) gs.bpMask = 0x00FFFFFFu;
     const uint32_t mask = ((1u << count) - 1u) << shift;
     const uint32_t nv = ((gs.bp[reg] & ~mask) | ((value << shift) & mask)) & 0x00FFFFFFu;
     gs.bp[reg] = nv;
+    uint32_t aux = 0;
+    if (__builtin_expect(g_recShadowMode != 0, 0)) {
+        if (RecShadowCheckBPField(reg, nv)) {
+            if (g_recShadowMode == 1) return;
+            aux = 1;
+        }
+    } else if (__builtin_expect(g_recShadow.bpMask != 0x00FFFFFFu, 0)) {
+        g_recShadow.bpMask = 0x00FFFFFFu;
+    }
     uint32_t* r = Reserve(2);
-    r[0] = Hdr(R_BP, 0);
+    r[0] = Hdr(R_BP, aux);
     r[1] = (static_cast<uint32_t>(reg) << 24) | nv;
     CommitState(2);
 }
@@ -245,8 +359,15 @@ inline void XFReg(uint32_t addr, uint32_t v) {
         else if (addr == 0x1019) gs.matIdxB = v;
         gs.xfReg[addr - 0x1000] = v;
     }
+    uint32_t aux = 1u;
+    if (__builtin_expect(g_recShadowMode != 0, 0)) {
+        if (RecShadowCheckXF1(addr, v)) {
+            if (g_recShadowMode == 1) return;
+            aux = 1u | kRecShadowXfFlag;
+        }
+    }
     uint32_t* r = Reserve(3);
-    r[0] = Hdr(R_XF, 1);
+    r[0] = Hdr(R_XF, aux);
     r[1] = addr;
     r[2] = v;
     CommitState(3);

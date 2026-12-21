@@ -40,7 +40,7 @@ describe('worker: /leaderboard and /v1/public/leaderboard', () => {
     await runInDurableObject(env.GAME.get(id), (_inst, state) => {
       const sql = state.storage.sql;
       const mk = (pid, name, score, w, l) => {
-        sql.exec(`INSERT INTO profiles (pid, code, name, name_key, token_hash, created_ms, last_seen_ms) VALUES (?,?,?,?,?,?,?)`, pid, `CODE${pid}`, name, name.toLowerCase(), `hash${pid}`, t, t);
+        sql.exec(`INSERT INTO profiles (pid, code, name, name_key, token_hash, wins, losses, created_ms, last_seen_ms) VALUES (?,?,?,?,?,?,?,?,?)`, pid, `CODE${pid}`, name, name.toLowerCase(), `hash${pid}`, w, l, t, t);
         sql.exec(`INSERT INTO scores (category, pid, region, score, data_b64, updated_ms) VALUES (0, ?, 2, ?, ?, ?)`, pid, score, blobFor(name, w, l), t);
       };
       mk(100501, 'Sam', 120, 12, 3);

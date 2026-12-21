@@ -1,8 +1,25 @@
 # Source Record
 
-Versions are plain numbers: the game's `APP_VER` is `02.10` for 2.1, `cboc-release.json` says `"version": "2.1"`,
-and the release is tagged `v2.1`. Every release is one VPK, `Strikers-Charged-Vita.vpk`, with Settings inside the
+Versions are plain numbers: the game's `APP_VER` is `02.20` for 2.2, `cboc-release.json` says `"version": "2.2"`,
+and the release is tagged `v2.2`. Every release is one VPK, `Strikers-Charged-Vita.vpk`, with Settings inside the
 game (the in-game Settings screen, opened from the pause menu's VITA SETTINGS or OPTIONS > VITA SETTINGS, title ID `MSCN00003`).
+
+## Version 2.2 (`strikers-v2.2`)
+
+| Item | Value |
+| --- | --- |
+| Package | `Strikers-Charged-Vita.vpk` (`8,940,887 B`) |
+| Title ID | `MSCN00003` (same app as every earlier release; installs as an update) |
+| `APP_VER` | `02.20` |
+| Executable SHA-256 | `b9df505a70f4ad5a4273384da09567b4e95e862bc901ab441f79434149f6bd44` |
+| VPK SHA-256 | `9bd3efbae4d242270270744303f3f69e2e80b004e0c92e8009435de52a6f0dcc` |
+| Shader pack | `shadercache/dec22718.pack` (`1,516` compiled retail-Vita shaders, `1,861,824 B`, `8620d29b...`) + `vgx_shaderlist.bin` (`544,512 B`, `fa858d39...`) |
+| Player build flags | `NP_PLAYER=1 NP_LOGGING=0 NP_APP_VER=02.20 NP_ONLINE_APP_VERSION=2.2.0 NP_BUILD_ID=20261220v22final4 NP_LINK_BUILD_ID=2.0.0 LTO=thin VGX_LTO=thin NP_PGO_ALL=1 NP_MTX_LTO=1 NP_ORDER=order-rel-v22.ld`, ThinLTO `-O2` + fresh 5-route real-Vita PGO (`19,324` fns, `1,630` VGX fns) + `DEBUG=-g0` |
+| Toolchain | VitaSDK GCC 15.2.0, Clang 18.1.3 |
+
+2.2 raises the Smooth 60 resolution floor from `728×512` to native-544p **`800×544`** (starting live play at `960×544` Direct Display with `PROBEAT=1.40` / `LATEAT=1.45` and `MSC_LOCK60_FASTGRACE=1`), adds full-stack `VGX_LTO=thin` + 5-route Vita PGO + `order-rel-v22.ld` (`1,698/1,698`, `−41%` hot TLB pages), an O(1) boundary-tag TLSF `MemoryAllocator`, `NP_CUT_WARBLE` (`MSC_STADIUM_CUT=21337`), compacted FP16 TEV shaders (`FS_REGS`, `FS_ATEARLY`, `FS_ATFAST=2`, `FS_TEXREUSE`, `FS_ADEAD`, `FS_NOCOLOR`, `PAL32`, `VS_NOBRANCH=2`), frame-fenced `libvitaGL` uniform pool rollover + synchronous `sceGxmTransferFinish()` mipmap flush + opt-in `vgl_dcache_flush()` (`MSC_VITA_KUBRIDGE_FLUSH=0`), single-player pacing (`MSC_LOCK60_DEADLINE_RET`, `MSC_SIM_EXACT`, `MSC_SPIKE_ABSORB` with level-shift adaptation, strictly gated off in Online/LAN), Mbed TLS `3.6.8` (CVE-2026-115490 / CVE-2026-93843) with `MSC_NET_PACE_HINTS=1`, stock 3-core Vita threading fixes, sleep/resume clock/audio/HTTPS/stdio hardening, and `uma0:data/mscharged/game` fallback storage.
+It preserves `2.0`–`2.1`'s simulation rules and lockstep link fingerprint (`435ab3e9` via `NP_LINK_BUILD_ID=2.0.0`) so `2.0`, `2.0.1`, `2.0.2`, `2.1`, and `2.2` consoles remain cross-compatible over Online and Local Wi-Fi / Nearby play (verified with automated lockstep tests; two-Vita field testing ongoing).
+Retail PS Vita Post-PGO benchmarks and `960×544` visual verification captures are recorded in [BENCHMARKS-v2.2.md](BENCHMARKS-v2.2.md).
 
 ## Version 2.1 (`strikers-v2.1`)
 

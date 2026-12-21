@@ -10,16 +10,19 @@ export function createHolds({ timers, onPark, onResume } = {}) {
   const waiters = new Map();
   let parked = 0;
   return {
-    /** Resolves 'wake' when `wake(key)` is called, 'timeout' after `ms`. */
-    wait(key, ms) {
+    /** Resolves 'wake' when `wake(key)` is called, 'timeout' after `ms`, or 'abort' if `signal` aborts. */
+    wait(key, ms, signal) {
+      if (signal && signal.aborted) return Promise.resolve('abort');
       return new Promise((resolve) => {
         let finished = false;
         let timer = null;
+        const onAbort = () => w.done('abort');
         const w = {
           done: (why) => {
             if (finished) return;
             finished = true;
             if (timer !== null) t.clearTimeout(timer);
+            if (signal) signal.removeEventListener('abort', onAbort);
             const set = waiters.get(key);
             if (set) { set.delete(w); if (!set.size) waiters.delete(key); }
             parked--;
@@ -32,6 +35,7 @@ export function createHolds({ timers, onPark, onResume } = {}) {
         set.add(w);
         parked++;
         if (onPark) onPark();
+        if (signal) signal.addEventListener('abort', onAbort, { once: true });
         timer = t.setTimeout(() => w.done('timeout'), Math.max(0, ms));
       });
     },

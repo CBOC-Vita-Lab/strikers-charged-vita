@@ -247,6 +247,14 @@ void GameRenderTask::Run(float fDeltaT)
     ImpostorManager::GetInstance()->InvalidateCapture();
     DrawableNetMesh::Reset();
 
+    // CPU-8: kick live-play snapshot blend onto the Core 3 helper lane right after DrawableNetMesh::Reset()
+    // so it overlaps TimedObjectManager::Update, NisPlayer::Render(0), lighting, and RenderFrame preamble
+    // (snapshots and interpolation factor are already finalized by FixedUpdateTask; NpBlendAsyncDrain runs after RenderFrame).
+    if (!NisPlayer::Instance()->HasSecondaryNis() && g_bRenderWorld)
+    {
+        NpBlendAsyncKick(0);
+    }
+
     if (TimedObjectManager::Instance() != 0)
     {
         TimedObjectManager::Instance()->Update(fDeltaT);
@@ -630,7 +638,10 @@ void GameRenderTask::RenderFrame(float fDeltaT, bool bPictureInPicture)
         FixedUpdateTask::DecrementFrameLock(fDeltaT);
     }
 
-    NpBlendAsyncKick(bPictureInPicture ? 1 : 0);   // gt27 (MSC_BLEND_ASYNC, default off): the snapshot blend starts on the helper lane, joined in RenderSnapshot::Blend
+    if (!bPictureInPicture && NisPlayer::Instance()->HasSecondaryNis())
+    {
+        NpBlendAsyncKick(0);   // gt27 (MSC_BLEND_ASYNC): non-PiP pass after secondary NIS (ordinary frames kicked early in GameRenderTask::Run)
+    }
     NpSimOrder17Flush(0, bPictureInPicture, bCaptainShot);   // mapi17: the window's world NPC stage (stage 0), here unless MSC_SIMT_ORDER=B/I already ran it before the step
 
     NpStadiumCutFrame();   // (MSC_STADIUM_CUT periodic report)

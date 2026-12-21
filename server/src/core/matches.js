@@ -164,6 +164,23 @@ export function resolveDue(c, matchId) {
   }
 }
 
+/** Is the silent opponent still actively polling the room? Used to defeat early forged result reports (SRV-1). */
+function peerPresent(c, m, slot) {
+  if (!m.room_code) return false;
+  const col = slot === 0 ? 'host_left' : 'join_left';
+  const r = c.db.get(`SELECT ${col} AS left_flag FROM rooms WHERE code = ?`, m.room_code);
+  if (r && r.left_flag) return false;
+  const key = `${m.room_code}:${slot}`;
+  if (c.holding && (c.holding.get(key) || 0) > 0) return true;
+  const lastSeen = c.presence ? c.presence.get(key) : undefined;
+  if (lastSeen === undefined) return false;
+  // Started-room held polls can be up to startedWaitSec (45 s) apart; bound by resultWindowMs so short-window tests expire cleanly.
+  const startedWaitMs = c.cfg.pace ? c.cfg.pace.startedWaitSec * 1000 : 45_000;
+  const presentMs = Math.min(Math.max(c.cfg.rooms.lostMs, startedWaitMs + c.cfg.rooms.lostMs), c.cfg.matches.resultWindowMs);
+  const age = c.now - lastSeen;
+  return age >= 0 && age < presentMs;
+}
+
 /** Decide the outcome from the stored reports. `windowOver` = nobody else can still report. */
 function evaluate(c, matchId, windowOver) {
   const m = c.db.get(`SELECT * FROM matches WHERE match_id = ?`, matchId);
@@ -179,8 +196,31 @@ function evaluate(c, matchId, windowOver) {
     }
   } else if (rs.length === 1 && windowOver) {
     const only = rs[0];
-    if (only.result === 2) settle(c, m, 'no_contest', null, null);
-    else settle(c, m, 'abandoned', 1 - only.slot, only);
+    if (only.result === 2) {
+      settle(c, m, 'no_contest', null, null);
+    } else {
+      const otherSlot = 1 - only.slot;
+      const budgetOver = c.budgetLevel === 'over';
+      const present = peerPresent(c, m, otherSlot);
+      // When room polls are allowed and the opponent stopped polling (or explicitly left the room), settle abandon immediately.
+      if (!present && !budgetOver) {
+        settle(c, m, 'abandoned', otherSlot, only);
+      } else {
+        // SRV-1: bounded deferral without rewriting first_result_ms (zero extra SQLite writes) so an active opponent can
+        // finish and submit their own result, while a withholding loser cannot stall for MAX_MATCH_SEC or void their loss.
+        const deferMaxMs = Math.min(c.cfg.matches.maxMatchMs, Math.max(c.cfg.matches.resultWindowMs * 2, 240_000));
+        const matchCapEnd = m.started_ms ? m.started_ms + Math.min(c.cfg.matches.maxMatchMs, 30 * 60_000) : Infinity;
+        const deferEnd = Math.min(matchCapEnd, only.submitted_ms + deferMaxMs);
+        if (c.now < deferEnd) return;
+        if (only.result === 3 || only.result === 4) {
+          // Peer remained present (or budget blocked room polls) through deferEnd: never award a forfeit win and never sole-blame only.slot.
+          settle(c, m, 'no_contest', null, null, budgetOver && !present);
+        } else {
+          // result:0 reporter waited through deferEnd and peer still withheld /result: settle abandoned blaming silent peer.
+          settle(c, m, 'abandoned', otherSlot, only);
+        }
+      }
+    }
   }
 }
 
@@ -229,7 +269,8 @@ function checkSingleOpponent(c, pid) {
 }
 
 /** Slots blamed for a dispute / no-contest. A victim of someone else's bad report is never blamed. */
-function blamedSlots(c, m, status) {
+function blamedSlots(c, m, status, noBlame = false) {
+  if (noBlame) return [];
   const rs = c.db.all(`SELECT slot, result, build FROM results WHERE match_id = ? ORDER BY slot`, m.match_id);
   if (status === 'disputed') {
     // different builds explain a mismatch without anyone lying: blame nobody
@@ -237,6 +278,8 @@ function blamedSlots(c, m, status) {
     return [0, 1];
   }
   if (rs.length === 0) return [0, 1]; // nobody reported in time
+  // SRV-1: lone disconnect/forfeit report settled no_contest because peer kept polling HTTP -> cannot prove sole culprit (blocks reverse-framing).
+  if (rs.length === 1 && (rs[0].result === 3 || rs[0].result === 4)) return [0, 1];
   return rs.filter((r) => r.result !== 0).map((r) => r.slot); // the side(s) that claimed a desync / lost link
 }
 
@@ -255,7 +298,7 @@ export function dodgeStats(c, pid) {
   return { matches: rows.length, blamed, flagged };
 }
 
-function settle(c, m, status, leaverSlot, agreed) {
+function settle(c, m, status, leaverSlot, agreed, noBlame = false) {
   const s = c.cfg.matches;
   let reason = '';
   if (m.kind === 'ranked' && (status === 'verified' || status === 'abandoned')) {
@@ -268,11 +311,19 @@ function settle(c, m, status, leaverSlot, agreed) {
     status, leaverSlot, agreed ? agreed.score0 : null, agreed ? agreed.score1 : null, c.now, reason, m.match_id,
   );
   // a settled ranked or quick-play match frees its players: the room ends and they may queue again
-  c.db.run(
-    `UPDATE rooms SET state = 'closed', closed_reason = 'match_over', expires_ms = ?, version = version + 1
-     WHERE match_id = ? AND (kind = 'ranked' OR quick = 1) AND state IN ('open','joined','ready','started')`,
-    c.now, m.match_id,
-  );
+  if (m.room_code) {
+    c.db.run(
+      `UPDATE rooms SET state = 'closed', closed_reason = 'match_over', expires_ms = ?, version = version + 1
+       WHERE match_id = ? AND (kind = 'ranked' OR quick = 1) AND state IN ('open','joined','ready','started') AND code = ?`,
+      c.now, m.match_id, m.room_code,
+    );
+  } else {
+    c.db.run(
+      `UPDATE rooms SET state = 'closed', closed_reason = 'match_over', expires_ms = ?, version = version + 1
+       WHERE match_id = ? AND (kind = 'ranked' OR quick = 1) AND state IN ('open','joined','ready','started')`,
+      c.now, m.match_id,
+    );
+  }
   if (m.kind !== 'ranked') return; // unranked: record only
   const pids = [m.p0, m.p1];
   const prof = pids.map((pid) => c.db.get(`SELECT * FROM profiles WHERE pid = ?`, pid));
@@ -312,9 +363,11 @@ function settle(c, m, status, leaverSlot, agreed) {
     // Nobody wins or loses, but whoever caused it is blamed. A player blamed too often (dodge rule, PROTOCOL.md 6) is
     // flagged and then pays part of what an abandon costs: no restore of the start penalty and a rating loss of
     // DODGE_PENALTY_PCT % of an abandon's. Everyone else gets the restore as before.
-    const blamed = reason ? [] : blamedSlots(c, m, status);
+    const blamed = reason ? [] : blamedSlots(c, m, status, noBlame);
     const mask = (blamed.includes(0) ? 1 : 0) | (blamed.includes(1) ? 2 : 0);
     if (mask) c.db.run(`UPDATE matches SET blame = ? WHERE match_id = ?`, mask, m.match_id);
+    // SRV-7: count disputed and no_contest matches toward the per-pair daily cap so griefers cannot repeatedly void/dispute against one victim.
+    if (!reason) bumpPairRated(c, m.p0, m.p1);
     for (const slot of [0, 1]) {
       const pid = pids[slot];
       if (!blamed.includes(slot)) { addAllowance(c, pid, s.restoreCredit); continue; }

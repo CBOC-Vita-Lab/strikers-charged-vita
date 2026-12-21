@@ -1,5 +1,5 @@
 // MSC_PICTURE_FLOORS (vgx_floors.h, vgx_hold.h, vgx_lock60.h, the shipped headers): the owner's picture floors, 17 Nov 2026. "448x320 is unacceptable."
-//   Quality (MSC_PICTURE_HOLD): nothing below 864x488 in any scene; Smooth 60 (MSC_LOCK60): nothing below 800x456 (in pixels); a 60 that does not hold at its floor goes to a steady 30 at the full size.
+//   Quality (MSC_PICTURE_HOLD): nothing below 864x488 in any scene; Smooth 60 (MSC_LOCK60): nothing below 864x488 (421,632 px, rungs down to 800x544 = 435,200 px); a 60 that does not hold at its floor goes to a steady 30 at the full size.
 // The limits below are WRITTEN HERE as literals, not read from the header: a mutant that lowers the header's constant (-DVGX_FLOOR_QUALITY_W=700 -DVGX_FLOOR_QUALITY_H=400, or the SMOOTH pair) must
 // make this test FAIL.   floors [--break=N]   N=1: the policy ignores the floor's level count (maxSizes back to 5);  N=2: the steady 30 is entered on one picture (flap check);
 //   N=3: the Smooth 60 table keeps its old rungs (1.00 .. 0.50);  N=4: the fallback rung has one sample;  N=5: the ladders without the hold use the old table (the clamp removed);
@@ -20,7 +20,7 @@ void Check(bool ok, const char* what, const char* detail = "") {
     if (ok) { ++g_pass; std::printf("ok   %s %s\n", what, detail); }
     else { ++g_fail; std::printf("FAIL %s %s\n", what, detail); }
 }
-constexpr long kQualityPix = 864L * 488, kSmoothPix = 800L * 456;   // the owner's numbers, literal
+constexpr long kQualityPix = 864L * 488, kSmoothPix = 864L * 488;   // the owner's numbers, literal
 bool QualityOk(int w, int h) { return static_cast<long>(w) * h >= kQualityPix; }
 bool SmoothOk(int w, int h) { return static_cast<long>(w) * h >= kSmoothPix; }
 
@@ -59,13 +59,13 @@ int main(int argc, char** argv) {
                 moved |= next != -1 || !gov.no_room;
             }
             Check(!moved, "Native 60: no mid-play resize, overload reaches normal cadence relief");
-            Check(vgx::floors::SmoothTable(aa, table, 1) == 4 && table[3].s == 1.13f, "Smooth 60: original floor retained");
+            Check(vgx::floors::SmoothTable(aa, table, 1) == 4 && table[2].s == 1.35f && table[3].s == 1.25f, "Smooth 60: high-res 864x544 / 800x544 rungs retained");
         }
     }
 
     // ---- the named constants: one per mode
     Check(vgx::floors::kQualityMinW == 864 && vgx::floors::kQualityMinH == 488, "the Quality floor constant is 864x488");
-    Check(vgx::floors::kSmoothMinW == 800 && vgx::floors::kSmoothMinH == 456, "the Smooth 60 floor constant is 800x456");
+    Check(vgx::floors::kSmoothMinW == 864 && vgx::floors::kSmoothMinH == 488, "the Smooth 60 floor constant is 864x488");
 
     // ---- Quality: the new order (the samples last), the one the Vita plan runs
     {
@@ -131,44 +131,49 @@ int main(int argc, char** argv) {
     }
     // ---- Smooth 60: the level table and the presets
     {
-        float tbl[16] = {1.50f, 1.50f, 1.20f, 1.13f};
+        float tbl[16] = {1.50f, 1.50f, 1.35f, 1.25f};
         int n = vgx::floors::kSmoothRungs;
         if (g_break == 3) { const float old[] = {1.20f, 1.12f, 1.06f, 1.00f, 1.00f, 1.00f, 0.93f, 0.86f, 0.78f, 0.70f, 0.62f, 0.56f, 0.50f}; n = 13; for (int i = 0; i < n; ++i) tbl[i] = old[i]; }
         int worstW = 9999, worstH = 9999;
         bool allOk = true;
         for (int i = 0; i < n; ++i) { int w, h; vgx::floors::LevelSize(640, 448, tbl[i], &w, &h); if (!SmoothOk(w, h)) allOk = false; if (static_cast<long>(w) * h < static_cast<long>(worstW) * worstH) { worstW = w; worstH = h; } }
         char d[96]; std::snprintf(d, sizeof d, "(%d rungs, the bottom is %dx%d)", n, worstW, worstH);
-        Check(allOk, "Smooth 60: every rung of the level table has the pixels of 800x456", d);
+        Check(allOk, "Smooth 60: every rung of the level table has the pixels of 864x488", d);
         Check(vgx::floors::LevelsAllowed(vgx::floors::kSmooth, 640, 448, tbl, n) == n, "Smooth 60: the table in force is all allowed (LevelsAllowed)");
-        // the OLD table: only its leading levels pass; the rest were below the floor
+        // the OLD table: none of its rungs pass the 864x488 floor (even 768x544 = 417,792 < 421,632)
         const float old[] = {1.20f, 1.12f, 1.06f, 1.00f, 1.00f, 1.00f, 0.93f, 0.86f, 0.78f, 0.70f, 0.62f, 0.56f, 0.50f};
         const int oldOk = vgx::floors::LevelsAllowed(vgx::floors::kSmooth, 640, 448, old, 13);
         std::snprintf(d, sizeof d, "(%d of 13 old rungs would pass)", oldOk);
-        Check(oldOk < 13 && oldOk <= 2, "Smooth 60: the old table's rungs below the floor are found (448x320 among them)", d);
+        Check(oldOk == 0, "Smooth 60: the old table's rungs below the floor are found (768x544 and 448x320 among them)", d);
         const float sf = vgx::floors::ScaleFloor(vgx::floors::kSmooth, 640, 448);
         std::snprintf(d, sizeof d, "(%.2f)", sf);
-        Check(sf >= 1.12f && sf <= 1.14f, "Smooth 60: the floor as a scale of the game's own size is 1.13", d);
+        Check(sf >= 1.21f && sf <= 1.23f, "Smooth 60: the floor as a scale of the game's own size is 1.22", d);
         bool presets = true;
         for (int k = 0; k < vgx::lock60::kSceneKinds; ++k) { const vgx::lock60::Preset pr = vgx::lock60::PresetForFloor(k, sf); int w, h; vgx::floors::LevelSize(640, 448, pr.floor, &w, &h); int w2, h2; vgx::floors::LevelSize(640, 448, pr.start, &w2, &h2); if (!SmoothOk(w, h) || !SmoothOk(w2, h2)) presets = false; }
-        Check(presets, "Smooth 60: every scene kind's start and floor preset (play, heavy, replay, cut-scene, Mega Strike, menus) is at or above 800x456");
+        Check(presets, "Smooth 60: every scene kind's start and floor preset (play, heavy, replay, cut-scene, Mega Strike, menus) is at or above 864x488");
         bool oldPresetsBelow = false;
         for (int k = 0; k < vgx::lock60::kSceneKinds; ++k) { int w, h; vgx::floors::LevelSize(640, 448, vgx::lock60::PresetFor(k).floor, &w, &h); if (!SmoothOk(w, h)) oldPresetsBelow = true; }
         Check(oldPresetsBelow, "(control) the unclamped presets do go below the floor: the clamp is what keeps them up");
-        // video memory the old Smooth 60 ladder made ahead and the new one does not: rungs 3..12 of the old table at the game's own shape, 1x, colour + depth
+        // video memory the old Smooth 60 ladder made ahead and the new one does not: rungs 0..12 of the old table at the game's own shape, 1x, colour + depth
         long old_kib = 0;
-        for (int i = 2; i < 13; ++i) { int w, h; vgx::floors::LevelSize(640, 448, old[i], &w, &h); if (!SmoothOk(w, h)) old_kib += static_cast<long>(w) * h * 8 / 1024; }
+        for (int i = 0; i < 13; ++i) { int w, h; vgx::floors::LevelSize(640, 448, old[i], &w, &h); if (!SmoothOk(w, h)) old_kib += static_cast<long>(w) * h * 8 / 1024; }
         std::printf("INFO video memory of the Smooth 60 rungs below the floor (the old table, 1x colour + depth): %ld KiB (estimate; the old tour made up to 24576 KiB of them)\n", old_kib);
     }
-    // ---- Smooth 60: the fallback picture is 960x544 with edge smoothing (2x), rung 1 is native 960x544 1x
+    // ---- Smooth 60: the fallback picture is 960x544 with edge smoothing (2x), rung 1 is native 960x544 1x, rungs 2-3 are 864x544 and 800x544
     {
         vgx::floors::SmoothRung t[vgx::floors::kSmoothRungs];
         vgx::floors::SmoothTable(2, t);
         if (g_break == 4) t[0].ms = 1;
-        int w, h, w1, h1; vgx::floors::LevelSize(640, 448, t[0].s, &w, &h);
+        int w, h, w1, h1, w2, h2, w3, h3;
+        vgx::floors::LevelSize(640, 448, t[0].s, &w, &h);
         vgx::floors::LevelSize(640, 448, t[1].s, &w1, &h1);
+        vgx::floors::LevelSize(640, 448, t[2].s, &w2, &h2);
+        vgx::floors::LevelSize(640, 448, t[3].s, &w3, &h3);
         char d[96]; std::snprintf(d, sizeof d, "(%dx%d, %dx samples, %ld KiB colour+depth vs %ld KiB at 1x)", w, h, t[0].ms, static_cast<long>(w) * h * 4 * (1 + t[0].ms) / 1024, static_cast<long>(w) * h * 8 / 1024);
         Check(w == 960 && h == 544 && t[0].ms == 2, "steady 30 fallback rung is 960x544 with 2x edge smoothing", d);
         Check(w1 == 960 && h1 == 544 && t[1].ms == 1, "Smooth 60 top 1x rung is full native 960x544 1x");
+        Check(w2 == 864 && h2 == 544 && t[2].ms == 1, "Smooth 60 rung 2 is 864x544 1x");
+        Check(w3 == 800 && h3 == 544 && t[3].ms == 1 && static_cast<long>(w3) * h3 >= kSmoothPix, "Smooth 60 bottom rung 3 is 800x544 1x (435,200 px >= 421,632 px)");
         vgx::floors::SmoothRung u[vgx::floors::kSmoothRungs]; vgx::floors::SmoothTable(0, u);
         Check(u[0].ms == 1, "without multisampling in the build the rung has one sample");
     }
@@ -194,7 +199,7 @@ int main(int argc, char** argv) {
     // (RESOLUTION, FRAME RATE, ANTI-ALIASING, SMOOTH 60 MODE) and the hand-written keys the plan reacts to (DYNRES off, MSC_VITA_MSAA, MSC_PICTURE_HOLD=0 / native / full, 1.1 files with a fixed size), each
     // crossed with live play, a Mega Strike, MSC_DYNRES_SEVERE and a held scene. The renderer's DynBuildLevels takes its table from vgx::floors::LadderFor + SmoothTable / QualityTable (the functions called here);
     // a named floor of the ladder (ordinary, 60, paced, SEVERE, heavy stadium, Mega Strike start) is an index into that table, so the deepest rung is the lowest size any scene can reach.
-    // Smooth 60's bottom rung is 728x512 (372,736 pixels): the same pixels as 800x456 (364,800) in the game's own shape, so it passes the pixel test; the floor is a pixel count, not a width.
+    // Smooth 60's bottom rung is 800x544 (435,200 pixels): above 864x488 (421,632) in pixels, so it passes the pixel test; the floor is a pixel count, not a width.
     {
         struct Fixed { const char* name; int w, h; };
         const Fixed fixeds[] = {{"STANDARD (no fixed size)", 0, 0}, {"SMALLER 864X488", 864, 488}, {"1.1 PERFORMANCE file 640x362", 640, 362}, {"old SMALLEST 480x272", 480, 272}, {"held native 640x448", 640, 448}, {"hold full 960x544", 960, 544}};

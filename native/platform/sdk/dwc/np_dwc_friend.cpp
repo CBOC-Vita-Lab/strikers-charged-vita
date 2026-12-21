@@ -186,16 +186,17 @@ const NpFriendsPolicy::Config& PolicyConfig() {
     static const NpFriendsPolicy::Config c = [] {
         NpFriendsPolicy::Config k;
         const char* a = getenv("MSC_FRIENDS_IDLE_STOP_S"); const char* b = getenv("MSC_FRIENDS_MAX_REQS"); const char* d = getenv("MSC_FRIENDS_MIN_GAP_S");
-        auto num = [](const char* v, long hi) { const long n = v && *v ? atol(v) : 0; return uint32_t(n < 0 ? 0 : (n > hi ? hi : n)); };
-        k.idleStopMs = num(a, 3600) * 1000u;
-        k.maxReqs = num(b, 1000);
-        k.minGapMs = num(d, 600) * 1000u;
+        auto num = [](const char* v, long def, long hi) { const long n = (v && *v) ? atol(v) : def; return uint32_t(n < 0 ? 0 : (n > hi ? hi : n)); };
+        k.idleStopMs = num(a, 180, 3600) * 1000u;   // default 3 min idle stop (matches NET-5, protects free-tier DO GB-s)
+        k.maxReqs = num(b, 0, 1000);
+        k.minGapMs = num(d, 0, 600) * 1000u;
         return k;
     }();
     return c;
 }
 NpFriendsPolicy::Gate g_gate;
 uint32_t g_manualRefreshes = 0;
+uint64_t g_friendsLiveAt = 0;   // NET-3: last GET /v1/friends answer that carried a `live` object (0 = none yet / an older service)
 
 enum class Req { None, Friends, Played, Op };
 
@@ -389,6 +390,8 @@ void Poll() {
             g.failStreak = 0;
             g.scalePct = reply.pollScalePct;
             g.forceFull = false;
+            // NET-3: feed live counts received on GET /v1/friends (including unchanged held-poll answers) into the shared live cache.
+            if (reply.hasLive) { SetLiveStats(reply.live); g_friendsLiveAt = NowMs(); }
             if (reply.changed) {
                 g.snap = reply;
                 g.haveSnap = true;
@@ -457,9 +460,20 @@ void Ensure() {
 
 bool PidOk(int32_t pid) { return pid > 0; }
 
+void PreemptHeldLocked() {
+    if (g.req == Req::Friends && g.haveSnap) {
+        Api* api = GetApi();
+        if (api) api->Cancel(g.reqId);
+        g.req = Req::None;
+        g.reqId = 0;
+        g.nextAt = NowMs() + kHeldGapMs;
+    }
+}
+
 bool Queue(const FriendOpRequest& op) {
     if (g.ops.size() >= kOpQueueMax) return false;
     g.ops.push_back(op);
+    PreemptHeldLocked();
     Ensure();
     return true;
 }
@@ -483,7 +497,7 @@ void RefreshNow() {
 }
 uint32_t ManualRefreshes() { return g_manualRefreshes; }
 void SetPaused(bool paused) { g.paused = paused; }
-void Reset() { if (g.req != Req::None) { Api* api = GetApi(); if (api) api->Cancel(g.reqId); } g.Clear(); }
+void Reset() { if (g.req != Req::None) { Api* api = GetApi(); if (api) api->Cancel(g.reqId); } g.Clear(); g_friendsLiveAt = 0; }
 
 void Pump() {
     if (g.req == Req::None && !g.running && g.ops.empty() && !g.playedWanted && !g.statusDirty) return;
@@ -543,13 +557,14 @@ bool SetStatus(const char* statusString) {
     if (!statusString || strlen(statusString) >= kStatusChars) return false;
     snprintf(g.status, sizeof g.status, "%s", statusString);
     g.statusDirty = true;
+    PreemptHeldLocked();
     Ensure();
     return true;
 }
 
 const OpResult& LastOp() { return g.last; }
 bool Busy() { return g.req == Req::Op || !g.ops.empty(); }
-void RefreshPlayedWith() { g.playedWanted = true; Ensure(); }
+void RefreshPlayedWith() { g.playedWanted = true; PreemptHeldLocked(); Ensure(); }
 bool PlayedWithReady() { return g.playedReady; }
 const std::vector<PlayedRow>& PlayedWith() { return g.played; }
 
@@ -561,6 +576,8 @@ bool OwnKeyText(char* out, size_t size) {
 }
 
 }  // namespace NpFriends
+
+extern "C" void NpFriendsPreemptHeld(void) { PreemptHeldLocked(); }
 
 // ---- the game's friend calls ----------------------------------------------------------------------------------------------------------------------
 extern "C" void NpDwcFriendsRegisterList(DWCFriendData* list, int len) {
@@ -645,6 +662,14 @@ extern "C" void NpDwcFriendsShutdown(void) {   // DWC_ShutdownFriendsMatch: the 
     g.listLen = 0;
     g.syncing = false;
     g.buddyCb = nullptr; g.statusCb = nullptr; g.updateCb = nullptr; g.deleteCb = nullptr;
+}
+
+// NET-3: the held friends poll is running and has delivered live counts recently (a held answer comes at most every ~55 s), so the hub can skip
+// its own GET /v1/info. An older service that sends no `live` on /v1/friends never sets g_friendsLiveAt: the hub keeps its /v1/info fallback.
+extern "C" int NpFriendsPollActive(void) {
+    if (!g.running || IsPaused() || !g.haveSnap || g.failStreak != 0 || g_gate.stopped || !g_friendsLiveAt) return 0;
+    const uint64_t now = NowMs();
+    return (now >= g_friendsLiveAt && now - g_friendsLiveAt < 90000u) ? 1 : 0;
 }
 
 // Tests

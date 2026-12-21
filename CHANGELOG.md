@@ -1,5 +1,37 @@
 # What's New
 
+## Version 2.2 — December 21, 2026
+
+**Faster heavy stadiums, a sharper picture under load, a rebuilt shader pack, better behaviour after sleep and on stock Vitas, an online security update, and a drop-in update that still plays with `2.0` to `2.1`.**
+
+Drop-in update (`8.5 MiB` VPK, `02.20`): install it over your current version. Your game files, saves and settings are kept.
+
+### Faster Heavy Stadiums & A Sharper Picture
+- **Sharper when the game has to lower the resolution.** In **SMOOTH 60** the 3D picture now never goes below `800×544` (it used to drop to `728×512`), and matches start at full native `960×544`.
+- **Heavy stadiums run faster.** In our retail-Vita tests *(one Vita with optional plug-ins: CPU at about 480 MHz plus the 4th CPU core; a stock Vita can be slower in the heaviest stadiums; details in [Benchmarks](docs/BENCHMARKS-v2.2.md))*:
+  - **Lava Pit** went from about `32.9` fps to **`59.8` fps** and **Sand Tomb** from about `31.8` fps to **`59.1` fps** *(short opening runs)*. In Smooth 60 live play both omit the heat-shimmer ripple: that deliberate cut is what makes them fast (the lava, fire, Thwomps, lighting and shadows are unchanged, and **30 LOCKED** restores the shimmer at `30.0` fps).
+  - **The Dump** went from about `34.4` fps to **`50.3` fps median** (`3×` runs: `51.3 / 50.3 / 49.9` fps, up to `59.6` fps; `48.3` fps in **NATIVE 60** at 100% `960×544`). It is still the heaviest stadium and often draws at `800×544` in Smooth 60.
+  - **The Vice** **`53.8` fps** (`100%` native `960×544` Direct Display, up to `59.9` fps vs `43.7` fps in 2.1), **Pipeline Central** **`59.1` fps** (`100%` `960×544`, `0.5%` frames `>33.3 ms`), **Crystal Canyon** **`59.8` fps** (`0.0%` `>33.3 ms`), **Bowser Stadium** **`58.2` fps** (`100%` `960×544`).
+  - Replays, goal cut-scenes and Mega Strikes still run at 30 fps.
+- **Fewer first-time stutters.** The prebuilt shader pack now has **1,516** shaders made on a real Vita (up from 1,307). In our test runs of 7 stadiums almost no shader had to be compiled during play. A rare unseen one still compiles once (a short pause) and is then cached on your memory card.
+
+### Under The Hood
+- **Faster game code.** The game and the renderer are optimised as one program and laid out using profiles recorded during real Vita play.
+- **A faster memory manager for the game's own heaps.** The game's heap allocator now finds and frees memory in constant time instead of searching a list, which keeps busy moments smoother.
+- **Steadier frame pacing.** Fewer graphics stalls, and SMOOTH 60 no longer drops to 30 fps too early around kick-off. The single-player pacing changes are switched off in online and LAN matches, so both Vitas still run the match the same way.
+
+### Sleep, Stock Vitas, Storage & Online
+- **Better after sleep.** Your clock plug-in setting (for example a 500 MHz profile) is restored after resume, rumble stops when the Vita goes to sleep, and audio fades back in smoothly.
+- **Better on stock Vitas.** On a Vita with 3 CPU cores and no plug-ins the game spreads its work more evenly. **SAFE START** (hold **L + R** at launch) now also turns off the optional plug-in cache-flush call.
+- **Game files on a `uma0:` card.** If `ux0:data/mscharged/game/` holds no game, the game looks in `uma0:data/mscharged/game/`. Saves and settings stay on `ux0:data/mscharged/`.
+- **Online security update.** The built-in HTTPS library is updated to Mbed TLS 3.6.8, which fixes a TLS client flaw (CVE-2026-115490).
+- **Lighter on the online service.** Setting up an online connection no longer waits behind long-running requests, and the game follows the service's pacing hints. The community online service runs on a free daily allowance; on very busy days new online matches can still pause until the allowance resets.
+
+### Compatibility & Testing
+- **Plays with `2.0`, `2.0.1`, `2.0.2` and `2.1`** online and over Same Wi-Fi / Nearby. The match rules and link version are unchanged and were checked with automated lockstep tests; two-Vita testing across versions is ongoing.
+- **Still lightly tested:** two-Vita play, and 2–4 players on one console (PS TV or extra Bluetooth controllers). Reports are welcome.
+- Known limits, and what to send if the game crashes: [Known Issues](KNOWN-ISSUES.md#if-the-game-crashes--reporting-a-problem). Developer details: [Technical Notes](docs/TECHNICAL.md).
+
 ## Version 2.1 — December 14, 2026
 
 **Major PS Vita GPU, CPU, shader-pack, and Online UX performance update — delivering Direct Display `960×544` zero-blit presentation, hardware stencil shadow volumes, broad FP16 SGX543 TEV shaders, full-game PGO + hot-code I-cache ordering, native live online player counts with one-press queue switching, and 100% Online & LAN compatibility with `2.0`–`2.0.2`.**
@@ -72,7 +104,7 @@
 **Our biggest update yet — bringing smooth 60 fps gameplay with crisp dynamic resolution, the first-ever local and online multiplayer for Mario Strikers Charged on PS Vita, a complete stutter-free shader pack, automatic on-device artwork, Spanish & French support, and redesigned in-game settings.** *(Version 1.2 was shared briefly and withdrawn, so 2.0 includes every improvement from 1.2 along with months of new speed, visual, and stability work.)*
 
 ### Smooth 60 FPS & Crisp Dynamic Resolution
-- **Smooth 60 fps with dynamic resolution up to native `960×544`.** **SMOOTH 60** is now the default: matches run cleanly at **60 fps** using a dynamic 3D resolution ladder that climbs up to full native **`960×544`** whenever GPU headroom allows while keeping the **HUD, menus, Title screen, and Mega Saves locked at full native `960×544`**. In the heaviest chaos it steps smoothly **60 → 45 → 30** and climbs straight back to 60 fps once the action clears. Prefer max sharpness everywhere? Pick **30 LOCKED** anytime in **VITA SETTINGS** for locked 30 fps at **full native `960×544` with `2× MSAA`**.
+- **Smooth 60 fps with dynamic resolution up to native `960×544`.** **SMOOTH 60** is now the default: matches run cleanly at **60 fps** using a dynamic 3D resolution ladder that climbs up to full native **`960×544`** whenever GPU headroom allows while keeping the **HUD, menus, Title screen, and Mega Saves locked at full native `960×544`**. In the heaviest chaos it drops cleanly to a steady 30 fps (`60 → 30`) and climbs back to 60 fps once the action clears. Prefer max sharpness everywhere? Pick **30 LOCKED** anytime in **VITA SETTINGS** for locked 30 fps at **full native `960×544` with `2× MSAA`**.
 - **Complete full-game shader pack (4,281 shaders).** Prebuilt on a real PS Vita across all 17 stadiums, all 12 captains, all 11 power-ups, menus, character select, tackles, goals, replays, Mega Strikes, and Mega Saves — virtually eliminating mid-match shader compile freezes while keeping startup warm-up quick (~1.2 s).
 - **Razor-sharp Mega Strikes, Mega Saves & Title screens.** Mega Strikes run smoothly without distracting mid-scene resolution jumps, while Mega Save gloves, balls, and the Title / Game Start screen stay crisp at full native **960×544**.
 - **Pipeline Central & The Dump overhauled.** Pipeline Central runs much smoother with a tuned reflective floor and mist profile, while The Dump's rain, shadow flicker, kickoff hitch, and 30-fps recovery edge cases are fixed.
@@ -159,7 +191,7 @@ The performance update.
 - More reliable shader cache and graphics memory recovery.
 - Faster texture uploads and less background CPU use.
 - The game's 3D models are rebuilt less often after loading screens and
-  pauses (improvements shared with the Super Mario Galaxy port).
+  pauses.
 - Players' faces in celebrations, replays and cut-scenes are skinned on the
   graphics chip like the rest of the body, so those scenes give the CPU less
   to do.

@@ -42,7 +42,7 @@ static bool Exists(const std::string& p) {
 // Secrets of every kind a session can meet; none may reach a report or a payload, whatever channel it came through.
 static const char* const kToken = "q8Zk3mFv0pLw7xYtR2uN5oJcH1dGb4aE9sIeKfMh6Vc";
 static const char* const kIp = "192.168.1.23";
-static const char* const kPublicIp = "81.12.44.7";
+static const char* const kPublicIp = "203.0.113.44";
 static const char* const kFriend = "Zorbax";
 static const char* const kRoom = "K7QM4D";
 static const char* const kAccountId = "100003";
@@ -228,7 +228,7 @@ int main() {
         Reach(kStageSignaling);
         // a path that was not made safe (it would be ReqLog::SafePath), error words with addresses and tokens in them, a log line with all of it
         NoteRequest("GET", "/v1/rooms/K7QM4D/q8Zk3mFv0pLw7xYtR2uN5oJcH1dGb4aE9sIeKfMh6Vc", 404, nullptr, 50, 0, 0, "room_not_found 192.168.1.23 q8Zk3mFv0pLw7xYtR2uN5oJcH1dGb4aE9sIeKfMh6Vc");
-        NoteRequest("POST", "/v1/rooms", 0, "CONNECT 81.12.44.7:443", 6000, 0, 0, nullptr);
+        NoteRequest("POST", "/v1/rooms", 0, "CONNECT 203.0.113.44:443", 6000, 0, 0, nullptr);
         Error(kStageNone, 0, "peer 192.168.1.23 token q8Zk3mFv0pLw7xYtR2uN5oJcH1dGb4aE9sIeKfMh6Vc");
         NoteResultUpload(1, -1, "match 100003 refused");
         LogLine("joining %s as name=%s friend=%s from %s:41100 with token=%s\n", kRoom, kFriend, kFriend, kIp, kToken);
@@ -239,7 +239,7 @@ int main() {
         BuildCurrentReport(rep, sizeof rep);
         char tail[8192];
         LogTail(tail, sizeof tail);
-        const char* const secrets[] = {kToken, "q8Zk3mFv0pLw7xYtR2uN5oJcH1dG", kIp, kPublicIp, kFriend, kRoom, kAccountId, "192168", "811244"};
+        const char* const secrets[] = {kToken, "q8Zk3mFv0pLw7xYtR2uN5oJcH1dG", kIp, kPublicIp, kFriend, kRoom, kAccountId, "192168", "2030113"};
         for (const char* s : secrets) {
             CLEAN(rep, s);
             CLEAN(tail, s);

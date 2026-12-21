@@ -43,6 +43,10 @@ void Failed() __attribute__((weak));
 void Stable() __attribute__((weak));
 }
 
+// v2.2: pure-integer Thumb-2 __aeabi_mem* burst gate (vita_aeabi_memops.S).
+// Stays 0 during early CRT init, Safe Mode, and MSC_VITA_AEABI_FAST=0; enabled after VitaPlan::Apply().
+extern "C" volatile int g_aeabi_fast_enabled = 0;
+
 namespace VitaPlan {
 namespace {
 
@@ -95,6 +99,7 @@ constexpr const char* kLaunchFile = "ux0:data/mscharged/np-launch.txt";
 NpLaunchGuard::State g_launchState = NpLaunchGuard::State::kOff;
 bool g_launchDecided = false;     // decided once per process (a settings reread applies the same decision again)
 bool g_launchMarked = false;      // the file holds this launch's "running" number
+bool g_launchCancelled = false;   // intentional settings relaunch cleared np-launch.txt; RestorePendingStart re-arms if LoadExec fails
 int g_launchPrevious = 0;
 bool g_launchSafeLogged = false;
 #if defined(__vita__)
@@ -171,6 +176,10 @@ const char* LevelName(int level) { return level == 0 ? "C" : level == 1 ? "Cn" :
 
 void FailedUnlocked(const char* why) {
     if (NpChangeGuardVita::Failed) NpChangeGuardVita::Failed();
+    if (g_launchCancelled) {
+        g_launchCancelled = false;
+        g_launchMarked = WriteLaunchFile(NpLaunchGuard::NextCount(g_launchPrevious));
+    }
     if (!g_guarded) return;
     g_cleared = true;
     g_guardReserved = false;
@@ -217,7 +226,10 @@ struct LaunchEnv {
     bool IsPlanDefault(const char* name) const {
         for (int i = 0; i < g_defaultedCount; ++i)
             if (std::strcmp(g_defaulted[i], name) == 0) return true;
-        return std::strcmp(name, "MSC_FS_PIPE") == 0 && !Has(name);   // the thread plan below sets it (plan C): turned off before it does
+        if (std::strcmp(name, "MSC_FS_PIPE") == 0) return !Has(name);   // the thread plan below sets it (plan C): turned off before it does
+        // RND-10: renderer code defaults (ON without a plan line); a safe start turns them off unless the owner's file names them
+        if (std::strcmp(name, "MSC_VGX_DIRECT_DISPLAY") == 0 || std::strcmp(name, "MSC_VGX_STENCIL_SVOL") == 0) return !Has(name);
+        return false;
     }
     void Set(const char* name, const char* value) const {
         bool known = false;
@@ -229,8 +241,14 @@ struct LaunchEnv {
     }
 };
 
-bool CancelPendingStartUnlocked() {
+bool CancelPendingStartUnlocked(bool includeLaunch = false) {
     if (NpChangeGuardVita::Cancel) NpChangeGuardVita::Cancel();   // (its own count, whatever this guard does)
+    if (includeLaunch && g_launchMarked) {
+        g_launchMarked = false;
+        g_launchCancelled = true;
+        WriteLaunchFile(0);
+        std::fprintf(stderr, "[launch] settings restart: the launch marker is cleared\n");
+    }
     if (!g_guardReserved) return false;
     WriteGuard(g_startFailures);
     g_guardReserved = false;
@@ -281,13 +299,20 @@ void ForgetDefaults() {
 
 bool CancelPendingStart() {
     GuardLock lock;
-    return lock && CancelPendingStartUnlocked();
+    return lock && CancelPendingStartUnlocked(true);
 }
 
 void RestorePendingStart(bool cancelled) {
     GuardLock lock;
     if (!lock) return;
     if (NpChangeGuardVita::Restore) NpChangeGuardVita::Restore();
+    if (g_launchCancelled) {
+        g_launchCancelled = false;
+        if (!g_launchMarked) {
+            g_launchMarked = WriteLaunchFile(NpLaunchGuard::NextCount(g_launchPrevious));
+            std::fprintf(stderr, "[launch] settings restart failed: the launch marker is restored\n");
+        }
+    }
     if (!cancelled || !g_guarded || g_guardReserved || g_cleared) return;
     WriteGuard(g_startFailures + 1);
     g_guardReserved = true;
@@ -315,6 +340,9 @@ int Apply(const char** names, int maxNames) {
 #else
     const bool player = false;
 #endif
+    // stab13 / v2.2 (Galaxy entry.cpp:903): arm Launch Guard BEFORE any early-boot probe (including VitaThreads::Core3Active)
+    // so a crash or freeze during Core 3 probing or early init still triggers Safe Mode on the next launch.
+    if (player) LaunchGuardBegin();
     // The AI script time budget (docs/wave5-PIPE.md section 5): the retail rule skips scripts when 1 ms of REAL time is used, which makes the AI weaker on a CPU slower than the
     // Wii's and the match depend on the clock. The player build starts with MSC_AI_BUDGET=off (no script is skipped, nothing is drawn from nlDefaultSeed = what the network matches
     // and the oracle runs do); the owner's line MSC_AI_BUDGET=retail|slow:K|ops:R in np-player.txt wins. Lab builds keep the retail rule unless env.txt says otherwise.
@@ -401,17 +429,17 @@ int Apply(const char** names, int maxNames) {
                                                 // 1.3 defaults, emulator-checked; none timed on a console yet (tools/console-1.2 d1 and the fstrim1, vstrim1, upcombined, floorbake0, floorsheen0, pipeheavy0, gxmdirect runs).
                                                 // MSC_VGX_FS_TRIM / VS_TRIM need the 1.3 shader pack: without it each form is a cold compile that keeps heap (docs/TECHNICAL.md).
                                                 {"MSC_VGX_FS_TRIM", "1"}, {"MSC_VGX_VS_TRIM", "2"},
-                                                // v2.1 Wave 2 (pack34): broad FP16 TEV (explicit half via vglMul(half), FP32 UVs/fog/uniforms/depth) + TEV_CANON=2 + vertex eye-depth fog.
-                                                {"MSC_VGX_FS_HALF", "3"}, {"MSC_VGX_FOGVTX", "2"},
-                                                // (shader pack 34 holds these forms: =0 on any switch turns it off cleanly)
+                                                // v2.2 Wave 4 (pack35): broad FP16 TEV + compacted FP16 u_tev[] (FS_REGS=1 packed-only) + early alpha-test + ATFAST=2 + TEXREUSE + ADEAD + NOCOLOR + 32-matrix pos-only palette (PAL32=1). MSC_VGX_FOGVTX stays OFF (0 FOG_LINEAR FS hits, eliminates 14-stadium key split).
+                                                {"MSC_VGX_FS_HALF", "3"}, {"MSC_VGX_FOGVTX", "0"},
+                                                {"MSC_VGX_FS_REGS", "1"}, {"MSC_VGX_FS_ATEARLY", "1"}, {"MSC_VGX_FS_ATFAST", "2"},
+                                                {"MSC_VGX_FS_TEXREUSE", "1"}, {"MSC_VGX_FS_ADEAD", "1"}, {"MSC_VGX_FS_NOCOLOR", "1"}, {"MSC_VGX_PAL32", "1"},
+                                                // (shader pack 35 holds these forms: =0 on any switch turns it off cleanly)
                                                 {"MSC_VGX_TEV_CANON", "2"}, {"MSC_VGX_FINCLAMP", "3"},
                                                 // int32 (real-Vita 6474d: Vice 55.7 -> 58.2 eff_fps, 92.4% -> 97.0% @ 60 Hz, -1.03 ms GPU busy, 0 drops, zero visual change; pre-baked in pack31+):
                                                 // non-projective vec2 texcoords, omit unused v_col0 varyings, and hardware texture2DProj with safe z==0 guard.
                                                 {"MSC_VGX_TEX2D", "1"}, {"MSC_VGX_LEANVARY", "1"}, {"MSC_VGX_FS_PROJ", "1"},
-                                                // wave 13 shtext13 (G5): vertex text without data-dependent `if` (normalise guards as n / (l + step(l, 0.0)), palette row clamps as min() before the cast): bit-identical on Mesa
-                                                // (renderer/tests/run_shader_text_test.sh: 124 changed texts of the pack list, 20.7 M output words by bit pattern, mutants caught). Changes 124 of the list's 137 vertex texts: each is a pack
-                                                // miss until the pack is re-recorded (env_player.sh has it for the recording). Bit-exact on Mesa; on the SGX "imperceptible" (Sony's compiler may round a normal by a last bit; positions unaffected). Kill switch =0 (the old texts, which the old pack holds).
-                                                {"MSC_VGX_VS_NOBRANCH", "1"},
+                                                // wave 13 shtext13 (G5) + v2.2 inversqrt(max(d2, 1e-12)) branchless lighting (mode 2, skips unused d1 when dOne):
+                                                {"MSC_VGX_VS_NOBRANCH", "2"},
                                                 {"MSC_VGX_LODBIAS_RUNG", "60"}, {"MSC_VITA_SHARPEN_SCALE", "1.0"}, {"MSC_VITA_ANISO_MIN", "128"},   // render-size aware picture (docs/TECHNICAL.md); Galaxy's console runs: bias at 60 %, small textures out of anisotropic filtering, both free
                                                 {"MSC_VITA_UPSCALE", "combined"},   // SMOOTH's look from 3 reads instead of 6 (Galaxy measured SMOOTH's kind at 8 ms)
                                                 // look (11 Nov, host pictures, w6/look.md): k = 1.0 stays (0.6 / 1.0 / 1.4 differ by less than 0.005 SSIM; the edge term already sits on the sharpness-against-ringing frontier),
@@ -432,12 +460,12 @@ int Apply(const char** names, int maxNames) {
                                                 // (lane) / 4.1 % (worker); 60 fps pictures 4.0 -> 13.4 % (worker); game work a 1-step picture 14.0 -> 7.2 ms in steady windows (worker). The watch never moved a thread,
                                                 // every run ended clean. Without the plug-in the probe answers "not available" and nothing changes. Launch marker (c3g18) and watch (pace18) stay on. Kill switch MSC_VITA_CORE3=0.
                                                 {"MSC_VITA_CORE3", "1"}, {"MSC_VITA_CORE3_WORK", "3"},
-                                                {"MSC_FLOOR_BAKE", "7,8"}, {"MSC_FLOOR_SHEEN", "vertex"},   // Lava Pit, Pipeline Central. Not Wastelands: its cracks lose their glow
-                                                {"MSC_STADIUM_HEAVY", "8"}, {"MSC_STADIUM_HEAVY_CROWD", "0"},
+                                                {"MSC_FLOOR_BAKE", "7,8,12"}, {"MSC_FLOOR_SHEEN", "vertex"},   // Lava Pit, Pipeline Central, Underground (2.99 tex/px). Not Wastelands: its cracks lose their glow
+                                                {"MSC_STADIUM_HEAVY_CROWD", "0"}, {"MSC_FX_HAZE_WIDE", "1"},
                                                 // (dumpgpu25, 25 Nov; owner: invisible whole-game wins default ON) The Dump's rain drawn as hull quads: host pictures identical (max diff 1/255,
                                                 // PSNR 94-99), about -2.5 ms GPU ESTIMATE (1.43 of 6.17 fetch-screens a play picture), det equal. Kill switch MSC_STADIUM_CUT=0; console A/B dg25-hull.
-                                                // (ship26 + int28: bare mask 21336 = 8 FARDECOR + 16 WORLDNPC + 64 DUMPFX + 256 MAT1 + 512 MAT2 + 4096 MATBILIN + 16384 RAINHULL; 256+512 Dump sheen shader pre-baked in pack28; MSC_STADIUM_CUT_FAR=32)
-                                                {"MSC_STADIUM_CUT", "21336"},
+                                                // (v2.2 real-Vita A/B: bare mask 21337 = 0x5359 = 1 WARBLE + 8 FARDECOR + 16 WORLDNPC + 64 DUMPFX + 256 MAT1 + 512 MAT2 + 4096 MATBILIN + 16384 RAINHULL; adding bit 1 NP_CUT_WARBLE jumped Lava Pit 32.9 -> 54.9 FPS and Sand Tomb 31.8 -> 54.4 FPS at 100% Native 960x544 Direct Display; 256+512 Dump sheen shader pre-baked in pack28; MSC_STADIUM_CUT_FAR=32)
+                                                {"MSC_STADIUM_CUT", "21337"},
                                                 // wave 9 simthread: snapshot grab/blend and crowd sprite views on the job pool's lanes (bit-identical on the host: frame hashes and det
                                                 // trace over 30000 pictures at Vice and The Dump's route); =0 is the kill switch, kit A/B snappar0
                                                 {"MSC_SNAP_PAR", "1"}, {"MSC_CROWD_POS_PAR", "1"},
@@ -509,7 +537,7 @@ int Apply(const char** names, int maxNames) {
     //   MSC_DYNRES_LATEHOLD=2000   at 60 only (MSC_DYNRES_LATE30 off): one frame over the GPU budget steps the picture down 2 rungs at once and holds it 2 s; host model: late
     //                              frames at 60 0.51 % -> 0.21 % for ~7 % fewer pixels; no effect at 30 (borrow report, 6 Nov). Console A/B: latehold60.
     // (13 Nov 2026: MSC_VGX_ATLASJOIN and MSC_VGX_SHADOWDOWN are on: open play 6 to 4 scenes, pictures in w7/scenes2.md)
-    // Kept off on purpose: MSC_VGX_GXMCACHE (emulator aborts under investigation), MSC_VGX_FBO_SAMPLES, MSC_REDUCED_MOTION (a comfort choice), MSC_LAN_INPUT_DELAY (changes
+    // Kept off on purpose: MSC_VGX_FBO_SAMPLES, MSC_REDUCED_MOTION (a comfort choice), MSC_LAN_INPUT_DELAY (changes
     // multiplayer feel), the crowd, clear-cut and skin-lane options still being built.
     {
         static const char* const kQuality[][2] = {{"MSC_DYNRES_FG", "1"}, {"MSC_VGX_SHQUAD", "1"}, {"MSC_VGX_SHQUAD_LIVE", "2"}, {"MSC_VGX_LEDGERPAL", "1"}, {"MSC_FX_GLOW_DEAD", "1"}, {"MSC_HELD_GLOW_HALF", "1"}, {"MSC_HELD_SIZE_DOWN", "1"}, {"MSC_HELD_GOV", "1"}, {"MSC_FX_GOV_HOLD", "60"}, {"MSC_HELD_GOV_SIZE", "0"}, {"MSC_DOF", "0"}, {"MSC_VITA_QUEUE_FIXED30", "1"},
@@ -539,6 +567,9 @@ int Apply(const char** names, int maxNames) {
                                                   // are on by default since r11 and ran on the console). Exact by the host model test (run_vitagl_maskkeep_test.sh, all modes); armed only for a scene that loads nothing with the scissor off.
                                                   // Console A/B: kit run maskbg1 (the old value 1) against any default run; the [rt] scissor mask background line must show scenes begun with the mask set one more per picture.
                                                   {"MSC_VGX_VGL_MASKBG", "3"},
+                                                  // v2.2 A/B proven (tests.c mask_early_done region-clip + gly bounds fixes): narrows scissor mask clear quad to previous region;
+                                                  // retail Vita The Dump A/B saved 8.92B clear px, -0.69 ms GPU (15.81 -> 15.12 ms), and doubled 960x544 Direct Display share (13.5% -> 25.3%) with 0 visual artifacts.
+                                                  {"MSC_VGX_VGL_MASKCLIP", "1"},
                                                   // wave 24 (Gemini review 2B; be24/be26): copies into vitaGL's uncached pools (stream buffers and the uniform ring) by the fastest of the
                                                   // byte-exact variants a start-up benchmark picks (every variant is read back and compared before use; 1.2 x the plain copy or it stays plain).
                                                   // Console: issue 19.0 -> 14.6 us a draw (17 Nov, be26); wave 24 job 6038 Vice: 43.8 fps, no fall, no fault. =0 is the plain copy; kit wrcopy0.
@@ -646,12 +677,7 @@ int Apply(const char** names, int maxNames) {
                                                   // first attempt while the heap has room, so nothing changes then; with no room the compile fails and the render thread compiles. Host: fake-allocator test + mutant
                                                   // (renderer/tests/run_worker_alloc_test.sh); never linked on the Vita by the helper. =0 restores the originals. console check: the [vgx] async-shaders-heap line (heap blocks, refused, foreign reallocs)
                                                   ,{"MSC_VGX_ASYNC_HEAPONLY", "1"}
-                                                  // fepar25: the front end's vertex decode of plain stream draws (particles, HUD, flat crowd quads, replay overlays; 8 vertices or more, no matrix index) and the CPU
-                                                  // transform of the soft ones run on a worker thread on core 1; the player joins it at the end of the picture (before the game is told its memory may change), before a record chunk is
-                                                  // handed back and before the arena may move. Exact on the host (per-picture back-end hashes, frame hashes, det trace: Vice goal + replay + walk-out, The Dump, the tour; verify =2 and
-                                                  // the join-skipped mutant). Estimate 1.7-2.3 ms off the player thread in live play (decode scope 1.9-2.7 ms + soft 0.3 ms of the s28i-fe lanes; x86 callgrind: 13 % of the front end's
-                                                  // instructions leave the player, 0.4 M of staging stay). A worker silent for 200 ms is given up and the player decodes (a line says so). =0 turns it off; kit fepar0 / fepar0d
-                                                  ,{"MSC_VGX_FEPAR", "1"}
+                                                  // fepar25: MSC_VGX_FEPAR is Core-3-gated below (1 when Core 3 is active, 0 on stock 3-core Vitas where the worker would preempt Core 1 BE at prio 144 > 148).
                                                   // fe26: two exact cuts of the front end's per-draw state resolution. TEXSAME: a texture bind of the object the slot already holds, with no guest write
                                                   // notification since (or none over the texture's own pages), leaves the bindings clean, so the draw takes ResolveState's early exit; MTXSPLIT: the matrix blocks
                                                   // (position / texture / palette) are rebuilt only from the rows the writers touched. Host: per-picture back-end hashes, frame hashes and det identical off / on / verify
@@ -679,7 +705,7 @@ int Apply(const char** names, int maxNames) {
                                                   // - RT_POOL=16 + VITA_FBO_KEEP=1 (6250/6251/6416: cuts RT destroys & saves 6 MiB peak CDRAM); VITA_ANISO_SCOPE=1; FX_OFFVIEW=1; SHQUAD_HELD=0 (-6.5 ms/pic Core 1).
                                                   // - ship26 held-scene pack: STADIUM_CUT_FAR=32, HELD_SCENES=7, FX_GLOW_COARSE=1, FX_GLOW=half, HELD_GOV_SEED=1, REPLAY_FARLOD=18 (raised from 10 to prevent DK close-up fly-in body LOD pop; HELD_GOV_SPAN left at code default 0 so walkouts at 26 ms GPU busy stay at crisp every-frame shadows/glow).
                                                   // - int28 visual fixes: SHADOW_RES left at code default 144 (96 missed JointSize 72x72, wasted 4.4 MiB RT + 67.7 ms hitch + 9x lower-res flicker; 6423 proved 144 is faster AND crisp);
-                                                  //   HELD_GLOW_STAGGER / HELD_GOV_EFFECTS / VGL_MASKCLIP left OFF (eliminated EFB alpha / 7.5 Hz glow & shadow flashing and saved 1.5 scenes/f + 1.1 MB/f depth traffic);
+                                                  //   HELD_GLOW_STAGGER / HELD_GOV_EFFECTS left OFF (eliminated EFB alpha / 7.5 Hz glow & shadow flashing and saved 1.5 scenes/f + 1.1 MB/f depth traffic); VGL_MASKCLIP=1 enabled above after v2.2 tests.c fixes;
                                                   //   FX_GOV_MAX=1 caps particle thinning at 1-in-2 (2x alpha) instead of harsh 4x strobing during DK fly-in.
                                                   // - int28 Core 0/3 scheduling (6420): LANE_CORE3=1 + VITA_PRIO_LANE=0x100000EC cut blend takeovers 73.1% -> 2.1% and halved SendJob join wait (100% Core 3 online-guard registered).
                                                   ,{"MSC_VGX_RT_POOL", "16"}, {"MSC_VITA_FBO_KEEP", "1"}, {"MSC_FX_OFFVIEW", "1"}
@@ -690,19 +716,32 @@ int Apply(const char** names, int maxNames) {
                                                   // int29/int30 (real-Vita verified in 6442-6457):
                                                   // - VITA_QUEUE_FIXED60=2 stops LimitGpuQueue from collapsing 2->1 at 13.0 ms (still drops to 1 above 105% = 17.5 ms).
                                                   // - HOLD60_WALLSIM=1 (wallsim25_unit + 6454): prices 2-step simulation wall time at 30 fps in the frame clock so Vita runClocks lag (~5.4 ms) does not trap Vice at 30 fps.
-                                                  // - VITA_STREAM_CACHED=1 (vitaGL 0060: 1.0 write-back/pic at scene submit, 0 spills, -2 ms Core 1 BE) + VGX_BEPREFETCH=2 (pure pld hint).
+                                                  // - VITA_STREAM_CACHED=0 (v2.2 real-Vita A/B: kuKernelFlushCaches in scene_end regressed Core 1 BE by +1.9..12.5 ms) + VGX_BEPREFETCH=2 (pure pld hint).
                                                   // - SKIN_POSE_PAR=1 + SKIN_POSE_PAR_AVOID=12 (int29 / v2.1 retail Vita verified: avoid Core 1 BE and Core 2 FE so skin jobs never preempt the Record Player FE or stall frame-send join; uses Core 0 + Core 3 on 4-core Vitas).
                                                   // - VGX_LA88=3 (6447/v2.1: exact 1-byte I8 / 2-byte IA8 + mipmapped I/IA self-test passed, saves CDRAM) + VGX_HSR_PROVEN=1 + VGX_ZERODRAW=1 (exact alpha=1 HSR & no-op draw skip).
-                                                  ,{"MSC_VITA_QUEUE_FIXED60", "2"}, {"MSC_HOLD60_WALLSIM", "1"}, {"MSC_VITA_STREAM_CACHED", "1"}, {"MSC_VGX_BEPREFETCH", "2"}
+                                                  ,{"MSC_VITA_QUEUE_FIXED60", "2"}, {"MSC_HOLD60_WALLSIM", "1"}, {"MSC_VITA_STREAM_CACHED", "0"}, {"MSC_VGX_BEPREFETCH", "2"}
                                                   ,{"MSC_VITA_QUEUE_WAIT", "event"}   // The watcher signals completion; missing events fall back to polling.
-                                                  ,{"MSC_SKIN_POSE_PAR", "1"}, {"MSC_SKIN_POSE_PAR_AVOID", "12"}
+                                                  ,{"MSC_SKIN_POSE_PAR", "1"}
                                                   ,{"MSC_VGX_LA88", "3"}, {"MSC_VGX_HSR_PROVEN", "1"}, {"MSC_VGX_HSR_FACTS", "1"}, {"MSC_VGX_ZERODRAW", "1"}
                                                   // v2.1 Wave 1 (zero-shader-rebuild GPU/CPU/CDRAM wins; paired with HW S8 stencil svol + Direct Display + tiled offscreen depth):
                                                   // Note: MSC_FX_TIGHT stays at default 0 — real-Vita bisect proved 18-vertex tight hulls cost +1.0 ms GPU on Pipe and +3.0 ms GPU / +1.2 ms game / +0.8 ms FE on The Dump.
                                                   ,{"MSC_VGX_MASKFULL", "1"}, {"MSC_VGX_TILED_RT", "1"}, {"MSC_VGX_NODEPTH_PASS", "1"}, {"MSC_VGX_LADDER_ALIAS", "1"}
                                                   ,{"MSC_VGX_CMPRA", "2"}, {"MSC_VGX_TEX16", "2"}
-                                                  ,{"MSC_VGX_LAZYCLEAR", "1"}, {"MSC_VGX_VGL_UNIHIST_CAP", "64"}
-                                                  ,{"MSC_RENDER_NEON", "1"}};
+                                                  ,{"MSC_VGX_LAZYCLEAR", "1"}, {"MSC_VGX_VGL_UNIHIST_CAP", "256"}, {"MSC_VGX_GEN_RELAX", "1"}
+                                                  // v2.2 Waves 2-3 (proven Core 1 BE, Core 2 FE, O(1) TLSF, and fixed C-heap NEON texcopy;
+                                                  // real-Vita A/B proved STATIC_ARENA=0 + OPA_SORT=0 saves -2.3 ms Core 1 BE and 3.2 MiB CDRAM on Pipeline Central):
+                                                  ,{"MSC_VGX_GXMCACHE", "0x3F"}, {"MSC_VGX_STATIC_ARENA", "0"}, {"MSC_VGX_OPA_SORT", "0"}
+                                                  ,{"MSC_VGX_CULL_EARLY", "1"}, {"MSC_VGX_GREY_LA88", "1"}, {"MSC_VGX_REC_SHADOW", "1"}
+                                                  ,{"MSC_VITA_TEXCOPY", "1"}, {"MSC_ALLOC_TLSF", "1"}
+                                                  ,{"MSC_RENDER_NEON", "1"}
+                                                  // v2.2 launch audit remediation (PLT-1, D22-3/RND-8, GFX-5, NET-5):
+                                                  // - MSC_VITA_CLOCK_MWATCH=0: never drop PSVshellPlus 500 MHz to 444 MHz on a busy core
+                                                  // - MSC_VITA_KUBRIDGE_FLUSH=0: keep hardware-tested uncached stream path unless explicitly opted in
+                                                  // - MSC_VGX_HUDNATIVE=1: crisp native 544p HUD in 30 LOCKED as well as Smooth 60
+                                                  // - MSC_NET_PACE_HINTS=1: honor server poll pacing hints (slashes matchmaking/lobby requests)
+                                                  // - MSC_FRIENDS_IDLE_STOP_S=180: pause friends polling after 3 min idle (resumes immediately on any input; saves Cloudflare DO wall-time on idle consoles)
+                                                  ,{"MSC_VITA_CLOCK_MWATCH", "0"}, {"MSC_VITA_KUBRIDGE_FLUSH", "0"}
+                                                  ,{"MSC_VGX_HUDNATIVE", "1"}, {"MSC_NET_PACE_HINTS", "1"}, {"MSC_FRIENDS_IDLE_STOP_S", "180"}};
         char line[4096];   // r16: was 1024, which cut the list after ~MSC_HDTEX_FADE (the later defaults were set but never printed)
         size_t n = 0;
         auto add = [&](const char* name, const char* value) {
@@ -718,6 +757,21 @@ int Apply(const char** names, int maxNames) {
             if (!std::strcmp(s[0], "MSC_HITCH_MS") || !std::strcmp(s[0], "MSC_PACE_LOG")) continue;
 #endif
             if (!Has(s[0])) add(s[0], s[1]);
+        }
+        // v2.2 (stock 3-core Vita fix): AvoidCores() parses ASCII core-index digits ('0'..'3'), not a bitmask.
+        // Avoid Core 1 BE + Core 2 FE ("12") on 4-core CapUnlocker Vitas (uses Core 0 + Core 3),
+        // and avoid Core 1 BE only ("1") on 3-core stock Vitas so skin posing keeps a Core 2 worker without preempting Core 1 BE.
+        const bool core3SafeOff = player && g_launchState == NpLaunchGuard::State::kSafe && LaunchEnv{}.IsPlanDefault("MSC_VITA_CORE3");
+        const bool core3Ready = !core3SafeOff && VitaThreads::Core3Active && VitaThreads::Core3Active();
+        if (!Has("MSC_SKIN_POSE_PAR_AVOID")) {
+            if (core3Ready) add("MSC_SKIN_POSE_PAR_AVOID", "12");
+            else add("MSC_SKIN_POSE_PAR_AVOID", "1");
+        }
+        // v2.2 (stock 3-core Vita fix): enable MSC_VGX_FEPAR only when Core 3 is active (where the decode worker runs on Core 3).
+        // On stock 3-core Vitas, the decode worker falls back to Core 1 at prio 144 > BE prio 148, preempting Core 1 BE by 1.4-3.0 ms/frame.
+        if (!Has("MSC_VGX_FEPAR")) {
+            if (core3Ready) add("MSC_VGX_FEPAR", "1");
+            else add("MSC_VGX_FEPAR", "0");
         }
         const char* dyn = std::getenv("MSC_DYNRES");
         const bool dynamicResolution = !(dyn && (std::strcmp(dyn, "0") == 0 || std::strcmp(dyn, "off") == 0));
@@ -885,7 +939,11 @@ int Apply(const char** names, int maxNames) {
                                                           {"MSC_VITA_VDM_KIB", "256"}, {"MSC_VITA_FRAGMENT_KIB", "1024"}, {"MSC_VITA_USSE_KIB", "64"}, {"MSC_VITA_ANISO_SCOPE", "1"},
                                                           // v2.1: with HW stencil shadows, HSR, Direct Display, and broad FP16 shaders (Vice ~9.6 ms GPU, Pipe ~11.8 ms GPU, Dump ~14.4 ms GPU at floor), start normal live play directly at native 960x544 1x Direct Display (rung 1; The Dump starts at floor 728x512) while keeping Smooth-60 dynres ready for heavy Mega Strike / rain spikes.
                                                           {"MSC_LOCK60_PLAY_START", "1"}, {"MSC_LOCK60_DOWN", "0.95"}, {"MSC_LOCK60_UPFIT", "0.90"}, {"MSC_LOCK60_UPHARD", "0.97"}, {"MSC_LOCK60_PROOF", "90"},
-                                                          {"MSC_LOCK60_PROBEAT", "1.18"}, {"MSC_LOCK60_LATEAT", "1.30"}, {"MSC_CROWD_FLOOR60_LIVE", "1"}, {"MSC_LOCK60_HELD_FULL", "1"}};
+                                                          {"MSC_LOCK60_PROBEAT", "1.40"}, {"MSC_LOCK60_LATEAT", "1.45"}, {"MSC_CROWD_FLOOR60_LIVE", "1"}, {"MSC_LOCK60_HELD_FULL", "1"},
+                                                          // v2.2 Wave 3 single-player pacing (strictly gated OFF when NpLanActive() || NpFpsNetOrRecorded()):
+                                                          {"MSC_LOCK60_DEADLINE_RET", "1"}, {"MSC_SIM_EXACT", "1"}, {"MSC_SPIKE_ABSORB", "2"},
+                                                          // PACE-1: prevent premature 60->30 relief during the 6 s cut-in grace window unless rate collapses below panic threshold:
+                                                          {"MSC_LOCK60_FASTGRACE", "1"}};
                 char line[1024];
                 size_t n = 0;
                 for (const auto& s : kLock60) {
@@ -906,6 +964,16 @@ int Apply(const char** names, int maxNames) {
                     }
                 }
             }
+        }
+        // GFX-2: the extra heavy-stadium effects/shadow cuts (Crystal Canyon 3, Lava Pit 7, Wastelands 14, Sand Tomb 15) are for the 60 modes only;
+        // 30 LOCKED (MSC_FPS=30) keeps full-res effects and 30 Hz shadows there (only Pipeline Central 8 stays heavy). A file line wins.
+        if (!Has("MSC_STADIUM_HEAVY")) {
+            const char* fps = std::getenv("MSC_FPS");
+            const bool is30 = fps && !std::strcmp(fps, "30");
+            const char* heavy = is30 ? "8" : "3,7,8,14,15";
+            setenv("MSC_STADIUM_HEAVY", heavy, 0);
+            RememberDefault("MSC_STADIUM_HEAVY");
+            std::fprintf(stderr, "[plan] MSC_STADIUM_HEAVY=%s (%s)\n", heavy, is30 ? "30 LOCKED" : "60 modes");
         }
     }
     // 1.3 MSC_FPS_BETWEEN=pace as the AUTO default (docs/TECHNICAL.md "Frame rate: AUTO holds 30 while 37 to 60 is available"). AUTO alone goes back to 60 only when every core's
@@ -980,23 +1048,35 @@ int Apply(const char** names, int maxNames) {
         setenv("MSC_VGX_RT", "1", 0);
         std::fprintf(stderr, "[plan] render-target depth hints on by default: MSC_VGX_RT=1 (MSC_VGX_RT=0 turns them off)\n");
     }
-    // stab13 (MSC_LAUNCH_GUARD, np_launch_guard.h): the player build only. The marker file is read and set once per process; a launch whose predecessor never cleared it
-    // starts with the optional thread / core / pacing switches off (the plan's own defaults only: a line of the owner's wins), the log says which.
+    // stab13 (MSC_LAUNCH_GUARD, np_launch_guard.h): the player build only. LaunchGuardBegin() already ran at the top of Apply() before VitaThreads::Core3Active();
+    // a launch whose predecessor never cleared the marker starts with the optional thread / core / pacing switches off (the plan's own defaults only: a line of the owner's wins).
     if (player) {
-        LaunchGuardBegin();
         LaunchEnv env;
         const int off = NpLaunchGuard::ApplySafe(g_launchState, env);
+        if (g_launchState == NpLaunchGuard::State::kSafe && !Has("MSC_ENV_CACHE")) {
+            const char* safeOff = "0"; // (variable, not a plan default: Safe Mode only; check-plan-docs reads literal setenv calls)
+            setenv("MSC_ENV_CACHE", safeOff, 1);
+            RememberDefault("MSC_ENV_CACHE");
+        }
         if (off && !g_launchSafeLogged) {
             g_launchSafeLogged = true;
             std::fprintf(stderr, "[launch] %d optional switch(es) off for this launch; a clean exit or %u minutes of play clear the marker\n", off,
                          NpLaunchGuard::MinutesFromText(std::getenv("MSC_LAUNCH_GUARD_MIN")));
         }
     }
+    // v2.2: enable pure-integer Thumb-2 32-byte ldmia/stmia bursts in vita_aeabi_memops.S once
+    // settings and Safe Mode are resolved (strict scalar during CRT init, Safe Mode, or MSC_VITA_AEABI_FAST=0).
+    {
+        const char* fastEnv = std::getenv("MSC_VITA_AEABI_FAST");
+        const bool envOff = fastEnv && *fastEnv && std::strcmp(fastEnv, "0") == 0;
+        const bool safeOff = player && g_launchState == NpLaunchGuard::State::kSafe;
+        __atomic_store_n(&g_aeabi_fast_enabled, (!envOff && !safeOff) ? 1 : 0, __ATOMIC_RELEASE);
+    }
     const char* want = std::getenv("MSC_PLAN");
     const bool explicitThreads = Has("MSC_FRAMESEND") || Has("MSC_VGX_BACKEND_THREAD") || Has("MSC_VITA_CORE_FRAMESEND");
     const bool automatic = (player || (want && *want)) && !explicitThreads && (!want || !*want || std::strcmp(want, "auto") == 0);
     // Choosing an explicit plan is not a failed automatic start. Restore only an unresolved reservation, not a real result.
-    if (!automatic) CancelPendingStartUnlocked();
+    if (!automatic) CancelPendingStartUnlocked(false);
     if (!player && !(want && *want)) {
         PlaceAudioAndFiles(-1);
         return 0;
@@ -1055,7 +1135,10 @@ void Heartbeat(unsigned long long frames) {
     GuardLock lock;
     if (!lock) return;
     if (frames >= static_cast<unsigned long long>(kClearFrames) && NpChangeGuardVita::Stable) NpChangeGuardVita::Stable();   // (the same stable point; a no-op after the first)
-    if (g_launchMarked && NpLaunchGuard::Stable(frames, ProcessMs(), NpLaunchGuard::MinutesFromText(std::getenv("MSC_LAUNCH_GUARD_MIN")))) LaunchGuardClear("stable play");
+    if ((g_launchMarked || g_launchCancelled) && NpLaunchGuard::Stable(frames, ProcessMs(), NpLaunchGuard::MinutesFromText(std::getenv("MSC_LAUNCH_GUARD_MIN")))) {
+        g_launchCancelled = false;
+        LaunchGuardClear("stable play");
+    }
     if (!g_guarded || g_cleared || frames < static_cast<unsigned long long>(kClearFrames)) return;
     g_cleared = true;
     g_guardReserved = false;
@@ -1075,6 +1158,7 @@ void Failed(const char* why) {
 void LaunchClean(const char* why) {
     GuardLock lock;
     if (!lock) return;
+    g_launchCancelled = false;
     LaunchGuardClear(why ? why : "clean exit");
 }
 

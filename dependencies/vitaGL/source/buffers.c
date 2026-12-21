@@ -348,6 +348,10 @@ void glDeleteBuffers(GLsizei n, const GLuint *gl_buffers) {
 	for (int j = 0; j < n; j++) {
 		if (gl_buffers[j]) {
 			vbo *gpu_buf = (vbo *)gl_buffers[j];
+			if (gpu_buf->used_in_precomp) {
+				vgl_precomp_direct_flush();
+				gpu_buf->used_in_precomp = GL_FALSE;
+			}
 			if (vertex_array_unit == gl_buffers[j])
 				vertex_array_unit = 0;
 			if (uniform_array_unit == gl_buffers[j])
@@ -385,7 +389,14 @@ inline void glNamedBufferData(GLuint buffer, GLsizei size, const void *data, GLe
 		vgl_log("%s:%d glNamedBufferData called with size 0. Skipping...\n", __FILE__, __LINE__);
 		return;
 	}
+#else
+	if (!gpu_buf || size <= 0)
+		return;
 #endif
+	if (gpu_buf->used_in_precomp) {
+		vgl_precomp_direct_flush();
+		gpu_buf->used_in_precomp = GL_FALSE;
+	}
 #if defined(HAVE_SCRATCH_MEMORY) && !defined(DISABLE_CIRCULAR_POOL)
 	GLboolean was_scratch = gpu_buf->scratch;
 	GLboolean from_stream_arena = GL_FALSE; // GLB: cached stream arena (vglSetupCachedStream)
@@ -437,22 +448,33 @@ inline void glNamedBufferData(GLuint buffer, GLsizei size, const void *data, GLe
 #endif
 		gpu_buf->ptr = gpu_buf->alloc_func(size);	
 
-#ifndef SKIP_ERROR_HANDLING
 	if (!gpu_buf->ptr) {
+		gpu_buf->size = 0;
+		gpu_buf->mapped = GL_FALSE;
+		gpu_buf->last_frame = OBJ_NOT_USED;
+#ifndef SKIP_ERROR_HANDLING
 		SET_GL_ERROR(GL_OUT_OF_MEMORY)
-	}
+#else
+		return;
 #endif
+	}
 
 	gpu_buf->size = size;
+	gpu_buf->mapped = GL_FALSE;
 	gpu_buf->last_frame = OBJ_NOT_USED;
 
 	if (data) {
 #if defined(HAVE_SCRATCH_MEMORY) && !defined(DISABLE_CIRCULAR_POOL) && !defined(CIRCULAR_POOL_SPEEDHACK)
-		if (from_stream_arena && vgl_stream_is_cached_addr(gpu_buf->ptr))
+		if (from_stream_arena && vgl_stream_is_cached_addr(gpu_buf->ptr)) {
 			vgl_fast_memcpy(gpu_buf->ptr, data, size); // int31: CPU write into cached USER_RW arena (never sceDmacMemcpy behind D-cache)
-		else
+		} else
 #endif
+		if (vgl_addr_needs_dcache_flush(gpu_buf->ptr)) {
+			vgl_fast_memcpy(gpu_buf->ptr, data, size);
+			vgl_dcache_flush(gpu_buf->ptr, (size_t)size);
+		} else {
 			vgl_wr_copy(gpu_buf->ptr, data, size); // 0045: NEON bursts into the uncached pool when vglSetWriteCopy asks
+		}
 	}
 }
 
@@ -485,43 +507,59 @@ inline void glNamedBufferSubData(GLuint buffer, GLintptr offset, GLsizeiptr size
 #ifndef SKIP_ERROR_HANDLING
 	if (!gpu_buf) {
 		SET_GL_ERROR(GL_INVALID_OPERATION)
-	} else if (offset < 0 || offset + size > gpu_buf->size) {
+	} else if (!gpu_buf->ptr) {
+		SET_GL_ERROR(GL_OUT_OF_MEMORY)
+	} else if (offset < 0 || size < 0 || offset + size > gpu_buf->size) {
 		SET_GL_ERROR(GL_INVALID_VALUE)
 	} else if (size == 0) {
 		vgl_log("%s:%d glNamedBufferSubData called with size 0. Skipping...\n", __FILE__, __LINE__);
 		return;
 	}
+#else
+	if (!gpu_buf || !gpu_buf->ptr || size <= 0)
+		return;
 #endif
 
 #ifndef BUFFERS_SPEEDHACK
 	// Allocating a new buffer
 	if (gpu_buf->last_frame != OBJ_NOT_USED && (vgl_framecount - gpu_buf->last_frame <= FRAME_PURGE_FREQ)) {
-#if defined(HAVE_SCRATCH_MEMORY) && !defined(DISABLE_CIRCULAR_POOL)
+#if defined(HAVE_SCRATCH_MEMORY) && !defined(DISABLE_CIRCULAR_POOL) && !defined(CIRCULAR_POOL_SPEEDHACK)
+		uint8_t *ptr = gpu_buf->scratch ? (vgl_stream_is_cached_addr(gpu_buf->ptr) ? vgl_reserve_stream_pool(gpu_buf->size) : vgl_reserve_data_pool(gpu_buf->size)) : gpu_buf->alloc_func(gpu_buf->size);
+#elif defined(HAVE_SCRATCH_MEMORY) && !defined(DISABLE_CIRCULAR_POOL)
 		uint8_t *ptr = gpu_buf->scratch ? vgl_reserve_data_pool(gpu_buf->size) : gpu_buf->alloc_func(gpu_buf->size);
 #else
 		uint8_t *ptr = gpu_buf->alloc_func(gpu_buf->size);
 #endif
 
-#ifdef LOG_ERRORS
 		if (!ptr) {
+#ifdef LOG_ERRORS
 			vgl_log("%s:%d glBufferSubData failed to alloc a buffer of %ld bytes. Buffer content won't be updated.\n", __FILE__, __LINE__, gpu_buf->size);
-			return;
-		}
 #endif
+#ifndef SKIP_ERROR_HANDLING
+			SET_GL_ERROR(GL_OUT_OF_MEMORY)
+#else
+			return;
+#endif
+		}
 
 		// Copying up previous data combined to modified data
-		// int32 (Carbon S2): never call sceDmacMemcpy behind dirty ARM D-cache on cached USER_RW stream arena buffers
-#if defined(HAVE_SCRATCH_MEMORY) && !defined(DISABLE_CIRCULAR_POOL) && !defined(CIRCULAR_POOL_SPEEDHACK)
-		if (vgl_stream_is_cached_addr(gpu_buf->ptr) || vgl_stream_is_cached_addr(ptr)) {
+		// int32 (Carbon S2): never call sceDmacMemcpy behind dirty ARM D-cache on cached USER_RW stream arena, VGL_MEM_EXTERNAL, or has_cached_mem buffers
+		const GLboolean dst_cached = vgl_addr_needs_dcache_flush(ptr);
+		const GLboolean src_cached = vgl_addr_needs_dcache_flush(gpu_buf->ptr);
+		if (dst_cached || src_cached) {
 			if (offset > 0)
 				vgl_fast_memcpy(ptr, gpu_buf->ptr, offset);
 			vgl_fast_memcpy(ptr + offset, data, size);
 			if (gpu_buf->size - size - offset > 0)
 				vgl_fast_memcpy(ptr + offset + size, (uint8_t *)gpu_buf->ptr + offset + size, gpu_buf->size - size - offset);
-			vgl_stream_touch(ptr);
-		} else
+#if !defined(DISABLE_CIRCULAR_POOL) && !defined(CIRCULAR_POOL_SPEEDHACK)
+			if (vgl_stream_is_cached_addr(ptr))
+				vgl_stream_touch(ptr);
+			else
 #endif
-		{
+			if (dst_cached)
+				vgl_dcache_flush(ptr, (size_t)gpu_buf->size);
+		} else {
 			if (offset > 0)
 				vgl_memcpy(ptr, gpu_buf->ptr, offset);
 			vgl_memcpy(ptr + offset, data, size);
@@ -537,18 +575,30 @@ inline void glNamedBufferSubData(GLuint buffer, GLintptr offset, GLsizeiptr size
 
 		gpu_buf->ptr = ptr;
 		gpu_buf->last_frame = OBJ_NOT_USED;
+		if (gpu_buf->used_in_precomp) {
+			vgl_precomp_direct_flush();
+			gpu_buf->used_in_precomp = GL_FALSE;
+		}
 	} else
 #endif
 	{
+		if (gpu_buf->used_in_precomp) {
+			vgl_precomp_direct_flush();
+			gpu_buf->used_in_precomp = GL_FALSE;
+		}
+		void *dst = (uint8_t *)gpu_buf->ptr + offset;
 #if !defined(DISABLE_CIRCULAR_POOL) && !defined(CIRCULAR_POOL_SPEEDHACK)
-		if (vgl_stream_is_cached_addr((uint8_t *)gpu_buf->ptr + offset))
-			vgl_fast_memcpy((uint8_t *)gpu_buf->ptr + offset, data, size); // int31: CPU write into cached USER_RW arena
-		else
-			vgl_wr_copy((uint8_t *)gpu_buf->ptr + offset, data, size); // 0045
-		vgl_stream_touch((uint8_t *)gpu_buf->ptr + offset); // GLB
-#else
-		vgl_wr_copy((uint8_t *)gpu_buf->ptr + offset, data, size); // 0045
+		if (vgl_stream_is_cached_addr(dst)) {
+			vgl_fast_memcpy(dst, data, size); // int31: CPU write into cached USER_RW arena
+			vgl_stream_touch(dst); // GLB
+		} else
 #endif
+		if (vgl_addr_needs_dcache_flush(dst)) {
+			vgl_fast_memcpy(dst, data, size);
+			vgl_dcache_flush(dst, (size_t)size);
+		} else {
+			vgl_wr_copy(dst, data, size); // 0045
+		}
 	}
 }
 
@@ -585,11 +635,22 @@ inline void *glMapNamedBuffer(GLuint buffer, GLenum access) {
 	default:
 		SET_GL_ERROR_WITH_RET(GL_INVALID_ENUM, NULL);
 	}
+#endif
 
 	if (!gpu_buf) {
+#ifndef SKIP_ERROR_HANDLING
 		SET_GL_ERROR_WITH_RET(GL_INVALID_OPERATION, NULL)
-	}
+#else
+		return NULL;
 #endif
+	}
+	if (!gpu_buf->ptr) {
+#ifndef SKIP_ERROR_HANDLING
+		SET_GL_ERROR_WITH_RET(GL_OUT_OF_MEMORY, NULL)
+#else
+		return NULL;
+#endif
+	}
 
 	// FIXME: Current implementation doesn't take into account 'last_frame' state
 	gpu_buf->mapped = GL_TRUE;
@@ -624,9 +685,14 @@ inline void *glMapNamedBufferRange(GLuint buffer, GLintptr offset, GLsizeiptr le
 #ifndef SKIP_ERROR_HANDLING
 	if (!gpu_buf) {
 		SET_GL_ERROR_WITH_RET(GL_INVALID_OPERATION, NULL)
+	} else if (!gpu_buf->ptr) {
+		SET_GL_ERROR_WITH_RET(GL_OUT_OF_MEMORY, NULL)
 	} else if (offset < 0 || offset + length > gpu_buf->size) {
 		SET_GL_ERROR_WITH_RET(GL_INVALID_VALUE, NULL)
 	}
+#else
+	if (!gpu_buf || !gpu_buf->ptr)
+		return NULL;
 #endif
 
 	// FIXME: Current implementation doesn't take into account 'last_frame' state
@@ -663,13 +729,24 @@ inline GLboolean glUnmapNamedBuffer(GLuint buffer) {
 	if (!gpu_buf || !gpu_buf->mapped) {
 		SET_GL_ERROR_WITH_RET(GL_INVALID_OPERATION, GL_FALSE)
 	}
+#else
+	if (!gpu_buf)
+		return GL_FALSE;
 #endif
 
 	gpu_buf->last_frame = OBJ_NOT_USED;
 	gpu_buf->mapped = GL_FALSE;
+	if (gpu_buf->used_in_precomp) {
+		vgl_precomp_direct_flush();
+		gpu_buf->used_in_precomp = GL_FALSE;
+	}
 #if !defined(DISABLE_CIRCULAR_POOL) && !defined(CIRCULAR_POOL_SPEEDHACK)
-	vgl_stream_touch(gpu_buf->ptr); // 0054: the writes made while it was mapped
+	if (gpu_buf->ptr && vgl_stream_is_cached_addr(gpu_buf->ptr))
+		vgl_stream_touch(gpu_buf->ptr); // 0054: the writes made while it was mapped
+	else
 #endif
+	if (gpu_buf->ptr && gpu_buf->size > 0 && vgl_addr_needs_dcache_flush(gpu_buf->ptr))
+		vgl_dcache_flush(gpu_buf->ptr, (size_t)gpu_buf->size);
 	return GL_TRUE;
 }
 
@@ -695,22 +772,37 @@ GLboolean glUnmapBuffer(GLenum target) {
 void glFlushMappedNamedBufferRange(GLuint buffer, GLintptr offset, GLsizeiptr length) {
 	THREAD_SAFE()
 
-#ifndef SKIP_ERROR_HANDLING
 	vbo *gpu_buf = (vbo *)buffer;
-
+#ifndef SKIP_ERROR_HANDLING
 	if (!gpu_buf || !gpu_buf->mapped) {
 		SET_GL_ERROR(GL_INVALID_OPERATION)
 	} else if (offset < 0 || offset + length > gpu_buf->size) {
 		SET_GL_ERROR(GL_INVALID_VALUE)
 	}
+#else
+	if (!gpu_buf || !gpu_buf->ptr)
+		return;
 #endif
+	if (gpu_buf->used_in_precomp) {
+		vgl_precomp_direct_flush();
+		gpu_buf->used_in_precomp = GL_FALSE;
+	}
+	if (offset >= 0 && length > 0 && gpu_buf && gpu_buf->ptr && offset <= gpu_buf->size && length <= gpu_buf->size - offset) {
+		void *dst = (uint8_t *)gpu_buf->ptr + offset;
+#if !defined(DISABLE_CIRCULAR_POOL) && !defined(CIRCULAR_POOL_SPEEDHACK)
+		if (vgl_stream_is_cached_addr(dst))
+			vgl_stream_touch(dst);
+		else
+#endif
+		if (vgl_addr_needs_dcache_flush(dst))
+			vgl_dcache_flush(dst, (size_t)length);
+	}
 }
 
 void glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length) {
 	THREAD_SAFE()
 
-#ifndef SKIP_ERROR_HANDLING
-	vbo *gpu_buf;
+	vbo *gpu_buf = NULL;
 	switch (target) {
 	case GL_ARRAY_BUFFER:
 		gpu_buf = (vbo *)vertex_array_unit;
@@ -723,14 +815,10 @@ void glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length)
 		break;
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
+		return;
 	}
 
-	if (!gpu_buf || !gpu_buf->mapped) {
-		SET_GL_ERROR(GL_INVALID_OPERATION)
-	} else if (offset < 0 || offset + length > gpu_buf->size) {
-		SET_GL_ERROR(GL_INVALID_VALUE)
-	}
-#endif
+	glFlushMappedNamedBufferRange((GLuint)gpu_buf, offset, length);
 }
 
 inline void glGetNamedBufferParameteriv(GLuint buffer, GLenum pname, GLint *params) {
@@ -1005,8 +1093,15 @@ void vglBufferData(GLenum target, const GLvoid *data) {
 	if (!gpu_buf) {
 		SET_GL_ERROR(GL_INVALID_OPERATION)
 	}
+#else
+	if (!gpu_buf)
+		return;
 #endif
 
+	if (gpu_buf->used_in_precomp) {
+		vgl_precomp_direct_flush();
+		gpu_buf->used_in_precomp = GL_FALSE;
+	}
 	gpu_buf->ptr = (GLvoid *)data;
 }
 

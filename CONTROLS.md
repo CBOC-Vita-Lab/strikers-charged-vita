@@ -1,33 +1,51 @@
 # Controls
 
 The native player defaults to **Modern**. Choose Modern or Classic in the
-port's Settings screen; Triangle there opens its control guide. The tables
-below follow `native/platform/sdk/input/np_control_table.h`. Source review
-does not replace a complete current-build Vita input test.
+in-game **VITA SETTINGS** menu (Triangle opens a button guide on the SAFE START
+and ONLINE ACCOUNT screens). The tables below follow
+`native/platform/sdk/input/np_control_table.h`. Source review does not replace
+a complete current-build Vita input test.
 
 ## Port Settings
 
-Pause a match and pick **VITA SETTINGS**, or open **OPTIONS** in the main menu and pick **VITA SETTINGS** in the bottom corner
-(the button that says DONE on the other screens; not while a LAN or online game is running). Every setting is there. The LiveArea bubble no longer has a Settings
-tile (an old one just starts the game). If a setting ever stops the game from starting, hold **L + R** while it starts: **SAFE START** resets the settings.
-The game pauses while settings are open.
+Pause a match and pick **VITA SETTINGS**, or open **OPTIONS** in the main menu
+and pick **VITA SETTINGS** in the bottom corner (the button that says DONE on
+the other screens; not available while a LAN or online game is running). Every
+setting is there. The LiveArea bubble no longer has a Settings tile (an old one
+just starts the game). If a setting ever stops the game from starting, hold
+**L + R** while it starts: **SAFE START** lets you reset settings. The game
+pauses while settings are open.
 
-- **L / R:** change page (Picture, Game, Controls, Multiplayer, System).
-- **Circle:** return to your game. With unsaved changes it asks first: keep
-  editing, discard or save.
-- **Save and Return:** keep playing; saved changes apply on the next launch.
-- **Save and Restart:** apply changes now, after a separate restart confirmation.
+- **MORE (n/5) bar:** move between the five pages at the bottom of the panel:
+  - **MAIN:** All Characters, All Stadiums, Frame Rate, Controls, Language
+  - **PICTURE:** Crowd, Sharpness, Blur (Depth of Field), HD Characters *(shown only when an optional HD texture pack `hdtex.pack` is installed)*
+  - **TOUCH:** Rear Touch, Mega Save (aim), Save Speed, Touch Strike, Touch Shakedown
+  - **MATCH:** Less Shake, Mega Strikes, Game Fixes, Pointer Speed
+  - **ONLINE:** Connection, ONLINE ACCOUNT, RESET TO DEFAULTS
+- **Cross:** cycle the highlighted option (or open ONLINE ACCOUNT / RESET TO DEFAULTS).
+- **Start** or **Circle** *(Square in Classic)*: leave VITA SETTINGS. If you
+  changed anything, a popup lets you pick **SAVE**, **SAVE AND START AGAIN**
+  (offered from OPTIONS when a change needs a restart), **DON'T SAVE**, or
+  **KEEP EDITING**.
 
-**Language** (Game page): English, Spanish or French. The Settings screen
-switches as soon as you pick one, so you can read the rest of it in your
-language; the game's menus, the online and local multiplayer menus and the
-port's messages follow at the next start. In Spanish and French the control
-guide (Triangle) is translated too; the game's own tutorial texts still name the
-Wii's buttons (see [Known Issues](KNOWN-ISSUES.md)).
+**Frame Rate** (MAIN page):
+- **SMOOTH 60** *(default)*: up to 60 fps with dynamic 3D resolution between
+  native `960×544` and `800×544`, stepping down to a steady 30 fps only when a
+  scene is too heavy.
+- **NATIVE 60**: up to 60 fps while keeping 3D rendering at full native
+  `960×544` everywhere.
+- **30 LOCKED**: constant 30 fps at full native `960×544` with `2× MSAA`.
 
-To enable the existing extra-arena option, turn **Bonus Stadiums** on (Game
-page), then
-choose **Save and Restart** and confirm. This does not change earned progress.
+**Language** (MAIN page): **AUTOMATIC** (follows your Vita's system language),
+**English**, **Spanish**, or **French**. Changes apply at the next start (both
+the game's North American text and the port's own menus, guides, and messages).
+In Spanish and French, the game's own tutorial texts still name the Wii's
+buttons (see [Known Issues](KNOWN-ISSUES.md)).
+
+To unlock every stadium without changing earned progress, turn **All Stadiums**
+(**UNLOCK ALL STADIUMS**) on from the **MAIN** page, then save and restart
+(choose **SAVE AND START AGAIN** from OPTIONS). **All Characters** on the same
+page works the same way.
 
 ## Modern
 
@@ -93,5 +111,7 @@ computer team's visibility is widened so the closer camera does not simply
 hide passing and item opportunities from it.
 
 Existing saves keep their camera choice until changed. The touch, PS TV, and
-multi-controller mappings above are backed by automated host tests; community
-testing across additional DualShock 3/4 and PS TV setups is welcome.
+multi-controller mappings above are backed by automated host tests, though
+2–4 player PS TV and Bluetooth multi-controller setups have only had light
+hardware testing so far; community feedback across additional DualShock 3/4
+and PS TV setups is welcome.

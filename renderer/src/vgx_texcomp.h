@@ -1054,8 +1054,12 @@ private:
         const bool room = held_ + allBytes <= P.holdBytes && !(P.freeHeap && P.freeHeap() < P.heapFloor + allBytes);
 #endif
         if (room) {
+#ifdef __EXCEPTIONS
             try { r.src = levels; }
             catch (...) { r.src.clear(); r.src.shrink_to_fit(); ++C.copyFail; r.state = kIdle; r.cls = kClsCap; return false; }
+#else
+            r.src = levels;
+#endif
             r.heldBytes = static_cast<uint32_t>(allBytes);
             held_ += allBytes;
             C.heldBytes = held_;

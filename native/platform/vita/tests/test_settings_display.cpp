@@ -20,9 +20,10 @@ uint32_t* pending = nullptr;
 std::vector<uint32_t> displayed;
 int pauses = 0, resumes = 0;
 bool failAlloc = false, failBase = false, failSet = false, failWait = false, bootActive = false;
+bool singleCopy = false;   // MEM-2 fallback: PresentScreen copies the finished picture into the one shown surface
 
 void CheckDisplayed() {
-    if (current) assert(std::equal(displayed.begin(), displayed.end(), current));
+    if (current && !singleCopy) assert(std::equal(displayed.begin(), displayed.end(), current));
 }
 }
 
@@ -83,8 +84,33 @@ int main(int argc, char** argv) {
     failBase = std::strcmp(mode, "base-failure") == 0;
     uint32_t* screen = VitaConsole::TakeScreen();
     if (failAlloc || failBase) {
-        assert(!screen && pauses == 0 && blocks.size() == 1 && !pending);
+        // MEM-2: no CDRAM for a second framebuffer (a running game leaves ~1 MiB): the screen still opens, drawn off screen into a
+        // host-heap shadow and copied into the console's own surface, which stays the only scanout buffer and is never freed.
+        uint32_t* const consoleSurface = current;
+        assert(screen && screen != current && pauses == 1 && blocks.size() == 1 && !pending);
         CheckDisplayed();
+        NpSettings::State state;
+        NpSettings::Load(state, nullptr);
+        for (int frame = 0; frame < 3; ++frame) {
+            NpSettings::Draw(screen, state, 0, frame % NpSettings::RowCount(0), "", false, true);
+            CheckDisplayed();   // drawing never touches the shown surface
+            const std::vector<uint32_t> completed(screen, screen + kPixels);
+            singleCopy = true;
+            uint32_t* const next = VitaConsole::PresentScreen();
+            singleCopy = false;
+            assert(next == screen && !pending && current == consoleSurface && VitaConsole::Pixels() == consoleSurface);
+            assert(std::equal(completed.begin(), completed.end(), current));
+            assert(VitaConsole::TakeScreen() == screen);
+        }
+        const std::vector<uint32_t> last(current, current + kPixels);
+        VitaConsole::ReleaseScreen(true);
+        assert(blocks.size() == 1 && current == consoleSurface && VitaConsole::Pixels() == consoleSurface && pauses == 1);
+        assert(std::equal(last.begin(), last.end(), current));
+        failAlloc = failBase = false;   // CDRAM back: the next open is double-buffered again
+        screen = VitaConsole::TakeScreen();
+        assert(screen && screen != current && blocks.size() == 2 && pauses == 2);
+        VitaConsole::ReleaseScreen(true);
+        assert(blocks.size() == 1);
         std::puts(mode);
         return 0;
     }

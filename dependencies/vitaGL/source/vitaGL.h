@@ -1132,8 +1132,13 @@ GLboolean vglDrawElementsDirect(GLenum mode, GLsizei count, uint32_t idx_offset,
 // 1.3 (from the Galaxy port's draw caches): frag_memo keeps per program what the shader patcher answered; uni_reuse lets a program whose uniforms did not change since its last
 // copy in this scene name that copy again. Neither changes what is drawn.
 #define VGL_HAS_DRAW_CACHES 1
-void vglSetDrawCaches(GLboolean frag_memo, GLboolean uni_reuse); // uni_reuse 2 (be26): also an older copy of the scene that holds the same bytes (VGL_UNI_HIST per program and stage)
+void vglSetDrawCaches(GLboolean frag_memo, GLboolean uni_reuse); // uni_reuse 2 (be26): also an older copy of the scene that holds the same bytes
 void vglSetUniHistCap(uint32_t bytes); // gem2b: the uni_reuse 2 history only for default uniform buffers of at most this many bytes (0: all)
+void vglSetUniHistMaxBytes(uint32_t max_bytes); // v2.2 alias for vglSetUniHistCap
+void vglPrecompDirectDraws(int enable, uint32_t max_records);
+void vglGetPrecompDirectStats(uint32_t *out8);
+void vglSetDirectStreamFast(int enable);
+uint32_t vglGetDirectStreamHits(void);
 void vglSetViewportExact(GLboolean exact); // 1.3 glViewport halves as floats (patch 0025; default GL_TRUE)
 void vglSetMaskKeep(GLboolean on); // 1.3 MASK_KEEP (patch 0026; default GL_FALSE): a scissor mask rebuild the depth/stencil surface already holds is not drawn
 void vglGetMaskKeepStats(uint32_t *drawn, uint32_t *kept); // 1.3 MASK_KEEP: mask rebuilds drawn and not drawn so far (counted with the switch off too)
@@ -1400,6 +1405,9 @@ void vglSetupShaderPatcher(uint32_t buffer_mem_size, uint32_t vertex_usse_mem_si
 void vglSetupRuntimeShaderCompiler(shark_opt opt_level, int32_t use_fastmath, int32_t use_fastprecision, int32_t use_fastint);
 // v2.1 (Galaxy 0047): fragment-only fastprecision/fastint (vertex shaders stay full-precision FP32).
 void vglSetupRuntimeShaderCompilerFrag(shark_opt opt_level, int32_t use_fastmath, int32_t frag_fastprecision, int32_t frag_fastint);
+// v2.2 (Galaxy 0050): defer loading libshacccg until first uncached shader compile (must be called before vglInit*).
+void vglSetLazyShaderCompiler(GLboolean enable);
+GLboolean vglHasShaderCompiler(void);
 
 // Load a precompiled gxp binary to a given shader handle
 void vglShaderGxpBinary(GLsizei count, const GLuint *handles, const void *binary, GLsizei length);
@@ -1620,6 +1628,8 @@ GLboolean vglSetNextSceneValidRegion(GLint xMax, GLint yMax);
 uint32_t vglGetValidRegionScenes(void);
 uint32_t vglGetValidRegionRefusals(void);
 uint32_t vglGetSceneBeginFailures(void);
+uint32_t vglGetDisplayFlipFailures(void);
+void vglSetNextSceneDepthModes(GLboolean force_load, GLboolean force_store);
 int vglMakeDisplayTexture(GLuint name);
 int vglIsDisplayTexture(GLuint name);
 int vglSetNextFlip(GLuint name);
@@ -1627,6 +1637,17 @@ uint32_t vglGetDirectFlips(void);
 uint32_t vglGetDirectRefusals(void);
 uint32_t vglGetDisplayTextures(void);
 uint32_t vglGetDisplayFailure(uint32_t *out);
+// v2.2 (Galaxy 0047 + 0050): pre-reserve full compressed mip chains & allocate linear mip storage without downscale passes.
+void vglReserveCompressedMips(GLboolean enable);
+GLboolean vglGetReserveCompressedMips(void);
+void vglAllocTextureMips(GLenum target);
+void vglAllocTextureMipsLevels(GLenum target, int levels);
+// v2.2: program switch that preserves clean uniform ring bindings when dirty_stages bits (1=vert, 2=frag) are clear.
+void vglUseProgramClean(GLuint prog, uint8_t dirty_stages);
+// v2.2: reset vitaGL's GXM state cache after an external sceGxmMidSceneFlush.
+void vglResetGxmStateCache(void);
+// v2.2: Safe Mode gate for kubridge D-cache flush probing/calls (default GL_TRUE; GL_FALSE forces sceKernelSyncVMDomain fallback without calling kubridge).
+void vglSetAllowKubridgeFlush(GLboolean allow);
 
 #ifdef __cplusplus
 }

@@ -43,7 +43,7 @@ KILL_SWITCH = ""                   # comma list: all, register, rooms, ranked, r
 MAINTENANCE_MESSAGE = ""
 REQUIRE_APP_VERSION = "1"          # production: every request must carry X-Msc-App (version gating fails closed). Tests set "0" explicitly.
 MIN_APP_VERSION = "2.0.0"          # production: refuse pre-2.0 clients at the Worker edge with 426 update_required
-LATEST_APP_VERSION = "2.1.0"       # echoed as latestVersion in every error (clients show "Different version: please update the game to 2.1.0.")
+LATEST_APP_VERSION = "2.2.0"       # echoed as latestVersion in every error (clients show "Different version: please update the game to 2.2.0.")
 JOIN_ACK_SEC = "15"                # allow a Vita held-poll gap / Wi-Fi blip without cancelling a newly paired room
 QUEUE_REGION_STRICT_SEC = "5"      # brief same-region preference before opening cross-region ranked pairing
 QUEUE_BASE_WINDOW = "250"          # wider initial Elo window for a smaller player pool
@@ -60,6 +60,9 @@ TURN_REAL_BUDGET_GB = "300"
 # Daily request budget of THIS service: the free plan's 100,000 requests a day belong to the whole account and are shared with the other
 # online service, so each takes half (45,000 here; keep the two sums at most about 90,000). 0 = guard off. See README "Free-tier budget".
 DAILY_REQUEST_BUDGET = "45000"
+# Daily Durable Object duration budget (GB-s) of THIS service: the free plan's 13,000 GB-s/day belongs to the whole account and is shared across
+# services, so Strikers takes 5,500 GB-s/day (browsing/friends sheds at 75 % before hitting the account ceiling). 0 = guard off.
+DAILY_DO_GB_SEC_BUDGET = "5500"
 # Friends (wave 10) use the defaults in src/core/config.js: FRIENDS_MAX 64, FRIEND_ADDS_PER_DAY 40, FRIEND_INVITE_SEC 600. FRIENDS_MAX = "0" turns the friend routes off.
 HOLD_MAX_SEC = "55"                # held polls; 0 = every poll answered at once (rollback lever)
 

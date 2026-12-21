@@ -8,6 +8,14 @@ export const ONLINE_WINDOW_MS = 300_000; // active authenticated request in the 
 export const LIVE_CACHE_MS = 5_000;
 const MINUTE_MS = 60_000;
 
+/** Normalize a queue/info build fingerprint (trimmed lowercase hex; exact match only). */
+export function normalizeQueueBuild(raw) {
+  if (typeof raw !== 'string') return '';
+  const s = raw.trim();
+  if (!/^[0-9a-fA-F]{8,64}$/.test(s)) return '';
+  return s.toLowerCase();
+}
+
 /**
  * Snapshot of current anonymous service activity.
  * @param {object} c request context from app.js
@@ -47,14 +55,14 @@ export function liveStats(c, { build = '', includeOtherBuild = false } = {}) {
   }
 
   const lostMs = c.cfg.rooms.lostMs;
-  const myBuild = c.cfg.queue.sameBuild && typeof build === 'string' && build ? build.toLowerCase() : '';
+  const myBuild = c.cfg.queue.sameBuild ? normalizeQueueBuild(build) : '';
   let searchingRanked = 0;
   let searchingQuick = 0;
   let otherBuild = 0;
   for (const r of snap.qRows) {
     const held = c.holdingQueue && c.holdingQueue.has(r.pid);
     if (!held && c.now - r.last_poll_ms >= lostMs) continue; // skip ghosts just like tryPair()
-    const rowBuild = r.build || '';
+    const rowBuild = normalizeQueueBuild(r.build || '');
     const compat = !myBuild || !rowBuild || rowBuild === myBuild;
     if (!compat) {
       otherBuild++;

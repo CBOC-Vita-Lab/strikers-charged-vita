@@ -53,7 +53,7 @@ static uint64_t Hash(const void* p, size_t n) {
 }
 // 1.2 (suspend / resume): each open hands out a new port number; a call on a port that is not the current one fails, as it does on the console after the
 // system took the port away; g_failNext makes that many calls fail whatever the port; the volume calls are counted per port.
-static std::atomic<int> g_currentPort{0}, g_opens{0}, g_releases{0}, g_failNext{0}, g_failedCalls{0}, g_volumeCalls{0}, g_openFailures{0};
+static std::atomic<int> g_currentPort{0}, g_opens{0}, g_releases{0}, g_drains{0}, g_failNext{0}, g_failedCalls{0}, g_volumeCalls{0}, g_openFailures{0};
 static std::atomic<int> g_lastGoodPort{-1};
 extern "C" int sceAudioOutOpenPort(int, int, int, int) {
     if (g_openFailures.load() > 0) { --g_openFailures; return static_cast<int>(0x80260005); }
@@ -64,6 +64,7 @@ extern "C" int sceAudioOutOpenPort(int, int, int, int) {
 extern "C" int sceAudioOutReleasePort(int) { g_releases.fetch_add(1); return 0; }
 extern "C" int sceAudioOutSetVolume(int port, SceAudioOutChannelFlag, int*) { g_volumeCalls.fetch_add(1); return port == g_currentPort.load() ? 0 : static_cast<int>(0x80260001); }
 extern "C" int sceAudioOutOutput(int port, const void* buf) {
+    if (!buf) { g_drains.fetch_add(1); return 0; }   // DMA drain before sceAudioOutReleasePort
     if (g_failNext.load() > 0) { --g_failNext; g_failedCalls.fetch_add(1); return static_cast<int>(0x80260001); }
     if (g_currentPort.load() != 0 && port != g_currentPort.load()) { g_failedCalls.fetch_add(1); return static_cast<int>(0x80260001); }
     g_lastGoodPort.store(port);
@@ -217,14 +218,24 @@ int main() {
     CHECK(waitFor([&] { return g_n.load() >= atRecovery + 10; }, 3000));
     CHECK(g_failedCalls.load() == failed1);                     // a wake-up repair needs no failed call
     CHECK(g_lastGoodPort.load() == g_currentPort.load());
-    // the port cannot be opened at the first try: the thread keeps its pace and tries again
+    CHECK(g_drains.load() >= g_releases.load() && g_releases.load() > 0);  // DMA drained before every release
+    // a second wake event arriving during cooldown (after the first reopen completed) is NOT swallowed
+    const uint32_t reopensDelay = VitaAudio::Reopens();
+    const size_t nBeforeDelay = g_n.load();
+    VitaAudio::NotifyResume();
+    CHECK(waitFor([&] { return VitaAudio::Reopens() >= reopensDelay + 1; }, 3000));
+    CHECK(waitFor([&] { return g_n.load() > nBeforeDelay; }, 3000));   // thread finished ReopenPort() and entered cooldown
+    VitaAudio::NotifyResume();   // arrives while cooldown > 0
+    CHECK(waitFor([&] { return VitaAudio::Reopens() >= reopensDelay + 2; }, 3000));
+    // the port cannot be opened at the first try: the thread keeps its pace and tries again (g_reopens counts successful reopens only)
     const uint32_t reopens2 = VitaAudio::Reopens();
     g_openFailures.store(1);
     g_currentPort.store(-5);
-    CHECK(waitFor([&] { return VitaAudio::Reopens() >= reopens2 + 2; }, 6000));
+    CHECK(waitFor([&] { return VitaAudio::Reopens() >= reopens2 + 1; }, 6000));
     atRecovery = g_n.load();
     feed(200);
     CHECK(waitFor([&] { return g_n.load() >= atRecovery + 10; }, 3000));
+    CHECK(VitaAudio::Reopens() == reopens2 + 1);
     CHECK(g_lastGoodPort.load() == g_currentPort.load() && g_openFailures.load() == 0);
     // the sound reached the new port: loud periods in the tail of the run
     size_t loudAfter = 0;

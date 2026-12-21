@@ -25,6 +25,7 @@
 #include "np_vita_multipad.h"
 #include "../../../include/np/touch_diag.h"
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -67,6 +68,8 @@ uint64_t g_lastExtTapStamp = 0;
 uint64_t g_debugTapStamp = 0;
 bool g_rumbleState[kMaxSlots] = {};
 int g_rumblePort[kMaxSlots] = {-1, -1, -1, -1};
+uint32_t g_rumbleSlotEpoch[kMaxSlots] = {};
+std::atomic<uint32_t> g_rumbleSuspendEpoch{0};
 #endif
 
 // Wave 24 (feel24, X10; default OFF): MSC_STICK_DEAD=<raw units, 4..32> (default 16, the line above) and MSC_STICK_CURVE=<power 1..2, default 1 = linear> for the LEFT
@@ -173,6 +176,13 @@ static bool RumbleEnabled() {
 
 static void StopPortRumbleIfActive(int slot) {
     if (slot < 0 || slot >= kMaxSlots) return;
+    const uint32_t epoch = g_rumbleSuspendEpoch.load(std::memory_order_acquire);
+    if (g_rumbleSlotEpoch[slot] != epoch) {
+        g_rumbleState[slot] = false;
+        g_rumblePort[slot] = -1;
+        g_rumbleSlotEpoch[slot] = epoch;
+        return;
+    }
     if (g_rumbleState[slot] && g_rumblePort[slot] >= 0) {
         SceCtrlActuator zero{};
         sceCtrlSetActuator(g_rumblePort[slot], &zero);
@@ -351,6 +361,13 @@ bool ReadDebug(Raw& raw) {
 
 void SetRumble(int slot, bool on) {
     if (slot < 0 || slot >= kMaxSlots) return;
+    const uint32_t epoch = g_rumbleSuspendEpoch.load(std::memory_order_acquire);
+    if (g_rumbleSlotEpoch[slot] != epoch) {
+        // D22-12: PowerCallback zeroed hardware actuators on suspend; clear cached state so post-wake rumble is resent.
+        g_rumbleState[slot] = false;
+        g_rumblePort[slot] = -1;
+        g_rumbleSlotEpoch[slot] = epoch;
+    }
     if (!RumbleEnabled()) on = false;
     if (!g_slotsValid) RefreshSlots(true);
     const VitaMultiPad::Slot s = g_slots[slot];
@@ -378,6 +395,9 @@ void SetRumble(int slot, bool on) {
 void StopAllRumble() {
     for (int i = 0; i < kMaxSlots; ++i) SetRumble(i, false);
 }
+void NotifyPowerSuspend() {
+    g_rumbleSuspendEpoch.fetch_add(1, std::memory_order_release);
+}
 void SetMultiPadAllowed(bool allow) {
     if (allow == g_multiPadAllowed) return;
     g_multiPadAllowed = allow;
@@ -391,6 +411,7 @@ bool Read(Raw&) { return false; }
 bool ReadDebug(Raw&) { return false; }
 void SetRumble(int, bool) {}
 void StopAllRumble() {}
+void NotifyPowerSuspend() {}
 void SetMultiPadAllowed(bool) {}
 #endif
 
@@ -617,8 +638,18 @@ void NpVitaMapGcPad(const NpVitaInput* in, NpPadState* pad) {
 // Touch and the physical Mega Save controls are for a person: a nonempty MSC_INPUT_SCRIPT (a scripted
 // run, also after the script has ended) turns the minigame adapter off for the whole run.
 int NpVitaTouchAllowed(void) {
+#if defined(__vita__)
+    // CPU-9: MSC_INPUT_SCRIPT is fixed at boot on Vita; cache once to avoid repeated getenv() scans per touch poll.
+    static int allowed = -1;
+    if (allowed < 0) {
+        const char* script = std::getenv("MSC_INPUT_SCRIPT");
+        allowed = (!script || !*script) ? 1 : 0;
+    }
+    return allowed;
+#else
     const char* script = std::getenv("MSC_INPUT_SCRIPT");
     return !script || !*script;
+#endif
 }
 
 } // extern "C"

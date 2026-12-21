@@ -46,6 +46,24 @@ class ReleaseMetadataTests(unittest.TestCase):
         for digest in self.manifest["appUpdateFrom"]:
             self.assertRegex(digest, r"^[0-9a-f]{64}$")
 
+    def test_eboot_embeds_link_build_id_2_0_0(self):
+        # DET-4: guard against rebuilding without NP_LINK_BUILD_ID=2.0.0, which would split matchmaking/LAN.
+        self.assertEqual(self.release.get("buildOptions", {}).get("NP_LINK_BUILD_ID"), "2.0.0")
+        package = ROOT / self.manifest["package"]["path"]
+        with zipfile.ZipFile(package) as vpk:
+            eboot = vpk.read("eboot.bin")
+        fmt = b"%s build=%s rules=%02x\0"
+        pos = eboot.find(fmt)
+        self.assertGreaterEqual(pos, 0, "eboot.bin is missing the LAN/online fingerprint format string")
+        has_link_id = (b"\x002.0.0\x00" in eboot[pos:pos + 256]) or (b"build=2.0.0" in eboot)
+        self.assertTrue(has_link_id, "eboot.bin does not carry the 2.0.0 link build ID next to the fingerprint format")
+
+    def test_optional_source_commit_format(self):
+        # SEC-4: when recorded, docs/RELEASE.json sourceCommit must be a full 40-hex commit SHA.
+        commit = self.release.get("sourceCommit")
+        if commit is not None:
+            self.assertRegex(commit, r"^[0-9a-f]{40}$")
+
     def test_checksums_cover_tracked_files(self):
         listed = {}
         for line in (ROOT / "SHA256SUMS").read_text().splitlines():

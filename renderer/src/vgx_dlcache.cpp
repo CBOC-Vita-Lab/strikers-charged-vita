@@ -23,6 +23,7 @@
 #include <algorithm>
 #include "vgx_guestmem.h"
 #include "vgx_hle.h"
+#include "vgx_rec.h"
 #include "vgx_state.h"
 #include "vgx_perf_diag.h"
 #include "vgx_ext.h"
@@ -38,6 +39,8 @@
 #include <unordered_map>
 
 namespace vgx {
+
+uint8_t* g_staticSegCullPlane = nullptr;
 
 void DynBypassNote(const char* why, const uint8_t* list, uint32_t nbytes);   // (below: BypassNote without an entry)
 
@@ -56,6 +59,7 @@ struct Seg {
     uint32_t posMtxMax; // highest position-matrix row its vertices name
     uint32_t posMtxMask = 0; // MSC_VGX_PALCOMPACT: bit k = the matrix at row 3k is named by a vertex (0: unknown: a row that is no multiple of 3, or not below 30)
     bool boundsOk = false; // MSC_VGX_CULL: bounds holds the box of the decoded positions (not skinned, all finite)
+    uint8_t lastCullPlane = 7; // MSC_VGX_CULL coherent plane hint (0..4: L,R,T,B,behind-eye; 7: visible/none; fits in existing padding)
     float bounds[6] = {};  // min xyz, max xyz
     uint64_t vhash = 0; // W5 SKIN soft instancing: XXH3 of its decoded vertices (made at the build; the identity of what a batch buffer holds)
 };
@@ -82,6 +86,13 @@ struct Entry {
     uint64_t genArr[12] = {};
     uint32_t lo[12] = {}, hi[12] = {};
     uint64_t hash = 0;
+    // v2.2 (MP5 c04555af + 416834dd, MSC_VGX_DL_SAMPLE): up to 32 sampled 32-bit words of the list, indexed arrays,
+    // and skin buffers taken at Build. A single mismatch proves rewrite & skips full XXH3 ContentHash; equal samples
+    // fall through to full ContentHash (zero false hits). skipHash skips hashing arrays on sample-proved rebuilds.
+    uint32_t smp[32] = {};
+    uint8_t smpN = 0;
+    bool skipHash = false;
+    bool hashOk = true;
     uint64_t okWatch = ~0ull;      // MSC_VGX_DLWATCH: the watch epoch read just before the generations last found this entry valid (its pages are watched)
     bool watched = false;
     uint64_t watchMask = 0;        // gem2b MSC_VGX_DLWATCH_BUCKETS: the buckets of the entry's watched pages (WatchRangeMask); 0 = none known
@@ -244,7 +255,7 @@ void ReleaseBuffer(Entry& e) {
 }
 // MSC_VGX_DLWELD=0|1 (code default 0, Vita plan 0): see vgx_dlweld.h
 bool DlWeldOn() {
-    static const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_DLWELD", 0) != 0));
+    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_DLWELD", 0) != 0));
     return on;
 }
 void DlWeldLog() {
@@ -447,6 +458,7 @@ void Init() {
 bool BuildFast(); // MSC_VGX_BUILDFAST
 void SegBounds(Seg& s, const uint8_t* v) {
     s.boundsOk = false;
+    s.lastCullPlane = 7;
     if (!CullBoundsWanted()) return;
     const uint32_t stride = MakeLayout(s.layoutMask).stride;
     float lo[3], hi[3];
@@ -548,11 +560,12 @@ bool Build(Entry& e, const uint8_t* p, uint32_t nbytes) {
             s.srcOff = static_cast<uint32_t>(p - e.list);   // (e.list is the list being built: set by the caller)
             s.idxOffset = 0;
             s.vtxFirst = 0;
-            if (count <= SoftXformLimit() || count > 0xFFFF) e.promotable = false;
-            if (count > 0xFFFF) e.smallOk = false;
             const bool sk = e.skin && SkinPosIndexed(plan); // (W5 SKIN)
             if (e.skin && !sk) SkinNoteMissed(count);
             if (sk) s.layoutMask |= VL_SKIN;
+            const bool canSoftXform = !sk && g.vcd[0] == 0;
+            if ((canSoftXform && count <= SoftXformLimit()) || count > 0xFFFF) e.promotable = false;
+            if (count > 0xFFFF) e.smallOk = false;
             e.verts.resize(e.verts.size() + static_cast<size_t>(count) * MakeLayout(s.layoutMask).stride);
             ArraySpans sp;
             DecodeVertices(plan, p, count, e.verts.data() + s.offset, &sp, sk && SkinDirect() ? MakeLayout(s.layoutMask).stride : 0);
@@ -576,12 +589,12 @@ bool Build(Entry& e, const uint8_t* p, uint32_t nbytes) {
                 s.posMtxMask = mk == ~0u ? 0u : mk;
             }
             if (!sk) SegBounds(s, e.verts.data() + s.offset);
-            for (int a = 9; a <= 20; ++a)
-                if (sp.mask & (1u << a)) {
-                    e.idxMask |= 1u << a;
-                    if (sp.lo[a - 9] < e.lo[a - 9]) e.lo[a - 9] = sp.lo[a - 9];
-                    if (sp.hi[a - 9] > e.hi[a - 9]) e.hi[a - 9] = sp.hi[a - 9];
-                }
+            for (uint32_t m = (sp.mask >> 9) & 0xFFFu; m; m &= m - 1) {
+                const int k = __builtin_ctz(m);
+                e.idxMask |= 1u << (9 + k);
+                if (sp.lo[k] < e.lo[k]) e.lo[k] = sp.lo[k];
+                if (sp.hi[k] > e.hi[k]) e.hi[k] = sp.hi[k];
+            }
             e.segs.push_back(s);
             e.totalVerts += count;
             if (!(e.fmtMask & (1u << fmt))) {
@@ -596,13 +609,69 @@ bool Build(Entry& e, const uint8_t* p, uint32_t nbytes) {
 
 uint64_t ContentHash(const Entry& e) {
     uint64_t h = XXH3_64bits(e.list, e.nbytes);
-    for (int a = 9; a <= 20; ++a)
-        if (e.idxMask & (1u << a)) h = XXH3_64bits_withSeed(e.arr[a - 9] + e.lo[a - 9], e.hi[a - 9] - e.lo[a - 9], h);
+    for (uint32_t m = (e.idxMask >> 9) & 0xFFFu; m; m &= m - 1) {
+        const int k = __builtin_ctz(m);
+        h = XXH3_64bits_withSeed(e.arr[k] + e.lo[k], e.hi[k] - e.lo[k], h);
+    }
     if (e.skin) {
         h = XXH3_64bits_withSeed(e.skinW, static_cast<size_t>(e.skinVerts) * 16u, h);
         h = XXH3_64bits_withSeed(e.skinI, static_cast<size_t>(e.skinVerts) * 4u, h);
     }
     return h;
+}
+
+inline bool DlSampleOn() {
+    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_DL_SAMPLE", 1) != 0));
+    return on;
+}
+template <class F>
+inline void SamplePoints(const Entry& e, F&& f) {
+    int n = 0;
+    bool go = true;
+    const auto range = [&](const uint8_t* b, uint32_t len, uint32_t pts) {
+        if (!b || len < 16) return;
+        for (uint32_t k = 0; k < pts && n < 32 && go; ++k) {
+            const uint32_t off = (k + 1 == pts ? len - 4 : (len - 4) / (pts - 1) * k) & ~3u;
+            go = f(n++, b + off);
+        }
+    };
+    range(e.list, e.nbytes, 2);
+    for (uint32_t m = (e.idxMask >> 9) & 0xFFFu; m && go; m &= m - 1) {
+        const int k = __builtin_ctz(m);
+        if (e.arr[k] && e.hi[k] > e.lo[k]) range(e.arr[k] + e.lo[k], e.hi[k] - e.lo[k], 6);
+    }
+    if (e.skin && go) {
+        if (e.skinW) range(e.skinW, e.skinVerts * 16u, 4);
+        if (e.skinI) range(e.skinI, e.skinVerts * 4u, 2);
+    }
+}
+inline uint32_t SampleRd32(const uint8_t* p) {
+    uint32_t v;
+    std::memcpy(&v, p, 4);
+    return v;
+}
+void TakeSamples(Entry& e) {
+    e.smpN = 0;
+    if (!DlSampleOn()) return;
+    SamplePoints(e, [&](int i, const uint8_t* p) {
+        e.smp[i] = SampleRd32(p);
+        e.smpN = static_cast<uint8_t>(i + 1);
+        return true;
+    });
+}
+bool SampleDiffers(const Entry& e) {
+    const int n = e.smpN;
+    if (!n || !DlSampleOn()) return false;
+    bool differs = false;
+    SamplePoints(e, [&](int i, const uint8_t* p) {
+        if (i >= n) return false;
+        if (SampleRd32(p) != e.smp[i]) {
+            differs = true;
+            return false;
+        }
+        return true;
+    });
+    return differs;
 }
 
 // MSC_VGX_DLWATCH (0 off, 1 default on, 2 verify): see GuestWatchEpoch (vgx_guestmem.h). The pages of the list, of the array ranges the decode read and of the
@@ -615,19 +684,21 @@ uint64_t g_watchFast = 0, g_watchSlow = 0, g_watchChecked = 0, g_watchBad = 0;
 // gem2b MSC_VGX_DLWATCH_BUCKETS=0|1 (default 1; =0 is the single global watch epoch): the stamp an entry's "found valid" is tied to is the sum of the counters of the 64 KiB buckets its
 // watched pages are in, not the one epoch of every watched write.
 bool DlWatchBuckets() {
-    static const bool on = EnvInt("MSC_VGX_DLWATCH_BUCKETS", 1) != 0;
+    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_DLWATCH_BUCKETS", 1) != 0));
     return on;
 }
-inline uint64_t WatchStamp(const Entry& e) { return DlWatchBuckets() ? GuestWatchSum(e.watchMask) : GuestWatchEpoch(); }
+inline uint64_t WatchStamp(const Entry& e) { return DlWatchBuckets() ? GuestWatchSumFe(e.watchMask) : GuestWatchEpochFe(); }
 void WatchEntry(Entry& e) {
-    uint64_t m = WatchRangeMask(e.list, e.nbytes);
-    for (int a = 9; a <= 20; ++a)
-        if (e.idxMask & (1u << a)) m |= WatchRangeMask(e.arr[a - 9] + e.lo[a - 9], e.hi[a - 9] - e.lo[a - 9]);
-    if (e.skin) {
-        m |= WatchRangeMask(e.skinW, static_cast<uint32_t>(e.skinVerts) * 16u);
-        m |= WatchRangeMask(e.skinI, static_cast<uint32_t>(e.skinVerts) * 4u);
+    uint64_t wm = WatchRangeMask(e.list, e.nbytes);
+    for (uint32_t m = (e.idxMask >> 9) & 0xFFFu; m; m &= m - 1) {
+        const int k = __builtin_ctz(m);
+        wm |= WatchRangeMask(e.arr[k] + e.lo[k], e.hi[k] - e.lo[k]);
     }
-    e.watchMask = m;
+    if (e.skin) {
+        wm |= WatchRangeMask(e.skinW, static_cast<uint32_t>(e.skinVerts) * 16u);
+        wm |= WatchRangeMask(e.skinI, static_cast<uint32_t>(e.skinVerts) * 4u);
+    }
+    e.watchMask = wm;
 }
 
 // Reads the generations of everything the entry depends on; false if some of
@@ -635,11 +706,11 @@ void WatchEntry(Entry& e) {
 bool ReadGenerations(const Entry& e, uint64_t& genList, uint64_t genArr[12]) {
     genList = GuestWriteGeneration(e.list, e.nbytes);
     bool ok = genList != kNotGuest;
-    for (int a = 9; a <= 20; ++a)
-        if (e.idxMask & (1u << a)) {
-            genArr[a - 9] = GuestWriteGeneration(e.arr[a - 9] + e.lo[a - 9], e.hi[a - 9] - e.lo[a - 9]);
-            ok = ok && genArr[a - 9] != kNotGuest;
-        }
+    for (uint32_t m = (e.idxMask >> 9) & 0xFFFu; m; m &= m - 1) {
+        const int k = __builtin_ctz(m);
+        genArr[k] = GuestWriteGeneration(e.arr[k] + e.lo[k], e.hi[k] - e.lo[k]);
+        ok = ok && genArr[k] != kNotGuest;
+    }
     if (e.skin) { // (W5 SKIN: folded into the list's generation: the weight and bone arrays are model data like the list)
         const uint64_t gw = GuestWriteGeneration(e.skinW, static_cast<size_t>(e.skinVerts) * 16u);
         const uint64_t gi = GuestWriteGeneration(e.skinI, static_cast<size_t>(e.skinVerts) * 4u);
@@ -653,17 +724,23 @@ static_assert(sizeof(VtxAttrFmt[12]) % 4 == 0, "the vertex-format rows compare a
 bool SameState(const Entry& e) {
     if (Gxd(GXD_WORDCMP)) {
         if (!SameWords(e.vcd, g.vcd, 6)) return false;
-        for (int f = 0; f < 8; ++f)
-            if ((e.fmtMask & (1u << f)) && !SameWords(e.vat[f], &g.vat[f][9], sizeof e.vat[f] / 4)) return false;
+        for (uint32_t fm = e.fmtMask; fm; fm &= fm - 1) {
+            const int f = __builtin_ctz(fm);
+            if (!SameWords(e.vat[f], &g.vat[f][9], sizeof e.vat[f] / 4)) return false;
+        }
     } else {
         if (std::memcmp(e.vcd, g.vcd, 21) != 0) return false;
-        for (int f = 0; f < 8; ++f)
-            if ((e.fmtMask & (1u << f)) && std::memcmp(e.vat[f], &g.vat[f][9], sizeof e.vat[f]) != 0) return false;
+        for (uint32_t fm = e.fmtMask; fm; fm &= fm - 1) {
+            const int f = __builtin_ctz(fm);
+            if (std::memcmp(e.vat[f], &g.vat[f][9], sizeof e.vat[f]) != 0) return false;
+        }
     }
-    for (int a = 9; a <= 20; ++a)
-        if ((e.idxMask & (1u << a)) && (e.arr[a - 9] != g.arrays[a].data || e.arrStride[a - 9] != g.arrays[a].stride ||
-                                         e.hi[a - 9] > g.arrays[a].size || (((e.arrLe >> (a - 9)) & 1u) != 0) != g.arrays[a].le))
+    for (uint32_t m = (e.idxMask >> 9) & 0xFFFu; m; m &= m - 1) {
+        const int k = __builtin_ctz(m);
+        const ArrayRef& ar = g.arrays[9 + k];
+        if (e.arr[k] != ar.data || e.arrStride[k] != ar.stride || e.hi[k] > ar.size || (((e.arrLe >> k) & 1u) != 0) != ar.le)
             return false;
+    }
     if (e.skin != g_skin.on) return false; // (W5 SKIN: the attributes, not the matrices: those are uniforms)
     if (e.skin && (e.skinW != g_skin.weights || e.skinI != g_skin.indices || e.skinBones != g_skin.nBones || e.skinVerts != g_skin.nVerts)) return false;
     return true;
@@ -681,7 +758,7 @@ bool SameState(const Entry& e) {
 // decode gives (host test tests/dlrefresh.cpp; =2 compares every call with a full decode). Any other change (list bytes: the index data; the skin arrays; more than half
 // of the attributes changed; an index outside its array) gives the entry up and the call is the parser's. The entries are freed when the window ends.
 long RefreshMode() {   // 0 off, 1 on, 2 verify (every refreshed or unchanged call is checked against a full decode, mismatches counted and logged)
-    static const long m = static_cast<long>(VGX_KNOB(EnvInt("MSC_VGX_DLREFRESH", 0)));
+    const long m = static_cast<long>(VGX_KNOB(EnvInt("MSC_VGX_DLREFRESH", 0)));
     return m;
 }
 bool RefreshOn() { return RefreshMode() != 0; }
@@ -850,6 +927,7 @@ Entry* BuildDyn(const uint8_t* list, uint32_t nbytes) {
         uint64_t gl, ga[12];
         ok = ReadGenerations(*e, gl, ga);
         if (ok) {
+            std::atomic_thread_fence(std::memory_order_acquire);
             e->genList = gl;
             std::memcpy(e->genArr, ga, sizeof ga);
             PartHashes(*e);
@@ -934,14 +1012,16 @@ void Emit(Entry& e, uint32_t nbytes) {
     ++fr.streams;
     fr.streamBytes += nbytes;
     if (e.bufId) {
-        for (const Seg& s : e.segs) {
+        for (Seg& s : e.segs) {
             SetPendingPosMtxMax(s.posMtxMax);
             g_staticSegBounds = s.boundsOk ? s.bounds : nullptr;
+            g_staticSegCullPlane = &s.lastCullPlane;
             g_staticSegVerts = (e.palKept || e.sbKept) ? e.verts.data() + s.offset : nullptr; // (MSC_VGX_PALMERGE, MSC_VGX_SBATCH)
             g_staticSegSerial = g_bufSerial[e.bufId];
             g_staticSegPalMask = s.posMtxMask;
             EmitStaticDraw(s.prim, s.layoutMask, s.count, e.bufId, AbsoluteIndices() ? 0 : (e.welded ? s.wOff : s.offset), s.idxOffset, s.vtxFirst);
             g_staticSegBounds = nullptr;
+            g_staticSegCullPlane = nullptr;
             g_staticSegPalMask = 0;
             g_staticSegVerts = nullptr;
             ++fr.primsDL;
@@ -1439,34 +1519,34 @@ static void CallListBody(const uint8_t* list, uint32_t nbytes, workload::FeScope
         g_soloLeft = kSoloPerFrame;
         DlWeldNewPicture(frame);
         if (g_flushOn > 0) FlushStep(g_useClock);
+        {
+            // 1.3 MSC_VGX_HOUSEKEEP_BACKOFF (vgx_housekeep.h): a sweep that let nothing go (and nothing else was freed since: the stadium flush) makes the next one wait twice as long, up to 480 frames
+            static const bool backoff = EnvInt("MSC_VGX_HOUSEKEEP_BACKOFF", 0) != 0;
+            static uint64_t lastSweep = 0, gap = 120, evictedAtSweep = 0, sweeps = 0, emptySweeps = 0, skippedFrames = 0, noteAt = 3600;
+            if (frame - lastSweep >= (backoff ? gap : 120)) {
+                skippedFrames += frame - lastSweep > 120 ? frame - lastSweep - 120 : 0;
+                lastSweep = frame;
+                const bool changed = g_ctr.evicted != evictedAtSweep;   // (something was freed since the last sweep, by anyone: look again soon)
+                Sweep(frame, g_useClock);
+                ++sweeps;
+                const bool nothing = g_ctr.evicted == evictedAtSweep && !changed;
+                if (nothing) ++emptySweeps;
+                evictedAtSweep = g_ctr.evicted;
+                gap = backoff ? vgx::housekeep::SweepGap(120, gap, nothing, 480) : 120;
+            }
+            if (frame >= noteAt) {   // [housekeep] line: every 3600 frames while the counters moved
+                noteAt = frame + 3600;
+                static uint64_t noteSum = 0;
+                if (sweeps != noteSum) {
+                    noteSum = sweeps;
+                    std::fprintf(stderr, "[housekeep] list cache sweep: %lu passes (%lu freed nothing), %lu frames spared by the back-off (MSC_VGX_HOUSEKEEP_BACKOFF=%d), gap now %lu frames; %lu lists cached\n", (unsigned long)sweeps,
+                                 (unsigned long)emptySweeps, (unsigned long)skippedFrames, backoff ? 1 : 0, (unsigned long)gap, (unsigned long)g_map.size());
+                }
+            }
+        }
         if (!g_warm && WarmOn()) WarmStep();   // (MSC_DL_WARM: a few remembered lists decoded ahead, here, at the first list call of a picture)
     }
     const uint64_t use = g_useClock;
-    {
-        // 1.3 MSC_VGX_HOUSEKEEP_BACKOFF (vgx_housekeep.h): a sweep that let nothing go (and nothing else was freed since: the stadium flush) makes the next one wait twice as long, up to 480 frames
-        static const bool backoff = EnvInt("MSC_VGX_HOUSEKEEP_BACKOFF", 0) != 0;
-        static uint64_t lastSweep = 0, gap = 120, evictedAtSweep = 0, sweeps = 0, emptySweeps = 0, skippedFrames = 0, noteAt = 3600;
-        if (frame - lastSweep >= (backoff ? gap : 120)) {
-            skippedFrames += frame - lastSweep > 120 ? frame - lastSweep - 120 : 0;
-            lastSweep = frame;
-            const bool changed = g_ctr.evicted != evictedAtSweep;   // (something was freed since the last sweep, by anyone: look again soon)
-            Sweep(frame, use);
-            ++sweeps;
-            const bool nothing = g_ctr.evicted == evictedAtSweep && !changed;
-            if (nothing) ++emptySweeps;
-            evictedAtSweep = g_ctr.evicted;
-            gap = backoff ? vgx::housekeep::SweepGap(120, gap, nothing, 480) : 120;
-        }
-        if (frame >= noteAt) {   // [housekeep] line: every 3600 frames while the counters moved
-            noteAt = frame + 3600;
-            static uint64_t noteSum = 0;
-            if (sweeps != noteSum) {
-                noteSum = sweeps;
-                std::fprintf(stderr, "[housekeep] list cache sweep: %lu passes (%lu freed nothing), %lu frames spared by the back-off (MSC_VGX_HOUSEKEEP_BACKOFF=%d), gap now %lu frames; %lu lists cached\n", (unsigned long)sweeps,
-                             (unsigned long)emptySweeps, (unsigned long)skippedFrames, backoff ? 1 : 0, (unsigned long)gap, (unsigned long)g_map.size());
-            }
-        }
-    }
     if (!g_bypass.empty() && (!Gxd(GXD_DLFAST) || BypassMaybe(list))) {
         auto b = g_bypass.find(list);
         if (b != g_bypass.end()) {
@@ -1504,7 +1584,7 @@ static void CallListBody(const uint8_t* list, uint32_t nbytes, workload::FeScope
             static uint64_t pokeN = 0;
             if (__builtin_expect(poke != 0, 0) && ++pokeN % static_cast<uint64_t>(poke) == 0) hle::NotifyGuestWrite(list, 16);
         }
-        const uint64_t ep = fast ? GuestWriteEpoch() : 0;
+        const uint64_t ep = fast ? GuestWriteEpochFe() : 0;
         const int dw = fast ? DlWatchMode() : 0;
         // (read before the generations are: a write that lands in between moves it, and shows at the next call)
         const uint64_t wep = (dw && e->watched) ? WatchStamp(*e) : 0;
@@ -1514,10 +1594,13 @@ static void CallListBody(const uint8_t* list, uint32_t nbytes, workload::FeScope
             if (watchOk && e->okEpoch != ep) {
                 ++g_watchFast;
                 if (dw == 2) {
+                    GuestFenceAfterEpoch();
                     uint64_t gl2, ga2[12];
                     bool same2 = ReadGenerations(*e, gl2, ga2) && gl2 == e->genList;
-                    for (int a = 9; a <= 20 && same2; ++a)
-                        if (e->idxMask & (1u << a)) same2 = ga2[a - 9] == e->genArr[a - 9];
+                    for (uint32_t m = (e->idxMask >> 9) & 0xFFFu; m && same2; m &= m - 1) {
+                        const int k = __builtin_ctz(m);
+                        same2 = ga2[k] == e->genArr[k];
+                    }
                     ++g_watchChecked;
                     if (!same2) {
                         ++g_watchBad;
@@ -1526,30 +1609,39 @@ static void CallListBody(const uint8_t* list, uint32_t nbytes, workload::FeScope
                 }
             }
             if (Gxd(GXD_VERIFY)) {
+                GuestFenceAfterEpoch();
                 uint64_t gl2, ga2[12];
                 bool same2 = ReadGenerations(*e, gl2, ga2) && gl2 == e->genList;
-                for (int a = 9; a <= 20 && same2; ++a)
-                    if (e->idxMask & (1u << a)) same2 = ga2[a - 9] == e->genArr[a - 9];
+                for (uint32_t m = (e->idxMask >> 9) & 0xFFFu; m && same2; m &= m - 1) {
+                    const int k = __builtin_ctz(m);
+                    same2 = ga2[k] == e->genArr[k];
+                }
                 if (!same2) {
                     static int fails = 0;
                     if (++fails <= 8) std::fprintf(stderr, "[vgx] GXD VERIFY FAILED: dl cache shortcut trusted a list (%p, %u bytes) whose generations moved\n", (const void*)list, nbytes);
                 }
             }
         } else {
-            // (watch first, then the epoch, then the generations)
+            // (watch first, then the epoch, then the acquire fence, then the generations)
             if (dw && !e->watched) { WatchEntry(*e); e->watched = true; }
             const uint64_t wep2 = dw ? WatchStamp(*e) : 0;
+            GuestFenceAfterEpoch();
             tracked = ReadGenerations(*e, gl, ga);
             same = tracked && gl == e->genList;
-            for (int a = 9; a <= 20 && same; ++a)
-                if (e->idxMask & (1u << a)) same = ga[a - 9] == e->genArr[a - 9];
+            for (uint32_t m = (e->idxMask >> 9) & 0xFFFu; m && same; m &= m - 1) {
+                const int k = __builtin_ctz(m);
+                same = ga[k] == e->genArr[k];
+            }
             if (fast && same) { e->okEpoch = ep; if (dw) e->okWatch = wep2; }
             if (dw) ++g_watchSlow;
         }
-        if (same && g_mode == 2 && ContentHash(*e) != e->hash) {
-            ++g_ctr.staleNoNotify;
-            VGX_LOG_N(32, "dl cache: list %p (%u bytes, %u verts) changed without a write notification\n", (const void*)list, nbytes, e->totalVerts);
-            same = false;
+        if (same && g_mode == 2) {
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (ContentHash(*e) != e->hash) {
+                ++g_ctr.staleNoNotify;
+                VGX_LOG_N(32, "dl cache: list %p (%u bytes, %u verts) changed without a write notification\n", (const void*)list, nbytes, e->totalVerts);
+                same = false;
+            }
         }
         if (same && e->sbWant && e->bufId && !e->sbKept && g_sbRekeepLeft) {
             // MSC_VGX_SBATCH: decoded again so that the promotion keeps a copy (a few per frame)
@@ -1579,10 +1671,20 @@ static void CallListBody(const uint8_t* list, uint32_t nbytes, workload::FeScope
                 }
             }
             slot(workload::FeGeomHit);
+            if (__builtin_expect(vgx::rec::g_recShadowEnabled.load(std::memory_order_relaxed) != 0, 0) &&
+                !vgx::rec::HasStateFreeDl(list, nbytes)) {
+                const uint64_t epBefore = GuestWriteEpoch();
+                if (GuestWriteGeneration(list, nbytes) == e->genList)
+                    vgx::rec::NoteStateFreeDl(list, nbytes, epBefore);
+            }
             if (!g_warm) Emit(*e, nbytes);
             return;
         }
-        if (tracked && ContentHash(*e) == e->hash) {
+        // Order guest-memory reads (ContentHash / ProcessStream / rebuild) after the relaxed ReadGenerations() loads above.
+        std::atomic_thread_fence(std::memory_order_acquire);
+        const uint64_t rehashEp = __builtin_expect(vgx::rec::g_recShadowEnabled.load(std::memory_order_relaxed) != 0, 0) ? GuestWriteEpoch() : UINT64_MAX;
+        const bool provedChanged = tracked && SampleDiffers(*e);
+        if (tracked && e->hashOk && !provedChanged && ContentHash(*e) == e->hash) {
             // A write landed in the same 4 KiB as something this entry uses, but not on it.
             e->genList = gl;
             std::memcpy(e->genArr, ga, sizeof ga);
@@ -1592,10 +1694,13 @@ static void CallListBody(const uint8_t* list, uint32_t nbytes, workload::FeScope
             ++g_ctr.rehashOk;
             ++stats::Cur().dlRehash;
             g_ctr.hitVerts += e->totalVerts;
+            if (__builtin_expect(rehashEp != UINT64_MAX, 0))
+                vgx::rec::NoteStateFreeDl(list, nbytes, rehashEp);
             if (!g_warm) Emit(*e, nbytes);
             return;
         }
         ++g_ctr.rehashChanged;
+        e->skipHash = provedChanged;
         if (++e->fails >= 3) {
             // Rewritten every time it is drawn (dynamic geometry): hashing and
             // storing it is wasted work. Decode directly for the next two seconds.
@@ -1673,19 +1778,25 @@ rebuild:
     g_ctr.liveBytes += e->verts.capacity();
     bool ok = pure;
     if (ok) {
-        for (int a = 9; a <= 20; ++a)
-            if (e->idxMask & (1u << a)) {
-                e->arr[a - 9] = g.arrays[a].data;
-                e->arrStride[a - 9] = g.arrays[a].stride;
-                if (g.arrays[a].le) e->arrLe = static_cast<uint16_t>(e->arrLe | (1u << (a - 9)));
-                else e->arrLe = static_cast<uint16_t>(e->arrLe & ~(1u << (a - 9)));
-            }
+        for (uint32_t m = (e->idxMask >> 9) & 0xFFFu; m; m &= m - 1) {
+            const int k = __builtin_ctz(m);
+            const ArrayRef& ar = g.arrays[9 + k];
+            e->arr[k] = ar.data;
+            e->arrStride[k] = ar.stride;
+            if (ar.le) e->arrLe = static_cast<uint16_t>(e->arrLe | (1u << k));
+            else e->arrLe = static_cast<uint16_t>(e->arrLe & ~(1u << k));
+        }
         uint64_t gl, ga[12];
         ok = ReadGenerations(*e, gl, ga);
         if (ok) {
+            std::atomic_thread_fence(std::memory_order_acquire);
             e->genList = gl;
             std::memcpy(e->genArr, ga, sizeof ga);
-            e->hash = ContentHash(*e);
+            const bool skipArrHash = e->skipHash && g_mode != 2 && DlSampleOn();
+            e->skipHash = false;
+            e->hashOk = !skipArrHash;
+            e->hash = skipArrHash ? XXH3_64bits(e->list, e->nbytes) : ContentHash(*e);
+            TakeSamples(*e);
             // Raced only if a write notified during the build overlaps the
             // list or an array range it read (other game writes are common).
             const uint64_t epoch1 = GuestWriteEpoch();
@@ -1699,9 +1810,11 @@ rebuild:
                     used[nUsed++] = {e->skinW, e->skinVerts * 16u};
                     used[nUsed++] = {e->skinI, e->skinVerts * 4u};
                 }
-                for (int a = 9; a <= 20; ++a)
-                    if ((e->idxMask & (1u << a)) && e->arr[a - 9] && e->hi[a - 9] > e->lo[a - 9])
-                        used[nUsed++] = {static_cast<const uint8_t*>(e->arr[a - 9]) + e->lo[a - 9], e->hi[a - 9] - e->lo[a - 9]};
+                for (uint32_t m = (e->idxMask >> 9) & 0xFFFu; m; m &= m - 1) {
+                    const int k = __builtin_ctz(m);
+                    if (e->arr[k] && e->hi[k] > e->lo[k])
+                        used[nUsed++] = {static_cast<const uint8_t*>(e->arr[k]) + e->lo[k], e->hi[k] - e->lo[k]};
+                }
                 e->raced = GuestWritesTouch(epoch0, epoch1, used, nUsed);
             }
         }
@@ -1717,6 +1830,7 @@ rebuild:
         if (!g_warm) ProcessStream(list, nbytes);
         return;
     }
+    if (!e->raced) vgx::rec::NoteStateFreeDl(list, nbytes, epoch0);
     e->lastUse = use;
     ++g_ctr.builds;
     ++stats::Cur().dlBuild;

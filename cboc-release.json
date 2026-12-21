@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "releaseId": "strikers-v2.1",
+  "releaseId": "strikers-v2.2",
   "titleId": "MSCN00003",
   "displayName": "Mario Strikers Charged",
-  "version": "2.1",
+  "version": "2.2",
   "minInstallerVersion": "0.1.0",
   "visibility": "public",
   "releaseState": "ready",
   "recipeId": "strikers",
   "package": {
     "path": "Strikers-Charged-Vita.vpk",
-    "sha256": "35e62082a569d8b2bb0b3225cfcba90adc0aecc8398e9446ddc14eb87546f83e",
-    "runtimeSha256": "ec4c76014a93801961af4a95be1c9373ac59fa503a7cd255f875ae3034bc9998"
+    "sha256": "9bd3efbae4d242270270744303f3f69e2e80b004e0c92e8009435de52a6f0dcc",
+    "runtimeSha256": "b9df505a70f4ad5a4273384da09567b4e95e862bc901ab441f79434149f6bd44"
   },
   "requiredInputs": [
     {
@@ -31,7 +31,12 @@
   },
   "protectedPaths": [
     "ux0:data/mscharged/np-data/NAND",
-    "ux0:data/mscharged/np-player.txt"
+    "ux0:data/mscharged/np-player.txt",
+    "ux0:data/mscharged/online.dat",
+    "ux0:data/mscharged/online_name.txt",
+    "ux0:data/mscharged/online_code.txt",
+    "ux0:data/mscharged/np-player.txt.bak",
+    "ux0:data/mscharged/shadercache"
   ],
   "prerequisites": [
     "shader-compiler"
@@ -50,6 +55,8 @@
     "8d58eea7fa849a1220902efe6732e300446c5c6b859e353c1f0c70fdc44d599d",
     "d7bcec2fbab91f232586e453c45462bce27bf1b24c8cdc19562f6d138fe280f7",
     "830a8cf90e2463ed28d562825b6e38a1e9754d66480d08d0887f4622d4303ccd",
-    "9d69958b9e59ba590378c0c11c1f899a3d4c97f7189977129b40a65f8ccc54f5"
+    "9d69958b9e59ba590378c0c11c1f899a3d4c97f7189977129b40a65f8ccc54f5",
+    "ec4c76014a93801961af4a95be1c9373ac59fa503a7cd255f875ae3034bc9998",
+    "d8a6cd7286f4b22a95fce727d0d17cf9b1ae835ad6e72ef79e4442e0a9ac6b83"
   ]
 }

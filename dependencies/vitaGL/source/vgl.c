@@ -511,6 +511,7 @@ GLboolean vglInitWithCustomSizes(int pool_size, int width, int height, int ram_p
 	texture_slots[0].u_mode = SCE_GXM_TEXTURE_ADDR_REPEAT;
 	texture_slots[0].v_mode = SCE_GXM_TEXTURE_ADDR_REPEAT;
 	texture_slots[0].lod_bias = GL_MAX_TEXTURE_LOD_BIAS;
+	texture_slots[0].gxm_tex_ver = 1;
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 8, 8, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
 
 	// Defaulting textures into using texture on ID 0 and resetting free textures queue
@@ -518,6 +519,7 @@ GLboolean vglInitWithCustomSizes(int pool_size, int width, int height, int ram_p
 		texture_slots[i].status = TEX_UNUSED;
 		texture_slots[i].gxm_tex = texture_slots[0].gxm_tex;
 		texture_slots[i].palette_data = NULL;
+		texture_slots[i].gxm_tex_ver = 1;
 	}
 	
 	// Init modelview and projection matrices as well as first stack entries to identity
@@ -804,6 +806,7 @@ void vglSetTextureCacheFrequency(GLuint freq) {
 GLboolean vgl_stream_cached = GL_FALSE, vgl_stream_unflushed = GL_FALSE;
 GLboolean vgl_stream_scene_mode = GL_FALSE; // 0060: the write-back is made once at the scene submit (gxm.c scene_end), not before every draw
 uint32_t vgl_stream_scene_flushes = 0;
+uintptr_t vgl_stream_cached_lo = 0, vgl_stream_cached_span = 0;
 static uint32_t stream_slice_req = 0, stream_slice = 0;
 static int stream_mem = 0; // vglStreamMem: 0 cached RAM + write-back, 1 CDRAM (write-combined, nothing to write back), 2 uncached RAM (diagnostic)
 static vglCacheFlushFn stream_flush_fn = NULL;
@@ -831,6 +834,13 @@ void vgl_stream_init(int count) {
 	for (int i = 0; i < count; i++) {
 		stream_base[i] = (uint8_t *)base + stream_slice * i;
 		stream_ptr[i] = stream_flushed[i] = stream_base[i];
+	}
+	if (!stream_mem) {
+		vgl_stream_cached_lo = (uintptr_t)base;
+		vgl_stream_cached_span = (uintptr_t)total;
+	} else {
+		vgl_stream_cached_lo = 0;
+		vgl_stream_cached_span = 0;
 	}
 	vgl_stream_cached = GL_TRUE;
 	vgl_log("Stream arena: %u bytes per slice, %d slices at 0x%08X, memory kind %d (%s).\n", stream_slice, count, (unsigned)base, stream_mem, stream_mem == 1 ? "CDRAM, write-combined" : (stream_mem == 2 ? "uncached RAM" : "cached RAM, written back before draws"));
@@ -926,6 +936,10 @@ void vglSetupCachedStream(uint32_t slice_bytes, vglCacheFlushFn flush) {
 	vglSetupStreamArena(slice_bytes, VGL_STREAM_CACHED, flush);
 }
 
+void vgl_flush_external_cache(const void *ptr, size_t size) {
+	vgl_dcache_flush(ptr, size);
+}
+
 // 0060 (MSC_VITA_STREAM_CACHED): cached arena written back once per scene submit instead of before every draw. Only meaningful with a cached arena (VGL_STREAM_CACHED).
 void vglSetStreamFlushAtScene(GLboolean on) {
 #if !defined(DISABLE_CIRCULAR_POOL) && !defined(CIRCULAR_POOL_SPEEDHACK)
@@ -940,12 +954,27 @@ void vglSetUniformRingMem(int cdram) {
 
 void vglSetSkipRedundantSets(GLboolean enable) {
 	vgl_gxc_enabled = enable;
+	vgl_gxc_reset();
+}
+
+void vglResetGxmStateCache(void) {
+	vgl_gxc_reset();
+	vgl_def_vert_buf = NULL;
+	vgl_def_vert_buf_size = 0;
+	vgl_def_frag_buf = NULL;
+	vgl_def_frag_buf_size = 0;
+	dirty_shader_vert_unifs = GL_TRUE;
+	dirty_shader_frag_unifs = GL_TRUE;
 }
 
 // gem2b: with vglSetDrawCaches uni_reuse 2, keep the uniform copy history only for buffers of at most `bytes` bytes (0: all, as be26 made it)
 void vglSetUniHistCap(uint32_t bytes) {
 	extern uint32_t vgl_uni_hist_cap;
 	vgl_uni_hist_cap = bytes;
+}
+
+void vglSetUniHistMaxBytes(uint32_t max_bytes) {
+	vglSetUniHistCap(max_bytes);
 }
 
 void vglGlbGetStats(vglGlbStats *s) {
@@ -1034,6 +1063,8 @@ const uint8_t vgl_gxs_group[GXS_KINDS] = {
 uint32_t vglSetStateCache(uint32_t mask) {
 	vgl_gxs_mask = mask & 0x3F;
 	vgl_gxs_valid = 0; // (the cache starts empty whenever the switch changes)
+	vgl_gxc.vunif_ptr = NULL;
+	vgl_gxc.funif_ptr = NULL;
 	return vgl_gxs_mask;
 }
 #else

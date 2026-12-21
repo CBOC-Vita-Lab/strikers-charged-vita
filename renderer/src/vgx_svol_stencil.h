@@ -41,8 +41,9 @@ struct Plan {
 };
 
 inline bool IsNeutralCmd(vgx::CmdType t) {
-    return t == vgx::CMD_SHADER || t == vgx::CMD_PROGRAM || t == vgx::CMD_VARIANT || t == vgx::CMD_TEX_UPLOAD ||
-           t == vgx::CMD_BUF_UPLOAD || t == vgx::CMD_TEX_FREE || t == vgx::CMD_BUF_FREE;
+    // Reject CMD_SHADER / CMD_PROGRAM / CMD_VARIANT: shader work can invoke ShowProgress(),
+    // and WarmVariant issues dummy draws while S8 stencil is active.
+    return t == vgx::CMD_TEX_UPLOAD || t == vgx::CMD_BUF_UPLOAD || t == vgx::CMD_TEX_FREE || t == vgx::CMD_BUF_FREE;
 }
 
 inline bool IsSvolDraw(const vgx::DrawRec& dr) {
@@ -63,10 +64,26 @@ inline bool IsSvolBlendDraw(const vgx::DrawRec& dr, uint32_t svolTex) {
     return true;
 }
 
+inline bool IsSvolCopy(const vgx::CopyTexCmd& ct, int efbW, int efbH, const char** whyOut = nullptr) {
+    auto fail = [&](const char* w) { if (whyOut) *whyOut = w; return false; };
+    if (ct.skip || ct.srcTex != 0 || ct.depth || ct.fromPass || ct.clear.enable || ct.texId == 0) return fail("copy flags");
+    if (ct.src.x != 0 || ct.src.y != 0 || ct.src.w != efbW || ct.src.h != efbH) return fail("copy rect");
+    if (!gd13::CopyReadsAlpha(ct.mat)) return fail("copy no alpha");
+    if (ct.add[3] != 0.0f) return fail("copy alpha bias");
+    // Must read alpha only (no RGB channels mixed into alpha/output).
+    for (int r = 0; r < 4; ++r) {
+        for (int col = 0; col < 3; ++col) {
+            if (ct.mat[r][col] != 0.0f) return fail("copy reads rgb");
+        }
+    }
+    return true;
+}
+
 inline float Clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
 
-// Strictly fail-closed buffer scan. `allow` must be false when MSAA > 1, bg30 active, or EFB lacks stencil.
-inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int efbW, int efbH, bool allow, Plan& out, const char** whyOut = nullptr) {
+// Strictly fail-closed buffer scan. `allow` must be false when MSAA > 1 or EFB lacks stencil.
+// `initialAlphaZero` must be true ONLY when a full-EFB alpha=0 deferred clear is guaranteed to run before any draw/copy in this buffer.
+inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int efbW, int efbH, bool allow, Plan& out, const char** whyOut = nullptr, bool initialAlphaZero = false) {
     auto fail = [&](const char* w) { if (whyOut) *whyOut = w; return false; };
     out = Plan{};
     if (whyOut) *whyOut = nullptr;
@@ -74,24 +91,71 @@ inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int
     const int n = static_cast<int>(buf.cmds.size());
     bool inPass = false;
     bool sawEfbBreak = false;
+    bool alphaZeroProven = initialAlphaZero;
+    bool sawAlphaWrite = false;
     int firstVol = -1;
+    int lastMainCopy = -1;
+    bool alphaZeroAtCopy = false;
+    bool cleanSinceCopy = false;
+    int zeroCopy = -1;
+    int zeroBlend = -1;
 
-    // 1. Find the first layer-20 draw on the main EFB.
+    auto noteEfbClear = [&](const vgx::ClearSpec& cl, const vgx::EfbRect& rc, bool elided) {
+        if (!cl.alpha) return;
+        const bool full = rc.x <= 0 && rc.y <= 0 && rc.x + rc.w >= efbW && rc.y + rc.h >= efbH;
+        if (cl.enable) {
+            if (full && cl.rgba[3] == 0.0f) {
+                alphaZeroProven = true;
+                sawAlphaWrite = false;
+            } else {
+                alphaZeroProven = false;
+                sawAlphaWrite = true;
+            }
+        } else if (elided && cl.rgba[3] != 0.0f) {
+            alphaZeroProven = false;
+            sawAlphaWrite = true;
+        }
+    };
+
+    // 1. Find the first layer-20 draw on the main EFB, or a 0-volume empty shadow pass
+    //    (full-EFB alpha-only copy + immediate layer-21 blend with proven-zero EFB alpha and no prior un-cleared alpha writes).
     for (int i = 0; i < n; ++i) {
         const vgx::Cmd& c = buf.cmds[static_cast<size_t>(i)];
         if (c.type == vgx::CMD_PASS_BEGIN) {
             inPass = true;
             sawEfbBreak = true;
+            cleanSinceCopy = false;
             continue;
         }
         if (c.type == vgx::CMD_COPY_TEX) {
             const vgx::CopyTexCmd& ct = vgx::copyguard::At(buf, c.arg);
+            const bool wasInPass = inPass;
             if (!ct.skip) sawEfbBreak = true;
             if (ct.skip ? ct.fromPass : !ct.srcTex) inPass = false;
+            if (!wasInPass && !ct.fromPass && IsSvolCopy(ct, efbW, efbH)) {
+                lastMainCopy = i;
+                alphaZeroAtCopy = alphaZeroProven && !sawAlphaWrite;
+                cleanSinceCopy = true;
+            } else {
+                cleanSinceCopy = false;
+                // CopyTex clears the main EFB (after EndPass if fromPass) whenever ct.skip || !ct.srcTex.
+                if (ct.skip || !ct.srcTex) noteEfbClear(ct.clear, ct.src, ct.clearElided);
+            }
             continue;
         }
         if (c.type == vgx::CMD_SET_TARGET) {
             sawEfbBreak = true;
+            cleanSinceCopy = false;
+            alphaZeroProven = false;
+            sawAlphaWrite = true;
+            continue;
+        }
+        if (c.type == vgx::CMD_COPY_DISP) {
+            cleanSinceCopy = false;
+            if (c.arg < buf.copyDisp.size()) {
+                const vgx::CopyDispCmd& cd = buf.copyDisp[c.arg];
+                noteEfbClear(cd.clear, cd.src, cd.clearElided);
+            }
             continue;
         }
         if (c.type == vgx::CMD_DRAW && !inPass) {
@@ -100,8 +164,53 @@ inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int
                 firstVol = i;
                 break;
             }
-            if (dr.layer == kLayerShadowVolumeBlend) return fail("blend before volume");
+            if (dr.layer == kLayerShadowVolumeBlend) {
+                if (lastMainCopy >= 0 && cleanSinceCopy) {
+                    if (!alphaZeroAtCopy) return fail("zero-vol alpha not proven zero");
+                    const vgx::CopyTexCmd& zct = vgx::copyguard::At(buf, buf.cmds[static_cast<size_t>(lastMainCopy)].arg);
+                    if (!IsSvolBlendDraw(dr, zct.texId)) return fail("blend draw mismatch");
+                    zeroCopy = lastMainCopy;
+                    zeroBlend = i;
+                    break;
+                }
+                return fail("blend before volume");
+            }
+            cleanSinceCopy = false;
+            if (dr.rs.alphaWrite || dr.rs.dstAlphaPass) {
+                alphaZeroProven = false;
+                sawAlphaWrite = true;
+            }
+            continue;
         }
+        if (!IsNeutralCmd(c.type)) cleanSinceCopy = false;
+    }
+
+    // 0-volume empty shadow pass: EFB alpha is 0 everywhere, so both the alpha-only copy and
+    // the SRC_ALPHA blend quad are exact no-ops. Skip both to eliminate the EFB split and unlock MASKFULL HSR.
+    if (zeroCopy >= 0) {
+        const vgx::CopyTexCmd& ct = vgx::copyguard::At(buf, buf.cmds[static_cast<size_t>(zeroCopy)].arg);
+        for (int i = zeroBlend + 1; i < n; ++i) {
+            const vgx::Cmd& c = buf.cmds[static_cast<size_t>(i)];
+            if (c.type == vgx::CMD_DRAW) {
+                const vgx::DrawRec& dr = drawRecs[c.arg];
+                if (dr.layer == kLayerShadowVolume || dr.layer == kLayerShadowVolumeBlend) return fail("second svol pass");
+                for (int s = 0; s < 8; ++s) {
+                    if ((dr.texMask & (1u << s)) && dr.tex[s].texId == ct.texId) return fail("later draw reads svolTex");
+                }
+            } else if (c.type == vgx::CMD_COPY_TEX) {
+                const vgx::CopyTexCmd& later = vgx::copyguard::At(buf, c.arg);
+                if (!later.skip && later.srcTex == ct.texId) return fail("later copy reads svolTex");
+            }
+        }
+        out.active = true;
+        out.needPreClear = false;
+        out.firstVolCmd = -1;
+        out.lastVolCmd = -1;
+        out.copyCmd = zeroCopy;
+        out.blendCmd = zeroBlend;
+        out.svolTex = ct.texId;
+        out.volDraws = 0;
+        return true;
     }
     if (firstVol < 0) return false;
 
@@ -128,16 +237,7 @@ inline bool PlanBuffer(const vgx::CmdBuf& buf, const vgx::DrawRec* drawRecs, int
     if (volDraws == 0 || copyIdx < 0) return fail("no copy after volumes");
 
     const vgx::CopyTexCmd& ct = vgx::copyguard::At(buf, buf.cmds[static_cast<size_t>(copyIdx)].arg);
-    if (ct.skip || ct.srcTex != 0 || ct.depth || ct.fromPass || ct.clear.enable || ct.texId == 0) return fail("copy flags");
-    if (ct.src.x != 0 || ct.src.y != 0 || ct.src.w != efbW || ct.src.h != efbH) return fail("copy rect");
-    if (!gd13::CopyReadsAlpha(ct.mat)) return fail("copy no alpha");
-    if (ct.add[3] != 0.0f) return fail("copy alpha bias");
-    // Must read alpha only (no RGB channels mixed into alpha/output).
-    for (int r = 0; r < 4; ++r) {
-        for (int col = 0; col < 3; ++col) {
-            if (ct.mat[r][col] != 0.0f) return fail("copy reads rgb");
-        }
-    }
+    if (!IsSvolCopy(ct, efbW, efbH, whyOut)) return false;
 
     // 3. Immediately find the single layer-21 ShadowVolumeBlend draw after copyIdx.
     int blendIdx = -1;

@@ -164,6 +164,16 @@ public:
         if (request.rev[0]) { path += std::string("?v=") + request.rev; first = false; }
         if (request.waitSec) path += std::string(first ? "?" : "&") + "wait=" + Num(request.waitSec > 55 ? 55 : request.waitSec);
         HttpRequest http = Base("GET", path, true);
+#ifndef NP_ONLINE_BUILD
+        if (GetClientInfo().build[0] && NpLanFingerprintForOnlineQueue) {
+            char buf[16];
+            snprintf(buf, sizeof buf, "%08x", NpLanFingerprintForOnlineQueue());
+            bool replaced = false;
+            for (size_t i = 0; i < http.headers.size(); ++i)
+                if (http.headers[i].compare(0, 13, "X-Msc-Build: ") == 0) { http.headers[i] = std::string("X-Msc-Build: ") + buf; replaced = true; }
+            if (!replaced) http.headers.push_back(std::string("X-Msc-Build: ") + buf);
+        }
+#endif
         if (request.waitSec) {
             const uint32_t holdMs = (request.waitSec > 55 ? 55 : request.waitSec) * 1000;
             http.timeoutMs += holdMs;
@@ -555,21 +565,25 @@ private:
         return false;
     }
 
+    static bool ParseLive(const JValue& j, LiveStats* out = nullptr) {
+        const JValue* lv = j.Get("live");
+        if (!lv || !lv->IsObj()) return false;
+        LiveStats stats;
+        stats.online = int(lv->Num_("online", 0));
+        stats.searchingRanked = int(lv->Num_("searchingRanked", 0));
+        stats.searchingQuick = int(lv->Num_("searchingQuick", 0));
+        stats.otherBuild = int(lv->Num_("otherBuild", 0));
+        stats.inMatch = int(lv->Num_("inMatch", 0));
+        stats.openRooms = int(lv->Num_("openRooms", 0));
+        stats.matchesToday = int(lv->Num_("matchesToday", 0));
+        stats.lastMatchMs = int64_t(lv->Num_("lastMatchMs", 0));
+        SetLiveStats(stats);
+        if (out) *out = stats;
+        return true;
+    }
+
     void OnInfo(Op* op, const JValue& j) {
-        if (const JValue* lv = j.Get("live")) {
-            if (lv->IsObj()) {
-                LiveStats stats;
-                stats.online = int(lv->Num_("online", 0));
-                stats.searchingRanked = int(lv->Num_("searchingRanked", 0));
-                stats.searchingQuick = int(lv->Num_("searchingQuick", 0));
-                stats.otherBuild = int(lv->Num_("otherBuild", 0));
-                stats.inMatch = int(lv->Num_("inMatch", 0));
-                stats.openRooms = int(lv->Num_("openRooms", 0));
-                stats.matchesToday = int(lv->Num_("matchesToday", 0));
-                stats.lastMatchMs = int64_t(lv->Num_("lastMatchMs", 0));
-                SetLiveStats(stats);
-            }
-        }
+        ParseLive(j);
         const double proto = j.Num_("minProto", 1);
         if (proto > 1) {
             std::string text = "A newer version of the game is needed to play online";
@@ -641,6 +655,8 @@ private:
 
     void OnFriends(Op* op, const JValue& j) {
         FriendsReply& r = op->friends;
+        // NET-3: piggybacked live counts arrive on both immediate/changed and held-poll timeout replies.
+        r.hasLive = ParseLive(j, &r.live);
         r.changed = j.Bool_("changed", true);
         CopyText(r.rev, sizeof r.rev, j.Str_("rev"));
         r.heldMs = uint32_t(j.Num_("heldMs", 0));

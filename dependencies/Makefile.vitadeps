@@ -43,7 +43,10 @@ VGL_NO_DRAW_SPEEDHACK ?=
 # 1.2: VGL_LAZY_OPT: patch 0015's lazy glClear is compiled in by default (run-time switch vglSetLazyClear / MSC_VGX_LAZYCLEAR; it changes no shader compilation, so it is not part of the
 # cache identity). VGL_LAZY_OPT= (empty) builds the library without it.
 VGL_LAZY_OPT ?= -DLAZY_CLEAR
-VGL_OPTS := $(if $(VGL_NO_DRAW_SPEEDHACK),$(filter-out -DDRAW_SPEEDHACK,$(VGL_BASE_OPTS)),$(VGL_BASE_OPTS)) $(VGL_LAZY_OPT) $(VGL_EXTRA_OPTS)
+# v2.2: strip -DHAVE_SHARK_LOG -DLOG_ERRORS from release compile flags while preserving VGL_BASE_OPTS (options.txt shader cache key). Override with VGL_LOG_OPTS="-DHAVE_SHARK_LOG -DLOG_ERRORS" when debugging.
+VGL_LOG_OPTS ?=
+VGL_BUILD_BASE_OPTS := $(filter-out -DHAVE_SHARK_LOG -DLOG_ERRORS,$(VGL_BASE_OPTS))
+VGL_OPTS := $(if $(VGL_NO_DRAW_SPEEDHACK),$(filter-out -DDRAW_SPEEDHACK,$(VGL_BUILD_BASE_OPTS)),$(VGL_BUILD_BASE_OPTS)) $(VGL_LOG_OPTS) $(VGL_LAZY_OPT) $(VGL_EXTRA_OPTS)
 # VGL_COMMIT: the upstream commit the source tree is based on (the id string vitaGL logs, VGL_GIT_HASH).
 # VGL_HASH + VGL_BASE_OPTS: the compiled-shader cache identity. The game keys its shader cache folder (and the package's shader pack) by the FNV-1a of
 # options.txt; they stay the 1.1 values on purpose: the moves to 9a14d17 and then 9bf3e3f and the draw-path options of VGL_EXTRA_OPTS change no
@@ -58,14 +61,17 @@ VGL_OPTS := $(if $(VGL_NO_DRAW_SPEEDHACK),$(filter-out -DDRAW_SPEEDHACK,$(VGL_BA
 # 0052: add -DVGL_FINISH_NOSCENE to VGL_EXTRA_OPTS for glFinish that ends the open scene and waits with none open (upstream 74c5a4a; off by default, same shader cache identity).
 VGL_COMMIT := 9bf3e3f
 VGL_HASH := 9a14d17-v21-fp16
-VGL_CFLAGS := -g -O3 -ffast-math -mtune=cortex-a9 -mfpu=neon -Wno-incompatible-pointer-types -Wno-stringop-overflow \
-              -mfp16-format=ieee -DVGL_GIT_HASH='"$(VGL_COMMIT)-glb"' -I$(VGL)/source -I$(INCDIR) $(VGL_OPTS) \
-              -DsceClibPrintf=msc_vgl_printf -w \
-              -ffile-prefix-map=$(ROOT)=. -ffile-prefix-map=$(O)=build/dependencies/prefix   # (no local paths in the log strings)
-VGL_CXXFLAGS := $(VGL_CFLAGS) -fexceptions -std=gnu++11 -Wno-write-strings
+VGL_COMMON_FLAGS := -O3 -ffast-math -mcpu=cortex-a9 -mthumb -mfpu=neon -ffunction-sections -fdata-sections \
+                    -Wno-incompatible-pointer-types -Wno-stringop-overflow \
+                    -mfp16-format=ieee -DVGL_GIT_HASH='"$(VGL_COMMIT)-glb"' -I$(VGL)/source -I$(INCDIR) $(VGL_OPTS) \
+                    -DsceClibPrintf=msc_vgl_printf -w \
+                    -ffile-prefix-map=$(ROOT)=. -ffile-prefix-map=$(O)=build/dependencies/prefix   # (no local paths in the log strings)
+VGL_CFLAGS := $(VGL_COMMON_FLAGS) -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-semantic-interposition -fomit-frame-pointer -munaligned-access
+VGL_CXXFLAGS := $(VGL_COMMON_FLAGS) -fexceptions -std=gnu++11 -Wno-write-strings
 
 VGL_C   := $(wildcard $(VGL)/source/*.c) $(wildcard $(VGL)/source/utils/*.c)
 VGL_CPP := $(wildcard $(VGL)/source/utils/*.cpp) $(wildcard $(VGL)/source/utils/preprocessor/*.cpp)
+VGL_HDR := $(wildcard $(VGL)/source/*.h) $(wildcard $(VGL)/source/utils/*.h) $(wildcard $(VGL)/source/shaders/*.h)
 VGL_OBJ := $(patsubst $(VGL)/source/%.c,$(O)/vitagl/%.o,$(VGL_C)) $(patsubst $(VGL)/source/%.cpp,$(O)/vitagl/%.o,$(VGL_CPP))
 
 SHARK_CFLAGS := -g -O2 -ffast-math -mtune=cortex-a9 -mfpu=neon -ftree-vectorize -I$(INCDIR) -w
@@ -133,15 +139,15 @@ $(LIBDIR)/libvitashark.a: $(SHARK_OBJ)
 
 # Match the recovered recipe's 8 MiB uniform ring in an isolated build copy.
 VGL_UNIFORM_RING_MIB ?= 8
-$(O)/vitagl/utils/gxm_utils.o: $(VGL)/source/utils/gxm_utils.c $(HEADERS)
+$(O)/vitagl/utils/gxm_utils.o: $(VGL)/source/utils/gxm_utils.c $(HEADERS) $(VGL_HDR)
 	@mkdir -p $(dir $@) $(O)/vitagl-patched
 	sed 's/^#define UNIFORM_CIRCULAR_POOL_SIZE .*/#define UNIFORM_CIRCULAR_POOL_SIZE ($(VGL_UNIFORM_RING_MIB) * 1024 * 1024)/' $< > $(O)/vitagl-patched/gxm_utils.c
 	grep -q '^#define UNIFORM_CIRCULAR_POOL_SIZE ($(VGL_UNIFORM_RING_MIB) \* 1024 \* 1024)' $(O)/vitagl-patched/gxm_utils.c
 	$(CC) $(VGL_CFLAGS) -I$(VGL)/source/utils -c $(O)/vitagl-patched/gxm_utils.c -o $@
-$(O)/vitagl/%.o: $(VGL)/source/%.c $(HEADERS)
+$(O)/vitagl/%.o: $(VGL)/source/%.c $(HEADERS) $(VGL_HDR)
 	@mkdir -p $(dir $@)
 	$(CC) $(VGL_CFLAGS) -c $< -o $@
-$(O)/vitagl/%.o: $(VGL)/source/%.cpp $(HEADERS)
+$(O)/vitagl/%.o: $(VGL)/source/%.cpp $(HEADERS) $(VGL_HDR)
 	@mkdir -p $(dir $@)
 	$(CXX) $(VGL_CXXFLAGS) -c $< -o $@
 $(LIBDIR)/libvitaGL.a: $(VGL_OBJ)

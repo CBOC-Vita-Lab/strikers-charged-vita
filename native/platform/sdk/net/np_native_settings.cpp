@@ -12,8 +12,14 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#if defined(__vita__)
+#include <psp2/io/stat.h>
+#else
+#include <sys/stat.h>
+#endif
 
 extern "C" int NpLiveSettingsSet(const char* key, const char* valueOrNull) __attribute__((weak));   // np_live_settings.cpp (a test build without it applies nothing)
+extern "C" bool NpNativeSettingsBackendOnlineBlocked(void) __attribute__((weak));                     // MEM-2: np_vita_settings.cpp (true while LAN/online active)
 
 namespace NpNativeSettings {
 namespace {
@@ -106,7 +112,31 @@ const Text3 kStartAgain = {"START AGAIN", "VOLVER A ABRIR", "RELANCER"};
 
 NpSettings::State g_state;
 bool g_open = false;
+bool g_showHdCharacters = false;
 int g_language = NpText::kEnglish;
+const char* g_openError = nullptr;
+bool g_openErrorPopup = false;
+const char* g_popupReason = nullptr;
+
+// UI-4: hide HD CHARACTERS from VITA SETTINGS when hdtex.pack is not installed (MSC_HDTEX stays valid in np_settings.cpp).
+bool HdPackPresent() {
+    const char* path = std::getenv("MSC_HDTEX_PATH");
+    if (!path || !*path) path = "ux0:data/mscharged/hdtex.pack";
+#if defined(__vita__)
+    SceIoStat st{};
+    return sceIoGetstat(path, &st) >= 0;
+#else
+    struct stat st{};
+    return stat(path, &st) == 0;
+#endif
+}
+
+int PageRowCount(int page) {
+    if (page < 0 || page >= kPages) return 0;
+    int n = kRowsOnPage[page];
+    if (page == 1 && !g_showHdCharacters && n > 0 && kRows[1][n - 1].option && std::strcmp(kRows[1][n - 1].option, "HD CHARACTERS") == 0) --n;
+    return n;
+}
 
 int Copy(const char* s, char* out, int cap) {
     if (!out || cap <= 0) return 0;
@@ -118,7 +148,7 @@ int Copy(const char* s, char* out, int cap) {
     return n;
 }
 
-bool ValidRow(int page, int row) { return page >= 0 && page < kPages && row >= 0 && row < kRowsOnPage[page]; }
+bool ValidRow(int page, int row) { return page >= 0 && page < kPages && row >= 0 && row < PageRowCount(page); }
 
 int OptionOf(int page, int row) {
     if (!ValidRow(page, row) || !kRows[page][row].option) return -1;
@@ -146,6 +176,10 @@ bool LoadFromBackend() {
 
 bool Open(int language) {
     g_open = false;
+    g_openError = nullptr;
+    g_openErrorPopup = false;
+    g_popupReason = nullptr;
+    g_showHdCharacters = HdPackPresent();
     if (language < 0) language = NpText::CurrentLanguage();
     g_language = language >= NpText::kEnglish && language <= NpText::kFrench ? language : NpText::kEnglish;
     for (int p = 0; p < kPages; ++p)
@@ -157,10 +191,16 @@ bool Open(int language) {
 }
 
 bool IsOpen() { return g_open; }
-void Close() { g_open = false; }
+void Close() {
+    g_open = false;
+    g_openError = nullptr;
+    g_openErrorPopup = false;
+    g_popupReason = nullptr;
+}
 
 bool Reload() {
     if (!g_open) return false;
+    g_showHdCharacters = HdPackPresent();
     if (!LoadFromBackend()) {
         g_open = false;
         return false;
@@ -169,7 +209,7 @@ bool Reload() {
 }
 
 int Pages() { return kPages; }
-int Rows(int page) { return page >= 0 && page < kPages ? kRowsOnPage[page] : 0; }
+int Rows(int page) { return PageRowCount(page); }
 bool IsAllSettingsRow(int page, int row) { return ValidRow(page, row) && kRows[page][row].kind == kRowAccount; }
 bool IsResetRow(int page, int row) { return ValidRow(page, row) && kRows[page][row].kind == kRowReset; }
 int Option(int page, int row) { return OptionOf(page, row); }
@@ -214,17 +254,34 @@ int MoreLabel(int page, char* out, int cap) {
 
 int DoneLabel(char* out, int cap) { return Copy(Pick(g_language, kDone), out, cap); }
 
-bool Dim(int page, int row) { return Why(page, row) != nullptr; }
+bool Dim(int page, int row) {
+    if (IsAllSettingsRow(page, row))
+        return g_open && NpNativeSettingsBackendOnlineBlocked && NpNativeSettingsBackendOnlineBlocked();
+    return Why(page, row) != nullptr;
+}
 
 const char* Why(int page, int row) {
+    if (!g_open || !ValidRow(page, row)) return nullptr;
+    if (IsAllSettingsRow(page, row)) {
+        if (NpNativeSettingsBackendOnlineBlocked && NpNativeSettingsBackendOnlineBlocked())
+            return NpText::In(g_language, "Leave multiplayer before opening ONLINE ACCOUNT.");
+        if (g_popupReason) return NpText::In(g_language, g_popupReason);
+        return nullptr;
+    }
     const int o = OptionOf(page, row);
-    if (!g_open || o < 0) return nullptr;
+    if (o < 0) return nullptr;
     const char* why = NpSettings::WhyNoEffect(g_state, o);
     return why ? NpText::In(g_language, why) : nullptr;
 }
 
 PressResult Press(int page, int row, int dir) {
     if (!g_open || !ValidRow(page, row)) return kNothing;
+    if (IsAllSettingsRow(page, row)) {
+        if (NpNativeSettingsBackendOnlineBlocked && NpNativeSettingsBackendOnlineBlocked()) return kNoEffect;
+        g_popupReason = nullptr;
+        g_openError = nullptr;
+        g_openErrorPopup = false;
+    }
     if (IsAllSettingsRow(page, row)) return kAllSettings;
     if (IsResetRow(page, row)) {   // every row back to its default; the leave popup saves it (Changed() is true from here until a save or a discard)
         NpSettings::ResetAll(g_state);
@@ -239,7 +296,12 @@ PressResult Press(int page, int row, int dir) {
 
 int Help(int page, int row, char* out, int cap) {
     if (!ValidRow(page, row)) return Copy("", out, cap);
-    if (IsAllSettingsRow(page, row)) return Copy(Pick(g_language, kAccountHelp), out, cap);
+    if (IsAllSettingsRow(page, row)) {
+        if (NpNativeSettingsBackendOnlineBlocked && NpNativeSettingsBackendOnlineBlocked())
+            return Copy(NpText::In(g_language, "Leave multiplayer before opening ONLINE ACCOUNT."), out, cap);
+        if (g_openError) return Copy(NpText::In(g_language, g_openError), out, cap);
+        return Copy(Pick(g_language, kAccountHelp), out, cap);
+    }
     if (IsResetRow(page, row)) return Copy(Pick(g_language, kResetHelp), out, cap);
     const int o = OptionOf(page, row);
     if (o < 0) return Copy("", out, cap);
@@ -329,4 +391,16 @@ void Discard() {
 
 bool OpenAll() { return NpNativeSettingsBackendOpenAll && NpNativeSettingsBackendOpenAll(); }
 
+const char* TakeOpenError() {
+    if (!g_openErrorPopup || !g_openError) return nullptr;
+    g_openErrorPopup = false;
+    return NpText::In(g_language, g_openError);
+}
+
 }  // namespace NpNativeSettings
+
+extern "C" void NpNativeSettingsSetOpenError(const char* enReason, int finalFailure) {
+    NpNativeSettings::g_openError = (enReason && *enReason) ? enReason : nullptr;
+    NpNativeSettings::g_openErrorPopup = NpNativeSettings::g_openError && finalFailure != 0;
+    if (!NpNativeSettings::g_openError) NpNativeSettings::g_popupReason = nullptr;
+}

@@ -2,7 +2,10 @@ import hashlib
 import importlib.util
 import io
 from pathlib import Path
+import shutil
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -248,6 +251,58 @@ class PrepareGameTests(unittest.TestCase):
             self.assertIsNone(self.module.brand_package(output, package))                       # no game art in the folder
         self.assertIn("plain package works", err.getvalue())
         self.assertEqual(list(output.iterdir()), [output / "files"])
+
+    def test_directory_passed_as_disc_gives_helpful_message(self):
+        extracted = self.root / "already-extracted"
+        extracted.mkdir()
+        output = self.root / "out"
+        with self.assertRaisesRegex(ValueError, "folder, not a disc file"):
+            self.module.prepare(extracted, output, self.root / "tool")
+        self.assertFalse(output.exists())
+
+    def test_nodtool_info_failure_surfaces_stderr_tail(self):
+        disc = self.root / "bad.iso"
+        disc.write_bytes(b"corrupt")
+        output = self.root / "out"
+        err = subprocess.CalledProcessError(1, ["nodtool", "info"], output="", stderr="Error: not a valid Wii disc image\n")
+        with patch.object(self.module.subprocess, "run", side_effect=err):
+            with self.assertRaisesRegex(ValueError, "not a valid Wii disc image"):
+                self.module.prepare(disc, output, self.root / "tool")
+        self.assertFalse(output.exists())
+
+    def test_nodtool_extract_failure_surfaces_stderr_and_removes_partial_output(self):
+        disc = self.root / "game.rvz"
+        disc.write_bytes(b"rvz")
+        output = self.root / "out"
+        info_ok = subprocess.CompletedProcess(["nodtool", "info"], 0, stdout="Game ID: R4QE01\nDisc 1, Revision 1\n", stderr="")
+
+        def fake_run(cmd, **kwargs):
+            if cmd[1] == "info":
+                return info_ok
+            (output / "partial.bin").write_bytes(b"half")
+            raise subprocess.CalledProcessError(1, cmd, output="", stderr="Error: hash verification failed on block 42\n")
+
+        with patch.object(self.module.subprocess, "run", side_effect=fake_run), \
+                patch.object(self.module.shutil, "disk_usage", return_value=shutil._ntuple_diskusage(10 << 30, 1 << 30, 9 << 30)):
+            with self.assertRaisesRegex(ValueError, "hash verification failed on block 42"):
+                self.module.prepare(disc, output, self.root / "tool")
+        self.assertFalse(output.exists())
+
+    def test_insufficient_free_space_stops_before_extracting(self):
+        disc = self.root / "game.wbfs"
+        disc.write_bytes(b"wbfs")
+        output = self.root / "out"
+        info_ok = subprocess.CompletedProcess(["nodtool", "info"], 0, stdout="Game ID: R4QE01\nDisc 1, Revision 1\n", stderr="")
+        with patch.object(self.module.subprocess, "run", return_value=info_ok) as run_mock, \
+                patch.object(self.module.shutil, "disk_usage", return_value=shutil._ntuple_diskusage(10 << 30, 9 << 30, 1 << 30)):
+            with self.assertRaisesRegex(ValueError, "Not enough free disk space"):
+                self.module.prepare(disc, output, self.root / "tool")
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertFalse(output.exists())
+
+    def test_help_mentions_iso_rvz_and_wbfs(self):
+        result = subprocess.run([sys.executable, str(SCRIPT), "--help"], capture_output=True, text=True, check=True)
+        self.assertIn("ISO, RVZ, or WBFS", result.stdout)
 
 
 if __name__ == "__main__":

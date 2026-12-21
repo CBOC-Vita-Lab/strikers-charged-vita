@@ -350,6 +350,17 @@ export const MIGRATIONS = [
       `CREATE INDEX IF NOT EXISTS matches_started ON matches(started_ms)`,
     ],
   },
+  {
+    // Persist per-slot leave flags on started ranked rooms so DO restarts/evictions never lose track of a player who left
+    // an unresolved match (prevents 409 in_ranked_match lockouts and keeps peer.link='lost' and SRV-1 peerPresent accurate).
+    // Additive only, idempotent via addColumn; older code ignores these columns (defaults are 0).
+    id: 1008,
+    name: 'rooms_member_left',
+    sql: [
+      addColumn('rooms', 'host_left', 'INTEGER NOT NULL DEFAULT 0'),
+      addColumn('rooms', 'join_left', 'INTEGER NOT NULL DEFAULT 0'),
+    ],
+  },
 ];
 
 /** A migration step that adds a column only when the table does not have it yet (so a rerun cannot fail). */

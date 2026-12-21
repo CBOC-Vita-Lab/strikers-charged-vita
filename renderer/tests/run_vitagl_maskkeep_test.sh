@@ -29,7 +29,7 @@ g = open(d + '/gxm.c').read(); m = open(d + '/misc.c').read()
 sr = g[g.index('GLboolean scene_reset(void) {'):]
 b = sr.rindex('sceGxmBeginScene(', 0, sr.index('vgl_mk_scene_begin('))
 assert sr.index('vgl_mk_scene_begin(') < sr.index('update_scissor_test();'), 'gxm.c: the scene hook must come before the scene-start rebuild'
-init = g[g.index('GLboolean init_depth_stencil_buffer_ms('):g.index('GLboolean init_depth_stencil_buffer(')]
+init = g[g.index('GLboolean init_depth_stencil_buffer_ex('):g.index('GLboolean init_depth_stencil_buffer_ms(')]
 assert init.index('vgl_memset(depth_buffer, 0x80') < init.index('vgl_mk_forget(depth_buffer)'), 'gxm.c: a new surface must drop its record'
 gc = m[m.index('void glClear(GLbitfield mask) {'):]
 assert gc.count('vgl_mk_touch()') == 2, 'misc.c glClear: both paths must report a stencil clear'
@@ -178,6 +178,10 @@ static void end_scene(void) {
 static long checks, bad;
 static void check(const char* what) {
     ++checks;
+    if (!scissor_test_state && (clip_x0 != 0 || clip_y0 != 0 || clip_x1 != tw - 1 || clip_y1 != th - 1)) {
+        if (bad++ < 5) printf("%s: scissor off but region clip %d,%d..%d,%d != 0,0..%d,%d\n", what, clip_x0, clip_y0, clip_x1, clip_y1, tw - 1, th - 1);
+        return;
+    }
     for (int y = 0; y < th; ++y)
         for (int x = 0; x < tw; ++x) {
             int want = 1;

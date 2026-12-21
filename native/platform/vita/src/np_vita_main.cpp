@@ -54,6 +54,7 @@
 
 extern "C" __attribute__((weak)) int NpVitaGameDataOptional();  // smoke application: returns 1
 extern "C" int np_vita_radio_system_init(void) __attribute__((weak));   // platform/sdk/net/vlink_vita_radio.cpp (W5 BOOT): AppUtil + CommonDialog set-up
+extern "C" const char* NpGameRootPath(void);
 int np_game_main();                                // the decomp's `int main()`, renamed by -Dmain=np_game_main (NPB's Makefile)
 
 // MSC_VITA_FPSCR=0|1|2 (default 0: nothing changes, the value is only logged): the floating-point control register of the game's main thread.
@@ -101,7 +102,9 @@ extern "C" const char* NpVitaSystemLanguageCode(void) {
 // Published only by the process-lifetime keeper. An early resume or failure
 // to create the flag leaves the existing two-second check in charge.
 static std::atomic<SceUID> g_clockResumeEvent{-1};
+static std::atomic<uint32_t> g_clockResumeGen{0};
 extern "C" void NpVitaClockResume(void) {
+    g_clockResumeGen.fetch_add(1, std::memory_order_release);
     const SceUID event = g_clockResumeEvent.load(std::memory_order_acquire);
     if (event >= 0) sceKernelSetEventFlag(event, 1);
 }
@@ -243,6 +246,81 @@ void LogSystemState() {
 // clock for an A/B run (111, 166, 222, 333, 444); 500 MHz is not an application's to set: it comes
 // from the owner's PSVshellPlus profile (np/docs/vita.md, "444 or 500 MHz"). 1.3: the core is measured
 // first, and a clock a plugin already holds at about 500 is left alone (np_vita_clock.h, MSC_VITA_CLOCK_POLICY).
+// Off-Core-0 mask for clock helper/watch threads so measurements and power checks never preempt the Core 0 game thread.
+constexpr int kClockHelperMask = SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2;
+
+// Recognizes common Vita clock plugins (PSVshellPlus, PSVshell, LOLIcon, oclockvita) for boot diagnostics.
+const char* DetectClockPlugin() {
+    static const struct { const char* name; const char* path; } kPlugins[] = {
+        {"PSVshellPlus", "ur0:tai/PSVshellPlus_Kernel.skprx"},
+        {"PSVshellPlus", "ux0:tai/PSVshellPlus_Kernel.skprx"},
+        {"PSVshell", "ur0:tai/PSVshell.skprx"},
+        {"PSVshell", "ux0:tai/PSVshell.skprx"},
+        {"PSVshell", "ur0:data/PSVshell"},
+        {"LOLIcon", "ur0:tai/LOLIcon.skprx"},
+        {"LOLIcon", "ux0:tai/LOLIcon.skprx"},
+        {"oclockvita", "ur0:tai/oclockvita.skprx"},
+        {"oclockvita", "ux0:tai/oclockvita.skprx"},
+    };
+    for (const auto& p : kPlugins)
+        if (Exists(p.path)) return p.name;
+    return nullptr;
+}
+
+// v2.2 (Galaxy 3.2.1 abf3519c): non-destructive PSVshellPlus v3 500/222/222/166 MHz auto-profile.
+// Only activates when PSVshellPlus_Kernel.skprx itself is installed (never on ur0:data/PSVshell/profiles
+// alone, which is shared with legacy PSVshell), never overwrites an existing profile, writes atomically
+// via .tmp -> rename, respects MSC_PSVSHELL_AUTO=0 / MSC_VITA_STOCK_SIM=1, and only targets player title
+// IDs (MSCN00003 / MSCH00002) so isolated test IDs such as CDXMP0001 never touch ur0:.
+void EnsurePsvshellProfile() {
+    const char* e = std::getenv("MSC_PSVSHELL_AUTO");
+    if (e && *e == '0') return;
+    if (const char* sim = std::getenv("MSC_VITA_STOCK_SIM"); sim && *sim == '1') return;
+#if defined(NP_TITLE_ID)
+    const char* titleId = NP_TITLE_ID;
+#else
+    const char* titleId = "";
+#endif
+    if (std::strcmp(titleId, "MSCN00003") != 0 && std::strcmp(titleId, "MSCH00002") != 0) return;
+    if (!Exists("ur0:tai/PSVshellPlus_Kernel.skprx") && !Exists("ux0:tai/PSVshellPlus_Kernel.skprx")) return;
+    sceIoMkdir("ur0:data/PSVshell", 0777);
+    sceIoMkdir("ur0:data/PSVshell/profiles", 0777);
+    char profile[96], bak[96], tmp[96];
+    std::snprintf(profile, sizeof(profile), "ur0:data/PSVshell/profiles/%s", titleId);
+    std::snprintf(bak, sizeof(bak), "ur0:data/PSVshell/profiles/%s.bak", titleId);
+    std::snprintf(tmp, sizeof(tmp), "ur0:data/PSVshell/profiles/%s.tmp", titleId);
+    if (Exists(profile)) {
+        std::fprintf(stderr, "[psvshell] existing %s profile preserved\n", titleId);
+        return;
+    }
+    if (Exists(bak) && sceIoRename(bak, profile) >= 0) {
+        char note[128];
+        std::snprintf(note, sizeof(note), "psvshell: restored %s profile from .bak", titleId);
+        VitaLog::Note(note);
+        return;
+    }
+    // PSVshellPlus v3 binary profile: "PSVS0300", lock=0x0b (CPU+GPU+XBAR), 500 / 222 / 222 / 166 MHz.
+    static constexpr uint8_t kData[28] = {
+        'P','S','V','S','0','3','0','0',
+        0x0b, 0x00, 0x00, 0x00,
+        0xf4, 0x01, 0x00, 0x00,  // 500 MHz ARM
+        0xde, 0x00, 0x00, 0x00,  // 222 MHz Bus
+        0xde, 0x00, 0x00, 0x00,  // 222 MHz GPU
+        0xa6, 0x00, 0x00, 0x00,  // 166 MHz Xbar
+    };
+    const SceUID fd = sceIoOpen(tmp, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (fd < 0) return;
+    const int written = sceIoWrite(fd, kData, sizeof(kData));
+    const int closed = sceIoClose(fd);
+    if (written == static_cast<int>(sizeof(kData)) && closed >= 0 && sceIoRename(tmp, profile) >= 0) {
+        char note[160];
+        std::snprintf(note, sizeof(note), "psvshell: wrote 500/222/222/166 MHz profile (%s)", profile);
+        VitaLog::Note(note);
+    } else {
+        sceIoRemove(tmp);
+    }
+}
+
 // The keep thread's ARM request (clockfix17, F3): a kept 500 goes through RestoreArm (500, then 444 if refused); a kept 444 is asked as it is. Returns the rc of the last request.
 int KeepArmRequest(int mhz, const NpVitaClock::Result& r) {
     struct Arm { int SetArm(int v) { return scePowerSetArmClockFrequency(v); } } arm;
@@ -265,6 +343,7 @@ void ApplyClocks(int affinity, long deferredMs) {
         int MeasureMHz() { return static_cast<int>(VitaProbe::MeasureMHz(3, 4) + 0.5); }   // (about 12 ms: on the game's core before any other thread of the game runs, or on the MSC_VITA_CLOCK_DEFER thread above the game's priority)
     } power;
     const NpVitaClock::Result clocks = NpVitaClock::Apply(power, std::getenv("MSC_VITA_CPU_MHZ"), std::getenv("MSC_VITA_CLOCK_POLICY") ? std::getenv("MSC_VITA_CLOCK_POLICY") : "max", std::getenv("MSC_VITA_GPU_MHZ"), std::getenv("MSC_VITA_BUS_MHZ"), std::getenv("MSC_VITA_XBAR_MHZ"), NpVitaClock::StockSimOn(std::getenv("MSC_VITA_STOCK_SIM")));
+    if (deferredMs > 0) sceKernelChangeThreadPriority(0, 0x10000100 + 31);   // drop np_clock_defer from prio 128 to lowest user priority (191) before logging / DetectClockPlugin() I/O
     char clockLine[400];
     NpVitaClock::Format(clocks, clockLine, sizeof(clockLine));
     VitaLog::Note(clockLine);   // (the basic record: quiet builds have this line too)
@@ -273,6 +352,7 @@ void ApplyClocks(int affinity, long deferredMs) {
         static NpVitaClock::Result held;
         held = clocks;
         const SceUID watch = sceKernelCreateThread("np_clock_watch", [](SceSize, void*) -> int {
+            if (VitaMem::RegisterThread) VitaMem::RegisterThread("np_clock_watch");
             for (int tries = 0; tries < 3;) {
                 sceKernelDelayThread(2000000);
                 if (NpVitaClock::NeedsRestore(held, scePowerGetArmClockFrequency())) {
@@ -286,8 +366,8 @@ void ApplyClocks(int affinity, long deferredMs) {
                     VitaLog::Note(note);
                 }
             }
-            return 0;
-        }, 0x10000100 + 31, 16 * 1024, 0, 0, nullptr);   // (the lowest user priority, as the log writer. VitaLog::Note takes a 700-byte line, a path and printf: not a 4 KiB stack)
+            return sceKernelExitDeleteThread(0);
+        }, 0x10000100 + 31, 16 * 1024, 0, kClockHelperMask, nullptr);   // (lowest user priority, off Core 0; VitaLog::Note needs 16 KiB stack)
         if (watch < 0 || sceKernelStartThread(watch, 0, nullptr) < 0) VitaLog::Note("clocks: no thread to watch the plugin's clock");
     }
     // Logging builds: the measured clock every 30 s, a line when it moved by more than 10 MHz (Galaxy's clock watch: a PSVshellPlus profile can change while the game runs, and the
@@ -304,6 +384,7 @@ void ApplyClocks(int affinity, long deferredMs) {
     s_mwatch = mwatch;
     if (logMeasure || mwatch) {
         const SceUID measure = sceKernelCreateThread("np_clock_measure", [](SceSize, void*) -> int {
+            if (VitaMem::RegisterThread) VitaMem::RegisterThread("np_clock_measure");
             int last = 0;
             NpVitaClock::MeasuredWatch watch;
             for (;;) {
@@ -327,7 +408,7 @@ void ApplyClocks(int affinity, long deferredMs) {
                 }
             }
             return sceKernelExitDeleteThread(0);
-        }, 0x10000100 + 31, 16 * 1024, 0, 0, nullptr);
+        }, 0x10000100 + 31, 16 * 1024, 0, kClockHelperMask, nullptr);
         if (measure >= 0) sceKernelStartThread(measure, 0, nullptr);
     }
     // MSC_VITA_CLOCK_KEEP (default on): a clock the system took back after a suspend is asked for again (np_vita_clock.h KeepLook). Quiet builds too: it is not a diagnostic.
@@ -340,14 +421,99 @@ void ApplyClocks(int affinity, long deferredMs) {
         kept[2] = NpVitaClock::KeepOther(clocks.busRequest, clocks.reportedBus);
         kept[3] = NpVitaClock::KeepOther(clocks.xbarRequest, clocks.reportedXbar);
         const SceUID keep = sceKernelCreateThread("np_clock_keep", [](SceSize, void*) -> int {
+            if (VitaMem::RegisterThread) VitaMem::RegisterThread("np_clock_keep");
             static const char* const kName[4] = {"ARM", "GPU", "bus", "xbar"};
+            static constexpr uint64_t kFollowUpUs[4] = {500000ull, 1500000ull, 3000000ull, 4500000ull};
             const SceUID event = sceKernelCreateEventFlag("np_clock_resume", 0, 0, nullptr);
             if (event >= 0) g_clockResumeEvent.store(event, std::memory_order_release);
+            uint32_t seenResumeGen = 0;
+            uint64_t resumeAtUs = 0;
+            uint64_t lastMeasureUs = 0;
+            unsigned nextFollowUp = 4;
+            unsigned wakeLowRun = 0;
+            unsigned wakeMeasuredTries = 0;
+            unsigned measuredRestoreLogs = 0;
             for (;;) {
-                constexpr unsigned periodUs = 2000000;
-                unsigned timeout = periodUs;
-                const int rcWait = event < 0 ? -1 : sceKernelWaitEventFlag(event, 1, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR_PAT, nullptr, &timeout);
-                if (rcWait < 0 && rcWait != static_cast<int>(SCE_KERNEL_ERROR_WAIT_TIMEOUT)) sceKernelDelayThread(periodUs);
+                constexpr unsigned kPeriodUs = 2000000u;
+                unsigned waitUs = kPeriodUs;
+                if (g_clockResumeGen.load(std::memory_order_acquire) != seenResumeGen) {
+                    waitUs = 0;
+                } else if (nextFollowUp < 4) {
+                    const uint64_t nowUs = sceKernelGetProcessTimeWide();
+                    uint64_t dueUs = resumeAtUs + kFollowUpUs[nextFollowUp];
+                    if (nextFollowUp >= 2 && lastMeasureUs != 0 && lastMeasureUs + 1000000ull > dueUs)
+                        dueUs = lastMeasureUs + 1000000ull;
+                    if (nowUs >= dueUs) waitUs = 0;
+                    else {
+                        const uint64_t rem = dueUs - nowUs;
+                        waitUs = rem < kPeriodUs ? static_cast<unsigned>(rem) : kPeriodUs;
+                    }
+                }
+                bool wokenByResume = false;
+                if (waitUs > 0) {
+                    if (event >= 0) {
+                        unsigned timeout = waitUs;
+                        const int rcWait = sceKernelWaitEventFlag(event, 1, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR_PAT, nullptr, &timeout);
+                        if (rcWait >= 0) wokenByResume = true;
+                        else if (rcWait != static_cast<int>(SCE_KERNEL_ERROR_WAIT_TIMEOUT)) sceKernelDelayThread(waitUs);
+                    } else {
+                        sceKernelDelayThread(waitUs);
+                    }
+                }
+                const uint32_t curGen = g_clockResumeGen.load(std::memory_order_acquire);
+                if (curGen != seenResumeGen) {
+                    seenResumeGen = curGen;
+                    wokenByResume = true;
+                    const uint64_t nowUs = sceKernelGetProcessTimeWide();
+                    if (resumeAtUs == 0 || nowUs - resumeAtUs > 5000000ull) {
+                        for (int i = 0; i < 4; ++i) kept[i].tries = 0;
+                        wakeMeasuredTries = 0;
+                    }
+                    resumeAtUs = nowUs;
+                    lastMeasureUs = 0;
+                    wakeLowRun = 0;
+                    nextFollowUp = 0;
+                }
+                int completedFollowUp = -1;
+                if (!wokenByResume && nextFollowUp < 4) {
+                    const uint64_t nowUs = sceKernelGetProcessTimeWide();
+                    uint64_t dueUs = resumeAtUs + kFollowUpUs[nextFollowUp];
+                    if (nextFollowUp >= 2 && lastMeasureUs != 0 && lastMeasureUs + 1000000ull > dueUs)
+                        dueUs = lastMeasureUs + 1000000ull;
+                    if (nowUs >= dueUs) {
+                        completedFollowUp = static_cast<int>(nextFollowUp);
+                        ++nextFollowUp;
+                    }
+                }
+                // PLT-1: PSVshellPlus / PSVshell / LOLIcon / oclockvita 500 MHz path: reportedArm was masked < 400 so
+                // kept[0].baseline == 0; never fire RestoreArm on a single busy-core reading or on the 0ms/500ms wake burst
+                // (a prio-191 measurement can be preempted under active load and would clobber a 500 MHz profile to 444).
+                // Require 3 consecutive follow-up readings < 350 MHz (clearly dropped to 333 MHz stock) at 1500/3000/4500ms, capped at < 2 restores per wake.
+                if (completedFollowUp >= 1 && completedFollowUp <= 3 &&
+                    kept[0].baseline == 0 && NpVitaClock::MeasuredWatchUseful(keptResult) && wakeMeasuredTries < 2) {
+                    const int mhz = static_cast<int>(VitaProbe::MeasureMHz(3, 4) + 0.5);
+                    lastMeasureUs = sceKernelGetProcessTimeWide();
+                    if (mhz > 0) {
+                        if (mhz < 350) {
+                            ++wakeLowRun;
+                            if (wakeLowRun >= 3) {
+                                wakeLowRun = 0;
+                                ++wakeMeasuredTries;
+                                struct Arm { int SetArm(int v) { return scePowerSetArmClockFrequency(v); } } arm;
+                                const NpVitaClock::Restore back = NpVitaClock::RestoreArm(arm, keptResult);
+                                if (measuredRestoreLogs < 8) {
+                                    ++measuredRestoreLogs;
+                                    char note[140];
+                                    if (back.second) std::snprintf(note, sizeof(note), "clocks: post-resume ARM measured %d MHz 3 times; requested %d rc 0x%X, then %d rc 0x%X", mhz, back.first, static_cast<unsigned>(back.firstRc), back.second, static_cast<unsigned>(back.secondRc));
+                                    else std::snprintf(note, sizeof(note), "clocks: post-resume ARM measured %d MHz 3 times; requested %d rc 0x%X", mhz, back.first, static_cast<unsigned>(back.firstRc));
+                                    VitaLog::Note(note);
+                                }
+                            }
+                        } else {
+                            wakeLowRun = 0;
+                        }
+                    }
+                }
                 const int now[4] = {scePowerGetArmClockFrequency(), scePowerGetGpuClockFrequency(), scePowerGetBusClockFrequency(), scePowerGetGpuXbarClockFrequency()};
                 for (int i = 0; i < 4; ++i) {
                     bool fell = false, back = false;
@@ -362,8 +528,8 @@ void ApplyClocks(int affinity, long deferredMs) {
                     }
                 }
             }
-            return 0;
-        }, 0x10000100 + 31, 16 * 1024, 0, 0, nullptr);   // (the lowest user priority, as the log writer; VitaLog::Note needs the stack)
+            return sceKernelExitDeleteThread(0);
+        }, 0x10000100 + 31, 16 * 1024, 0, kClockHelperMask, nullptr);   // (lowest user priority, off Core 0; VitaLog::Note needs 16 KiB stack)
         if (keep < 0 || sceKernelStartThread(keep, 0, nullptr) < 0) VitaLog::Note("clocks: no thread to keep the clocks");
     }
     if (deferredMs > 0) {
@@ -373,6 +539,7 @@ void ApplyClocks(int affinity, long deferredMs) {
         VitaLog::Note(note);
     }
     if (!NP_LOGGING) return; // Keep clock/affinity settings; omit diagnostic probe threads.
+    if (const char* plugin = DetectClockPlugin()) std::fprintf(stderr, "[vita] clock plugin detected: %s\n", plugin);
     std::fprintf(stderr, "[vita] %s\n", clockLine);
     std::fprintf(stderr, "[vita] clocks: CPU %d MHz, bus %d MHz, GPU %d MHz, GPU xbar %d MHz (set calls returned 0x%X 0x%X 0x%X 0x%X; affinity 0x%X)\n",
                  clocks.reportedArm, clocks.reportedBus, clocks.reportedGpu, clocks.reportedXbar, static_cast<unsigned>(clocks.fallbackTried ? clocks.fallbackRc : clocks.armRc),
@@ -380,6 +547,7 @@ void ApplyClocks(int affinity, long deferredMs) {
 }
 
 void SetUpCpu() {
+    EnsurePsvshellProfile();
     // Which thread runs where: vita_threads.cpp (the plan, and MSC_VITA_CORE_* in env.txt).
     // The game thread is this one, core 0 by default.
     // MSC_VITA_STOCK_SIM=1 (test only): a stock console has no fourth core; the plan reads these two right below.
@@ -404,7 +572,7 @@ void SetUpCpu() {
             if (waitUs) sceKernelDelayThread(static_cast<SceUInt>(waitUs));
             ApplyClocks(s_affinity, s_deferMs);
             return sceKernelExitDeleteThread(0);
-        }, 0x10000100 - 32, 32 * 1024, 0, 0, nullptr);   // (above the game's 160; Format, the 400-byte line and VitaLog::Note's 700-byte line need the stack)
+        }, 0x10000100 - 32, 32 * 1024, 0, kClockHelperMask, nullptr);   // (above the game's 160, off Core 0; Format, the 400-byte line and VitaLog::Note's 700-byte line need the stack)
         if (deferThread >= 0 && sceKernelStartThread(deferThread, 0, nullptr) < 0) { sceKernelDeleteThread(deferThread); deferThread = -1; }
         if (deferThread < 0) VitaLog::Note("clocks: no thread for MSC_VITA_CLOCK_DEFER: requested at the start");
     }
@@ -584,6 +752,9 @@ struct EarlyBoot {
     EarlyBoot() {
         sceIoMkdir("ux0:/data", 0777);
         sceIoMkdir(VitaPlatform::kDataDevicePath, 0777);
+        // v2.2: preserve prior log.txt into log.crash.1.txt (rotating .1 -> .2 -> .3) if the previous launch
+        // left np-launch.txt or np-plan.txt armed, before VitaLog::Open appends to or rotates log.txt.
+        VitaLog::PreserveCrashLog(VitaPlatform::kDataDevicePath);
         // (A lab build that is in lab mode starts in lab.txt and moves to log.txt when a run
         // begins: vita_lab.cpp.)
         VitaLog::Open(VitaPlatform::kDataDevicePath, VitaLab::EarlyLogName());
@@ -592,9 +763,26 @@ struct EarlyBoot {
         VitaLog::InstallStdioHooks();
         std::fprintf(stderr, "\n[vita] ===== Mario Strikers Charged, PS Vita native port, version %s, build %s (compiled %s %s) =====\n", NpBuildIdentity::Version(),
                      NpBuildIdentity::BuildId()[0] ? NpBuildIdentity::BuildId() : "unnamed", __DATE__, __TIME__);
-        {   // 1.3 (SC10): the version and build id in the basic record too, which quiet builds write and the log header above does not reach
-            char identity[160];
-            std::snprintf(identity, sizeof(identity), "version %s, build %s", NpBuildIdentity::Version(), NpBuildIdentity::BuildId()[0] ? NpBuildIdentity::BuildId() : "unnamed");
+        {   // 1.3 (SC10) + v2.2: version, build id, and initial free main/cdram/phycont KiB in the basic record
+            // (reaches log.txt in both logging and quiet player builds; uses VitaLog::Note rather than Event so
+            // console-test relay FATAL_RE "[fatal +" is never tripped on a normal boot).
+            SceKernelFreeMemorySizeInfo fi{};
+            fi.size = sizeof(fi);
+            char identity[256];
+            if (sceKernelGetFreeMemorySize(&fi) >= 0) {
+                std::snprintf(identity, sizeof(identity),
+                              "version %s, build %s; free main %u KiB, cdram %u KiB, phycont %u KiB (heap %u KiB)",
+                              NpBuildIdentity::Version(),
+                              NpBuildIdentity::BuildId()[0] ? NpBuildIdentity::BuildId() : "unnamed",
+                              static_cast<unsigned>(fi.size_user / 1024u),
+                              static_cast<unsigned>(fi.size_cdram / 1024u),
+                              static_cast<unsigned>(fi.size_phycont / 1024u),
+                              _newlib_heap_size_user / 1024u);
+            } else {
+                std::snprintf(identity, sizeof(identity), "version %s, build %s",
+                              NpBuildIdentity::Version(),
+                              NpBuildIdentity::BuildId()[0] ? NpBuildIdentity::BuildId() : "unnamed");
+            }
             VitaLog::Note(identity);
         }
         if (!console) std::fprintf(stderr, "[vita] WARNING: no display framebuffer; continuing with the log file only\n");
@@ -619,6 +807,12 @@ struct EarlyBoot {
         NpChangeGuardVita::Begin();   // startcheck19: after two failed starts of a changed Picture or Language line, this start reads the standard ones (LoadEnvFile skips them)
 #endif
         LoadEnvFile();
+        {
+            // Resolve game root once on Core 0 before spawning Core 2 VitaBootScreen or NpBootSdk()
+            // so uma0: fallback is race-free and propagates into NP_DISC_DIR for DVDInit().
+            const char* gameRoot = ::NpGameRootPath();
+            if (!std::getenv("NP_DISC_DIR")) setenv("NP_DISC_DIR", gameRoot, 0);
+        }
         ApplyPlan();
         VitaLog::ApplyStdioMode();   // crash26b: MSC_STDIO_LOCK (the plan sets 1: the log printf family bypasses the FILE); says which in a [stdio] line
         VitaBootScreen::Begin();   // the player build's loading screen, or the text console (MSC_BOOT_SCREEN)
@@ -675,6 +869,7 @@ void StartFreezeButton() {
 #endif
     if (!NpFreeze::Enabled(std::getenv("MSC_FREEZE_BUTTON"), playerBuild)) return;
     const SceUID thread = sceKernelCreateThread("msc_freezebutton", [](SceSize, void*) -> int {
+        if (VitaMem::RegisterThread) VitaMem::RegisterThread("msc_freezebutton");
         NpFreeze::Chord chord;
         for (;;) {
             sceKernelDelayThread(NpFreeze::kPollMs * 1000);
@@ -696,11 +891,28 @@ void StartFreezeButton() {
 
 extern "C" const char* NpDataDevicePath(void) { return VitaPlatform::kDataDevicePath; }
 extern "C" const char* NpGameRootPath(void) {
+    static std::atomic<int> state{0};   // 0 = uninit, 1 = initializing, 2 = ready
     static char path[160];
-    if (!path[0]) {
+    if (state.load(std::memory_order_acquire) == 2) return path;
+    int expected = 0;
+    if (state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
         const char* over = std::getenv("MSC_GAME_ROOT");
-        std::snprintf(path, sizeof(path), "%s", over && *over ? over : "ux0:/data/mscharged/game");
+        const char* chosen = "ux0:data/mscharged/game";
+        if (over && *over) {
+            chosen = over;
+        } else {
+            // INS-7: require sys/fst.bin so a leftover empty ux0:data/mscharged/game/files folder never blocks uma0:.
+            const bool ux0Present = Exists("ux0:data/mscharged/game/sys/fst.bin");
+            if (!ux0Present && Exists("uma0:data/mscharged/game/sys/fst.bin")) {
+                chosen = "uma0:data/mscharged/game";
+                std::fprintf(stderr, "[vita] game data not on ux0:, using fallback %s\n", chosen);
+            }
+        }
+        std::snprintf(path, sizeof(path), "%s", chosen);
+        state.store(2, std::memory_order_release);
+        return path;
     }
+    while (state.load(std::memory_order_acquire) != 2) sceKernelDelayThread(100);
     return path;
 }
 
@@ -731,8 +943,10 @@ int main(int argc, char** argv) {
         if (NpChangeGuardVita::Begin()) VitaBootScreen::Notice(NpChangeGuardVita::LoadingLine());
         LoadEnvFile();
         ApplyPlan();
+        if (NpSettingsScreen::SafeNoKubridge()) setenv("MSC_VITA_KUBRIDGE_FLUSH", "0", 1);
         VitaLog::ApplyStdioMode();   // crash26b: MSC_STDIO_LOCK (the plan sets 1: the log printf family bypasses the FILE); says which in a [stdio] line
     }
+    if (NpSettingsScreen::SafeNoKubridge()) setenv("MSC_VITA_KUBRIDGE_FLUSH", "0", 1);
 #else
     (void)argc;
     (void)argv;

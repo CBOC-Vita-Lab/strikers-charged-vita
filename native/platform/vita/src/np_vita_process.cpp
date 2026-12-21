@@ -16,12 +16,15 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/io/stat.h>
 #include <bits/gthr.h>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
 #include <exception>
+#include <malloc.h>
+#include <new>
 #include <typeinfo>
 #include <cxxabi.h>
 #include <pthread.h>
@@ -67,12 +70,38 @@ unsigned int sceUserMainThreadStackSize = 4u * 1024u * 1024u;
 extern const char sceUserMainThreadName[] = "np_game";   // extern: a const has internal linkage otherwise
 
 // VitaSDK's pthread layer gives a thread created without attributes a 32 KiB stack and std::thread
-// never passes attributes. The link wraps pthread_create (-Wl,--wrap=pthread_create) so that
-// attribute-less threads (the SDK layer's std::thread helpers) get 1 MiB and move to the helper
-// role's core (vita_threads.cpp).
+// never passes attributes. The link wraps pthread_create (-Wl,--wrap=pthread_create) so that:
+//  - attribute-less threads (the SDK layer's std::thread helpers) get 1 MiB and move to the helper role's core;
+//  - threads passing explicit attributes with < 128 KiB stack (and no custom stack buffer) get a 128 KiB floor (v2.2, Galaxy hardening).
+static constexpr size_t kMinPthreadStackBytes = 128u * 1024u;
 int __real_pthread_create(pthread_t*, const pthread_attr_t*, void* (*)(void*), void*);
 int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (*entry)(void*), void* arg) {
-    if (attr != nullptr) return __real_pthread_create(thread, attr, entry, arg);
+    if (attr != nullptr) {
+        void* stackAddr = nullptr;
+        if (pthread_attr_getstackaddr(attr, &stackAddr) == 0 && stackAddr != nullptr) {
+            return __real_pthread_create(thread, attr, entry, arg);
+        }
+        size_t stackSz = 0u;
+        if (pthread_attr_getstacksize(attr, &stackSz) == 0 && stackSz >= kMinPthreadStackBytes) {
+            return __real_pthread_create(thread, attr, entry, arg);
+        }
+        pthread_attr_t localAttr;
+        if (pthread_attr_init(&localAttr) != 0) {
+            return __real_pthread_create(thread, attr, entry, arg);
+        }
+        int val = 0;
+        if (pthread_attr_getdetachstate(attr, &val) == 0) pthread_attr_setdetachstate(&localAttr, val);
+        sched_param sp{};
+        if (pthread_attr_getschedparam(attr, &sp) == 0) pthread_attr_setschedparam(&localAttr, &sp);
+        pthread_attr_t* mutAttr = const_cast<pthread_attr_t*>(attr);
+        if (pthread_attr_getschedpolicy(mutAttr, &val) == 0) pthread_attr_setschedpolicy(&localAttr, val);
+        if (pthread_attr_getinheritsched(mutAttr, &val) == 0) pthread_attr_setinheritsched(&localAttr, val);
+        if (pthread_attr_getscope(attr, &val) == 0) pthread_attr_setscope(&localAttr, val);
+        pthread_attr_setstacksize(&localAttr, kMinPthreadStackBytes);
+        const int result = __real_pthread_create(thread, &localAttr, entry, arg);
+        pthread_attr_destroy(&localAttr);
+        return result;
+    }
     const bool wrapped = VitaThreads::WrapHelperThread(&entry, &arg);
     pthread_attr_t sized;
     pthread_attr_init(&sized);
@@ -82,6 +111,10 @@ int __wrap_pthread_create(pthread_t* thread, const pthread_attr_t* attr, void* (
     if (result != 0 && wrapped) std::free(arg);   // (the trampoline's start record)
     return result;
 }
+
+// v2.2: route C++17 aligned and nothrow operator new/delete through nlMemory.cpp (weak fallback for np-smoke.elf).
+void* NpMemAlignedNew(size_t size, size_t alignment, int nothrowFlag) __attribute__((weak));
+void NpMemAlignedDelete(void* ptr) __attribute__((weak));
 
 // ---------------------------------------------------------------------------
 // Three places where VitaSDK's C/C++ runtime is not what portable code expects.
@@ -112,6 +145,19 @@ inline void AdoptMutex(pthread_mutex_t* mutex) {
 inline void AdoptCond(pthread_cond_t* cond) {
     if (cond && *cond == nullptr) __sync_bool_compare_and_swap(cond, static_cast<pthread_cond_t>(nullptr), PTHREAD_COND_INITIALIZER);
 }
+// v2.2: race-free no-waiter coalescing for pthread_cond_signal / pthread_cond_broadcast.
+// Every caller of pthread_cond_wait / pthread_cond_timedwait (including libstdc++ and libpthread
+// rwlocks) goes through our --wrap wrappers, incrementing the bucket BEFORE releasing the mutex
+// inside __real_pthread_cond_*wait and decrementing AFTER re-acquiring it. Hash collisions only
+// over-count (conservative fallback to __real_pthread_cond_signal/broadcast), never skip a waiter.
+constexpr size_t kCondBucketCount = 256;
+std::atomic<uint32_t> g_condWaiters[kCondBucketCount]{};
+inline std::atomic<uint32_t>& CondWaiters(const pthread_cond_t* cond) {
+    uintptr_t h = reinterpret_cast<uintptr_t>(cond);
+    h ^= h >> 12;
+    h *= 0x9E3779B1u;
+    return g_condWaiters[(h >> 24) & (kCondBucketCount - 1u)];
+}
 } // namespace
 int __real_pthread_mutex_lock(pthread_mutex_t*);
 int __wrap_pthread_mutex_lock(pthread_mutex_t* mutex) {
@@ -125,22 +171,38 @@ int __wrap_pthread_mutex_trylock(pthread_mutex_t* mutex) {
 }
 int __real_pthread_cond_wait(pthread_cond_t*, pthread_mutex_t*);
 int __wrap_pthread_cond_wait(pthread_cond_t* cond, pthread_mutex_t* mutex) {
+    if (!cond || !mutex) return __real_pthread_cond_wait(cond, mutex);
     AdoptCond(cond);
-    return __real_pthread_cond_wait(cond, mutex);
+    AdoptMutex(mutex);
+    auto& waiters = CondWaiters(cond);
+    waiters.fetch_add(1u, std::memory_order_seq_cst);
+    const int rc = __real_pthread_cond_wait(cond, mutex);
+    waiters.fetch_sub(1u, std::memory_order_acq_rel);
+    return rc;
 }
 int __real_pthread_cond_timedwait(pthread_cond_t*, pthread_mutex_t*, const struct timespec*);
 int __wrap_pthread_cond_timedwait(pthread_cond_t* cond, pthread_mutex_t* mutex, const struct timespec* until) {
+    if (!cond || !mutex) return __real_pthread_cond_timedwait(cond, mutex, until);
     AdoptCond(cond);
-    return __real_pthread_cond_timedwait(cond, mutex, until);
+    AdoptMutex(mutex);
+    auto& waiters = CondWaiters(cond);
+    waiters.fetch_add(1u, std::memory_order_seq_cst);
+    const int rc = __real_pthread_cond_timedwait(cond, mutex, until);
+    waiters.fetch_sub(1u, std::memory_order_acq_rel);
+    return rc;
 }
 int __real_pthread_cond_signal(pthread_cond_t*);
 int __wrap_pthread_cond_signal(pthread_cond_t* cond) {
+    if (!cond) return EINVAL;
     AdoptCond(cond);
+    if (CondWaiters(cond).load(std::memory_order_seq_cst) == 0u) return 0;
     return __real_pthread_cond_signal(cond);
 }
 int __real_pthread_cond_broadcast(pthread_cond_t*);
 int __wrap_pthread_cond_broadcast(pthread_cond_t* cond) {
+    if (!cond) return EINVAL;
     AdoptCond(cond);
+    if (CondWaiters(cond).load(std::memory_order_seq_cst) == 0u) return 0;
     return __real_pthread_cond_broadcast(cond);
 }
 
@@ -222,7 +284,10 @@ extern "C" void* NpAllocArena(size_t bytes, size_t alignment, const char* name) 
         return nullptr;
     }
     void* base = nullptr;
-    if (sceKernelGetMemBlockBase(uid, &base) < 0 || !base) return nullptr;
+    if (sceKernelGetMemBlockBase(uid, &base) < 0 || !base) {
+        sceKernelFreeMemBlock(uid);
+        return nullptr;
+    }
     std::fprintf(stderr, "[vita] arena \"%s\": %u KiB at %p\n", name ? name : "?", static_cast<unsigned>(request / 1024u), base);
     if (VitaMem::RegisterArena) VitaMem::RegisterArena(name, base, request);
     return base;
@@ -297,5 +362,71 @@ void InstallFatalHooks() {
         VitaLog::Event("libstdc++ treats this program as single-threaded (pthread_cancel is not linked): std::mutex does not lock and std::thread throws");
 }
 } // namespace VitaPlatform
+
+// v2.2: C++17 aligned and nothrow operator new/delete overloads so over-aligned allocations (alignas(32/64))
+// and nothrow allocations share nlMemory.cpp's game-heap/host-heap routing and OOM diagnostics cleanly.
+namespace {
+inline void* AllocAlignedFallback(size_t size, size_t alignment) noexcept {
+    if (alignment <= 8u) return std::malloc(size ? size : 1u);
+    return memalign(alignment, size ? size : 1u);
+}
+} // namespace
+
+void* operator new(size_t size, const std::nothrow_t&) noexcept {
+    if (NpMemAlignedNew) return NpMemAlignedNew(size, 8u, 1);
+    return std::malloc(size ? size : 1u);
+}
+void* operator new[](size_t size, const std::nothrow_t&) noexcept {
+    if (NpMemAlignedNew) return NpMemAlignedNew(size, 8u, 1);
+    return std::malloc(size ? size : 1u);
+}
+void* operator new(size_t size, std::align_val_t al) {
+    if (NpMemAlignedNew) return NpMemAlignedNew(size, static_cast<size_t>(al), 0);
+    return AllocAlignedFallback(size, static_cast<size_t>(al));
+}
+void* operator new[](size_t size, std::align_val_t al) {
+    if (NpMemAlignedNew) return NpMemAlignedNew(size, static_cast<size_t>(al), 0);
+    return AllocAlignedFallback(size, static_cast<size_t>(al));
+}
+void* operator new(size_t size, std::align_val_t al, const std::nothrow_t&) noexcept {
+    if (NpMemAlignedNew) return NpMemAlignedNew(size, static_cast<size_t>(al), 1);
+    return AllocAlignedFallback(size, static_cast<size_t>(al));
+}
+void* operator new[](size_t size, std::align_val_t al, const std::nothrow_t&) noexcept {
+    if (NpMemAlignedNew) return NpMemAlignedNew(size, static_cast<size_t>(al), 1);
+    return AllocAlignedFallback(size, static_cast<size_t>(al));
+}
+void operator delete(void* ptr, const std::nothrow_t&) noexcept {
+    if (NpMemAlignedDelete) NpMemAlignedDelete(ptr);
+    else std::free(ptr);
+}
+void operator delete[](void* ptr, const std::nothrow_t&) noexcept {
+    if (NpMemAlignedDelete) NpMemAlignedDelete(ptr);
+    else std::free(ptr);
+}
+void operator delete(void* ptr, std::align_val_t) noexcept {
+    if (NpMemAlignedDelete) NpMemAlignedDelete(ptr);
+    else std::free(ptr);
+}
+void operator delete[](void* ptr, std::align_val_t) noexcept {
+    if (NpMemAlignedDelete) NpMemAlignedDelete(ptr);
+    else std::free(ptr);
+}
+void operator delete(void* ptr, size_t, std::align_val_t) noexcept {
+    if (NpMemAlignedDelete) NpMemAlignedDelete(ptr);
+    else std::free(ptr);
+}
+void operator delete[](void* ptr, size_t, std::align_val_t) noexcept {
+    if (NpMemAlignedDelete) NpMemAlignedDelete(ptr);
+    else std::free(ptr);
+}
+void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcept {
+    if (NpMemAlignedDelete) NpMemAlignedDelete(ptr);
+    else std::free(ptr);
+}
+void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept {
+    if (NpMemAlignedDelete) NpMemAlignedDelete(ptr);
+    else std::free(ptr);
+}
 
 #endif // __vita__

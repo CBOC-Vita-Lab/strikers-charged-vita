@@ -1666,9 +1666,20 @@ int NpHarnessActive(void) { return HarnessWanted() ? 1 : 0; }
 int NpHarnessOwnsPad(void) {
     if (!HarnessWanted()) return 0;
     if (!g_initDone) Init();
+#if defined(__vita__)
+    // CPU-9: MSC_INPUT_SCRIPT is fixed at boot on Vita; cache once to avoid repeated getenv() scans per pad read.
+    static int hasScript = -1;
+    if (hasScript < 0) {
+        const char* s = std::getenv("MSC_INPUT_SCRIPT");
+        hasScript = (s && *s) ? 1 : 0;
+    }
+    if (g_bootOnly) return g_boot.on && g_boot.stage == 0 ? 1 : 0;   // MSC_BOOT_MATCH without a route: the script owns the pad only until the launch
+    return (hasScript || !g_script.empty() || !g_prog.empty()) ? 1 : 0;
+#else
     const char* s = std::getenv("MSC_INPUT_SCRIPT");
     if (g_bootOnly) return g_boot.on && g_boot.stage == 0 ? 1 : 0;   // MSC_BOOT_MATCH without a route: the script owns the pad only until the launch
     return ((s && *s) || !g_script.empty() || !g_prog.empty()) ? 1 : 0;
+#endif
 }
 uint64_t NpHarnessFrameCount(void) { return g_countAlways.load(std::memory_order_relaxed); }
 void NpHarnessRegisterRegion(const char* name, const void* base, uint32_t size) {

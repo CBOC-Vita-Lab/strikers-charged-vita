@@ -73,7 +73,7 @@ bool (*g_replaceFn)() = nullptr;   // (core60) the host's way back onto the syst
 // (core60, MSC_VGX_FEPAR_KEEP, default 0 = off, bits) 1: on the system core the worker runs above the core watch's spell (priority, vgx_host_vita.cpp); 2: the cost rule below replaces "3 late joins in 48";
 // 4: a retired worker is put back on the system core after MSC_VGX_FEPAR_KEEP_RETRY_S seconds (20; doubles each time, at most MSC_VGX_FEPAR_KEEP_TRIES = 4 returns). 7 = all.
 inline int KeepBits() {
-    static const int v = static_cast<int>(VGX_KNOB(static_cast<int32_t>(EnvInt("MSC_VGX_FEPAR_KEEP", 0)))) & 7;
+    const int v = static_cast<int>(VGX_KNOB(static_cast<int32_t>(EnvInt("MSC_VGX_FEPAR_KEEP", 0)))) & 7;
     return v;
 }
 struct Late3 {
@@ -143,6 +143,9 @@ inline int Break() {
 #endif
 }
 
+std::atomic<int> g_feparCore3Busy{0};
+extern "C" uint32_t NpVitaCore3WatchSeq(void) __attribute__((weak));
+
 void RunJob(Job& j) {
     if (j.runs.fetch_add(1, std::memory_order_relaxed) != 0) g_q.doubles.fetch_add(1, std::memory_order_relaxed);
     const VtxLayout L = MakeLayout(j.mask);
@@ -159,6 +162,7 @@ void RunJob(Job& j) {
 }
 
 void* WorkerMain(void*) {
+    vgx::VitaRenderFpuInit(); // FEPAR decode worker only (never Core 0)
     if (g_threadInit) g_threadInit();
     if (KeepBits()) std::fprintf(stderr, "[fepar] MSC_VGX_FEPAR_KEEP=%d: decode worker %s; priority above the core watch's spell %s, cost rule %s (retire on a mean join wait over %u us or %d of %d joins over %u us), return to the system core %s (after %u s, doubling, %d tries)\n",
                                  KeepBits(), g_onCore3.load() ? "on the system core" : "not on the system core now", (KeepBits() & 1) ? "on" : "off", (KeepBits() & 2) ? "on" : "off (3 late joins in 48)", g_late3.meanLimitUs,
@@ -196,12 +200,15 @@ void* WorkerMain(void*) {
             uint32_t exp = w << 2;
             if (j.st.compare_exchange_strong(exp, (w << 2) | 1, std::memory_order_acq_rel)) {
                 const uint32_t t0 = NowUs();
+                const bool busy3 = g_onCore3.load(std::memory_order_relaxed);
+                if (busy3) g_feparCore3Busy.store(1, std::memory_order_release);
 #ifndef __VGX_VITA__
                 if (Break() == 1) { timespec ts{0, 500000}; nanosleep(&ts, nullptr); }
                 if (Break() == 4 && (++q.claims & 63) == 5) { timespec ts{0, 300000000}; nanosleep(&ts, nullptr); }
                 if (Break() == 5 && (++q.claims & 3) == 1) { timespec ts{0, 3000000}; nanosleep(&ts, nullptr); }
 #endif
                 RunJob(j);
+                if (busy3) g_feparCore3Busy.store(0, std::memory_order_release);
                 q.busyUs.fetch_add(NowUs() - t0, std::memory_order_relaxed);
                 q.workerJobs.fetch_add(1, std::memory_order_relaxed);
                 j.st.store((w << 2) | 2, std::memory_order_seq_cst);
@@ -296,6 +303,7 @@ void WaitDone(uint32_t target) {
             continue;
         }
         const uint32_t doneWord = (i << 2) | 2;
+        const uint32_t watchSeq0 = NpVitaCore3WatchSeq ? NpVitaCore3WatchSeq() : 0u;
         const uint32_t waitT0 = NowUs();
         const uint32_t spinUntil = waitT0 + 20;
         while (j.st.load(std::memory_order_acquire) != doneWord && Before(NowUs(), spinUntil)) {
@@ -318,7 +326,9 @@ void WaitDone(uint32_t target) {
                 }
             }
         }
-        if (g_onCore3.load(std::memory_order_relaxed) && g_late3.Report(NowUs() - waitT0)) {   // (core3x15) the player waited for a job the worker held
+        const uint32_t watchSeq1 = NpVitaCore3WatchSeq ? NpVitaCore3WatchSeq() : 0u;
+        const bool watchTicked = ((watchSeq0 & 1u) != 0) || (watchSeq1 != watchSeq0);
+        if (!watchTicked && g_onCore3.load(std::memory_order_relaxed) && g_late3.Report(NowUs() - waitT0)) {   // (core3x15) the player waited for a job the worker held
             g_repin.store(true, std::memory_order_release);
             if (KeepBits() & 2) {
                 std::fprintf(stderr, "[fepar] KEEP: the decode worker on the system core is retired (%s; mean wait %.0f us over %d joins, longest %llu us, frame %llu)", g_late3.why,

@@ -35,11 +35,12 @@ python3 tools/build-deps.py
 python3 tools/build-mbedtls.py --target vita --work build/dependencies-tls13
 export VDEPS="$PWD/build/dependencies/prefix"
 export KUBRIDGE="$PWD/build/dependencies/sources/bythos14_kubridge"
-export BUILD_ROOT="$PWD/build/release-1.3"
+export BUILD_ROOT="$PWD/build/release-2.2"
 make -C native -j2 TARGET=vita WITH_SDK=1 WITH_GX=1 \
   BUILD_ROOT="$BUILD_ROOT" GX_VGX="$PWD/renderer" \
   VDEPS="$VDEPS" NP_MBEDTLS="$PWD/build/dependencies-tls13/mbedtls/vita" \
-  LTO=thin NP_PLAYER=1 NP_LOGGING=0 NP_TITLE_ID=MSCN00003 NP_APP_VER=01.30 \
+  LTO=thin VGX_LTO=thin NP_MTX_LTO=1 NP_PLAYER=1 NP_LOGGING=0 \
+  NP_TITLE_ID=MSCN00003 NP_APP_VER=02.20 NP_ONLINE_APP_VERSION=2.2.0 NP_LINK_BUILD_ID=2.0.0 \
   "OPT=-O2 -ffunction-sections -fdata-sections -ffile-prefix-map=$PWD=. -ffile-prefix-map=$PWD/build=build" \
   DEBUG=-g0 vpk
 ```
@@ -225,10 +226,7 @@ defaults select. `PGO_ENV=<file>` overrides. The game units are compiled with `-
 changes inlining, and the decompiled code has undefined behaviour (an uninitialised local passed by address) that an inlined copy can expose.
 A Vita launch test of a profile-guided build is required before it is trusted.
 
-**Sandbox Vita build script (opt-in).** `tools/build.sh <letter>` (`b13x.sh`) applies, when `PGO7=1` is set or the letter is `pg` (opt-in until a Vita3K launch test of a profile-guided build has passed), the profile in `/home/claude/s13/pgo/msc.profdata`
-by itself: it rebases the renderer names from the checkout in `msc.profdata.root` onto the staged tree and adds `NP_CLANG_PGO=... NP_PGO_ALL=1`.
-`NOPGO=1` in the environment builds without; `PGO_PROFILE=<file>` (with a `<file>.root`) uses another profile; naming `NP_CLANG_PGO=` in the
-make variables overrides it. After merging source changes, re-record (`record.sh`, about an hour on the shared two cores) before a release.
+**Local PGO build option.** When a recorded profile (`build/msc.profdata` or `PGO_PROFILE=<file>` with `<file>.root`) is present, pass `NP_CLANG_PGO=<profdata> NP_PGO_ALL=1` (and optionally `NP_ORDER=<order.ld>`) to the build command above; rebase renderer paths when the checkout root differs (`native/tools/pgo/rebase.sh`). After merging source changes, re-record before a release.
 
 The routes are `ROUTES` in `record.sh`: the 60 s open-play script, the survey, the console tour, a match of goals and replays, the Mega Save and Mega Strike routes of `native/tools/routes`, and `tools/pgo/megastrike.txt` (a harder CPU and long shot charges). Code that no route runs has a zero profile, which makes the compiler optimise it for size: online play, cups and most menus are in that group.
 

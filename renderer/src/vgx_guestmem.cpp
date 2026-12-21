@@ -24,15 +24,25 @@ struct Bank {
     std::unique_ptr<std::atomic<uint32_t>[]> gen;
     std::unique_ptr<std::atomic<uint8_t>[]> watch; // MSC_VGX_DLWATCH: 1 = a cache entry depends on this page
 };
-Bank g_banks[4];
-std::atomic<int> g_numBanks{0}; // (1.1: atomic: a bank may be registered while the renderer runs, e.g. the skinning pose pool)
-std::atomic<uint64_t> g_epoch{0}; // bumped by every write notification
-std::atomic<uint64_t> g_watchEpoch{0}; // bumped by every write notification that touches a watched page
+// v2.2 (Galaxy cache-line split): separate read-mostly bank metadata from the write-hot epoch/watch counters
+// so Core 0 NotifyGuestWrite() does not invalidate the cache line holding g_banks/g_numBanks on Core 2 FE.
+alignas(64) Bank g_banks[4];
+struct alignas(64) ReaderHot {
+    std::atomic<int> numBanks{0}; // (1.1: atomic: a bank may be registered while the renderer runs, e.g. the skinning pose pool)
+    std::atomic<int> readerBank{0}; // MRU bank hint for front-end lookups
+};
+ReaderHot g_ro;
+struct alignas(64) WriteCounters {
+    std::atomic<uint64_t> epoch{0};      // bumped by every write notification
+    std::atomic<uint64_t> watchEpoch{0}; // bumped by every write notification that touches a watched page
+    std::atomic<int> writerBank{0};      // MRU bank hint for Core 0 NotifyGuestWrite (never shares cache line with g_ro)
+};
+WriteCounters g_wc;
 // gem2b MSC_VGX_DLWATCH_BUCKETS: the same, per bucket of 16 pages (64 KiB) of a bank: g_watchBucket[BucketOf(bank, page)] is bumped, once per write notification, for every bucket that holds a
 // watched page the notification wrote. An entry keeps the set of buckets its watched pages are in (WatchRangeMask) and compares the sum of those counters (monotonic: the sum moves
 // whenever one does), so a write to a page nobody of the entry depends on no longer makes it read its generations again.
 constexpr int kBucketShift = 4, kBuckets = 64;
-std::atomic<uint64_t> g_watchBucket[kBuckets];
+alignas(64) std::atomic<uint64_t> g_watchBucket[kBuckets];
 inline uint32_t BucketOf(int bank, uint32_t page) { return ((page >> kBucketShift) + static_cast<uint32_t>(bank) * 21u) & (kBuckets - 1); }
 // The last kLogSize write notifications, slot = epoch % kLogSize. A slot's
 // stamp is 0 while it is being written and epoch+1 once complete, so a reader
@@ -46,21 +56,67 @@ struct LogRec {
 LogRec g_log[kLogSize];
 
 inline const Bank* FindBank(const uint8_t* p, uint32_t n) {
-    const int nb = g_numBanks.load(std::memory_order_acquire);
+    const int nb = g_ro.numBanks.load(std::memory_order_acquire);
+    const int hint = g_ro.readerBank.load(std::memory_order_relaxed);
+    if (hint >= 0 && hint < nb) {
+        const Bank& hb = g_banks[hint];
+        if (p >= hb.base && static_cast<uint64_t>(p - hb.base) + n <= hb.size) return &hb;
+    }
+    for (int i = 0; i < nb; ++i) {
+        const Bank& b = g_banks[i];
+        if (p >= b.base && static_cast<uint64_t>(p - b.base) + n <= b.size) {
+            if (i != hint) g_ro.readerBank.store(i, std::memory_order_relaxed);
+            return &b;
+        }
+    }
+    return nullptr;
+}
+inline const Bank* FindBankReadOnly(const uint8_t* p, uint32_t n) {
+    const int nb = g_ro.numBanks.load(std::memory_order_acquire);
+    const int hint = g_ro.readerBank.load(std::memory_order_relaxed);
+    if (hint >= 0 && hint < nb) {
+        const Bank& hb = g_banks[hint];
+        if (p >= hb.base && static_cast<uint64_t>(p - hb.base) + n <= hb.size) return &hb;
+    }
     for (int i = 0; i < nb; ++i) {
         const Bank& b = g_banks[i];
         if (p >= b.base && static_cast<uint64_t>(p - b.base) + n <= b.size) return &b;
     }
     return nullptr;
 }
+inline const Bank* FindBankWrite(const uint8_t* p, uint32_t n) {
+    const int nb = g_ro.numBanks.load(std::memory_order_acquire);
+    const int hint = g_wc.writerBank.load(std::memory_order_relaxed);
+    if (hint >= 0 && hint < nb) {
+        const Bank& hb = g_banks[hint];
+        if (p >= hb.base && static_cast<uint64_t>(p - hb.base) + n <= hb.size) return &hb;
+    }
+    for (int i = 0; i < nb; ++i) {
+        const Bank& b = g_banks[i];
+        if (p >= b.base && static_cast<uint64_t>(p - b.base) + n <= b.size) {
+            if (i != hint) g_wc.writerBank.store(i, std::memory_order_relaxed);
+            return &b;
+        }
+    }
+    return nullptr;
+}
 } // namespace
+
+alignas(64) std::atomic<int32_t> g_genRelax{-1};
+int GenRelaxInit() {
+    const int r = EnvInt("MSC_VGX_GEN_RELAX", 1) != 0 ? 1 : 0;
+    g_genRelax.store(r, std::memory_order_relaxed);
+    return r;
+}
 
 uint64_t GuestWriteGeneration(const void* ptr, uint32_t n) {
     if (n == 0) return kNotGuest;
     const uint8_t* p = static_cast<const uint8_t*>(ptr);
     const Bank* b = FindBank(p, n);
     if (!b) return kNotGuest;
-    const uint32_t first = static_cast<uint32_t>(p - b->base) >> kShift, last = static_cast<uint32_t>(p - b->base + n - 1) >> kShift;
+    const uint32_t off = static_cast<uint32_t>(p - b->base);
+    if (n <= 4096u - (off & 4095u)) return b->gen[off >> kShift].load(std::memory_order_relaxed);
+    const uint32_t first = off >> kShift, last = (off + n - 1) >> kShift;
     uint64_t sum = 0;
     uint32_t i = first;
 #if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(VGX_NO_NEON)
@@ -74,16 +130,27 @@ uint64_t GuestWriteGeneration(const void* ptr, uint32_t n) {
     for (; i <= last; ++i) sum += b->gen[i].load(std::memory_order_relaxed);
     return sum; // counters only grow, so the sum changes whenever one of them does
 }
-bool IsGuestRam(const void* ptr, uint32_t n) { return FindBank(static_cast<const uint8_t*>(ptr), n ? n : 1) != nullptr; }
-bool HaveGuestRam() { return g_numBanks.load(std::memory_order_relaxed) != 0; }
-uint64_t GuestWriteEpoch() { return g_epoch.load(std::memory_order_acquire); }
-uint64_t GuestWatchEpoch() { return g_watchEpoch.load(std::memory_order_acquire); }
+bool IsGuestRam(const void* ptr, uint32_t n) { return FindBankReadOnly(static_cast<const uint8_t*>(ptr), n ? n : 1) != nullptr; }
+bool HaveGuestRam() { return g_ro.numBanks.load(std::memory_order_relaxed) != 0; }
+uint64_t GuestWriteEpoch() { return g_wc.epoch.load(std::memory_order_acquire); }
+uint64_t GuestWatchEpoch() { return g_wc.watchEpoch.load(std::memory_order_acquire); }
+uint64_t GuestWriteEpochRelaxed() { return g_wc.epoch.load(std::memory_order_relaxed); }
+uint64_t GuestWatchEpochRelaxed() { return g_wc.watchEpoch.load(std::memory_order_relaxed); }
 uint64_t GuestWatchSum(uint64_t mask) {
     uint64_t sum = 0;
     while (mask) {
         const int b = __builtin_ctzll(mask);
         mask &= mask - 1;
         sum += g_watchBucket[b].load(std::memory_order_acquire);
+    }
+    return sum;
+}
+uint64_t GuestWatchSumRelaxed(uint64_t mask) {
+    uint64_t sum = 0;
+    while (mask) {
+        const int b = __builtin_ctzll(mask);
+        mask &= mask - 1;
+        sum += g_watchBucket[b].load(std::memory_order_relaxed);
     }
     return sum;
 }
@@ -132,9 +199,15 @@ bool GuestWritesTouch(uint64_t from, uint64_t to, const HostRange* ranges, int c
     return false;
 }
 
+} // namespace vgx
+
+extern "C" void vgx_rec_shadow_notify_write(const void* hostPtr, uint32_t size) __attribute__((weak));
+
+namespace vgx {
+
 namespace hle {
 void RegisterGuestRam(const void* hostBase, uint32_t size) {
-    const int nb = g_numBanks.load(std::memory_order_relaxed);
+    const int nb = g_ro.numBanks.load(std::memory_order_relaxed);
     if (!hostBase || !size || nb >= 4) return;
     Bank& b = g_banks[nb];
     b.base = static_cast<const uint8_t*>(hostBase);
@@ -144,14 +217,19 @@ void RegisterGuestRam(const void* hostBase, uint32_t size) {
     for (size_t i = 0; i < n; ++i) b.gen[i].store(1, std::memory_order_relaxed);
     b.watch.reset(new std::atomic<uint8_t>[n]);
     for (size_t i = 0; i < n; ++i) b.watch[i].store(0, std::memory_order_relaxed);
-    g_numBanks.store(nb + 1, std::memory_order_release); // published last (readers acquire it)
+    g_ro.numBanks.store(nb + 1, std::memory_order_release); // published last (readers acquire it)
 }
 void NotifyGuestWrite(const void* hostPtr, uint32_t size) {
     if (!size) return;
     const uint8_t* p = static_cast<const uint8_t*>(hostPtr);
-    const Bank* b = FindBank(p, size);
-    if (!b) return;
+    const Bank* b = FindBankWrite(p, size);
+    if (!b) {
+        if (vgx_rec_shadow_notify_write) vgx_rec_shadow_notify_write(hostPtr, size);
+        return;
+    }
     const uint32_t first = static_cast<uint32_t>(p - b->base) >> kShift, last = static_cast<uint32_t>(p - b->base + size - 1) >> kShift;
+    // Publish all guest RAM writes before advancing any page generation counter (pairs with reader acquire fences after Generation/ReadGenerations).
+    std::atomic_thread_fence(std::memory_order_release);
     for (uint32_t i = first; i <= last; ++i) b->gen[i].fetch_add(1, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_seq_cst); // (generation added, then the flags are looked at: pairs with WatchRange's fence)
     {
@@ -162,18 +240,19 @@ void NotifyGuestWrite(const void* hostPtr, uint32_t size) {
         for (uint32_t i = first; i <= last; ++i)
             if (b->watch[i].load(std::memory_order_relaxed)) { any = true; hit |= 1ull << BucketOf(bank, i); }
         if (any && !brk) {
-            g_watchEpoch.fetch_add(1, std::memory_order_acq_rel);
+            g_wc.watchEpoch.fetch_add(1, std::memory_order_acq_rel);
             static const bool brkB = (EnvInt("MSC_VGX_BREAK", 0) & 4) != 0; // (mutant: the writer bumps the bucket next to the page's)
             while (hit) { const int k = __builtin_ctzll(hit); hit &= hit - 1; g_watchBucket[brkB ? (k + 1) & (kBuckets - 1) : k].fetch_add(1, std::memory_order_acq_rel); }
         }
     }
-    const uint64_t seq = g_epoch.fetch_add(1, std::memory_order_acq_rel);
+    const uint64_t seq = g_wc.epoch.fetch_add(1, std::memory_order_acq_rel);
     LogRec& r = g_log[seq % kLogSize];
     r.stamp.store(0, std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_release);
     r.p.store(p, std::memory_order_relaxed);
     r.n.store(size, std::memory_order_relaxed);
     r.stamp.store(seq + 1, std::memory_order_release);
+    if (vgx_rec_shadow_notify_write) vgx_rec_shadow_notify_write(hostPtr, size);
 }
 } // namespace hle
 

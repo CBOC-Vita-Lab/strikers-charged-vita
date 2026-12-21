@@ -80,9 +80,9 @@ else
 NP_TITLE_ID ?= MSCN00001
 NP_TITLE    ?= Mario Strikers Charged (native test)
 endif
-# The version in param.sfo (APP_VER, NN.NN): plain release numbers, 02.10 for 2.1 (VitaDB lists the app by it). Raise it with every release,
+# The version in param.sfo (APP_VER, NN.NN): plain release numbers, 02.20 for 2.2 (VitaDB lists the app by it). Raise it with every release,
 # with cboc-release.json's "version" and NP_ONLINE_APP_VERSION (platform/sdk/net/online/np_app_version.h).
-NP_APP_VER  ?= 02.10
+NP_APP_VER  ?= 02.20
 
 # Lab mode (lab/vitalab.py over Wi-Fi: upload builds, start runs, fetch logs; see lab/README.md):
 # on for test titles, off for the release build.
@@ -105,7 +105,7 @@ NP_VDEFS += $(if $(NP_BUILD_ID),-DNP_BUILD_ID='"$(NP_BUILD_ID)"')
 #   lto    base + link-time optimisation across the game (GCC: -flto=auto, thin partitions)
 #   pgo_gen / pgo_use  profile-guided: instrumented build, then the build that uses the profile
 #          (the recipe and its limits are in np/docs/vita.md "LTO and PGO")
-NP_VOPT_BASE := -O2 -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections
+NP_VOPT_BASE := -O2 -fno-strict-aliasing -fwrapv -ffunction-sections -fdata-sections -fno-math-errno -fno-trapping-math -fno-unwind-tables -fno-asynchronous-unwind-tables -DNDEBUG
 NP_VOPT_LTO  := $(NP_VOPT_BASE) -flto=2 -fno-fat-lto-objects -fuse-linker-plugin
 NP_VPGO_GEN  := $(NP_VOPT_LTO) -fprofile-generate -fprofile-update=single
 NP_VPGO_USE  := $(NP_VOPT_LTO) -fprofile-use -fprofile-correction -Wno-missing-profile
@@ -116,7 +116,7 @@ NP_VPGO_USE  := $(NP_VOPT_LTO) -fprofile-use -fprofile-correction -Wno-missing-p
 # condition variables silently do nothing without it), kubridge's WEAK stubs. (diag13: the pc sampler's three ForVM imports are WEAK, linked as loose objects: Makefile.vpk NP_FORVM_OBJS.)
 NP_VBUILD ?= /work/msc/build/np/NPV/vita
 NP_VLIBS := -L$(NP_VBUILD)/stubs -lkubridge_stub_weak \
-            -lSceDisplay_stub -lSceCtrl_stub -lSceAudio_stub -lScePower_stub -lSceAppMgr_stub -lSceVshBridge_stub \
+            -lSceDisplay_stub -lSceCtrl_stub -lSceAudio_stub -lScePower_stub -lSceAppMgr_stub -lSceAppUtil_stub -lSceVshBridge_stub \
             -lSceTouch_stub -lSceSysmem_stub -lSceKernelThreadMgr_stub -lSceIofilemgr_stub -lSceProcessmgr_stub \
             -lSceRtc_stub -lSceJpeg_stub_weak -pthread -lm
 # NPM's network layer (platform/sdk/net): the Wi-Fi/ad hoc radio of the Vita backend. The ad hoc import is WEAK: a
@@ -146,7 +146,7 @@ NP_VWRAPS := -Wl,--wrap=pthread_create \
 NP_VWRAPS += -Wl,--wrap=vglMalloc -Wl,--wrap=vglCalloc -Wl,--wrap=vglMemalign -Wl,--wrap=vglRealloc
 # One process-wide lock around the calls that take or give back a slot of libc's FILE table (np_stdio_lock.cpp): the SDK's newlib searches for a free slot
 # without a lock, and two threads opening at once could share one (descriptor -1, empty reads; the Galaxy port's "game data not found" at launch).
-NP_VWRAPS += -Wl,--wrap=fopen -Wl,--wrap=freopen -Wl,--wrap=fdopen -Wl,--wrap=tmpfile -Wl,--wrap=fclose
+NP_VWRAPS += -Wl,--wrap=fopen -Wl,--wrap=freopen -Wl,--wrap=fdopen -Wl,--wrap=tmpfile -Wl,--wrap=fclose -Wl,--wrap=__sfp -Wl,--wrap=__sfp_lock_acquire -Wl,--wrap=__sfp_lock_release
 # a seek on a handle that is not open answers EBADF instead of a data abort at address 4 (np_stdio_lock.cpp __wrap__lseek_r; Galaxy's fd_guard)
 NP_VWRAPS += -Wl,--wrap=_lseek_r
 ifeq ($(LAB),1)
@@ -159,6 +159,10 @@ endif
 # MSC_TLS_FAST (np_fasttls.cpp): the emulated thread-local lookup without its call chain; every wrap forwards to the real function until np_tls_fast_init() proved the fast read
 NP_VWRAPS += -Wl,--wrap=__getreent -Wl,--wrap=pte_osTlsGetValue -Wl,--wrap=__emutls_get_address
 NP_VCOMMA := ,
+# v2.2: guard all four weak kubridge imports against unlinked stubs on older kubridge < 0.3.1 or stock Vitas (kubridge_guard.cpp)
+NP_VWRAPS += $(addprefix -Wl$(NP_VCOMMA)--wrap=,kuPowerGetSysClockFrequency kuKernelFlushCaches kuKernelRegisterExceptionHandler kuKernelReleaseExceptionHandler)
+# v2.2: pure-integer Thumb-2 __aeabi_mem* wrappers (ARM RTABI 5.3.4 compliant, zero VFP/NEON regs touched, safe on all memory types; vita_aeabi_memops.S)
+NP_VWRAPS += $(addprefix -Wl$(NP_VCOMMA)--wrap=,__aeabi_memcpy __aeabi_memcpy4 __aeabi_memcpy8 __aeabi_memmove __aeabi_memmove4 __aeabi_memmove8 __aeabi_memset __aeabi_memset4 __aeabi_memset8 __aeabi_memclr __aeabi_memclr4 __aeabi_memclr8)
 ifeq ($(NP_LOGGING),0)
 NP_VWRAPS += $(addprefix -Wl$(NP_VCOMMA)--wrap=,printf vprintf fprintf vfprintf puts putchar fputs fputc putc fwrite np_log OSReport OSVReport)
 else

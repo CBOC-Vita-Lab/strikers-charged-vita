@@ -105,11 +105,15 @@ void __mark_rt_as_dirty(render_target *rt);
 #endif
 #endif
 
+extern void *mempool_addr[VGL_MEM_ALL];
+extern void *mempool_end[VGL_MEM_ALL];
+
 void vgl_mem_init(size_t size_ram, size_t size_cdram, size_t size_phycont, size_t size_cdlg);
 void vgl_mem_term(void);
 size_t vgl_mem_get_free_space(vglMemType type);
 size_t vgl_mem_get_total_space(vglMemType type);
 vglMemType vgl_mem_get_type_by_addr(void *addr);
+void vgl_dcache_flush(const void *addr, size_t size);
 #ifndef PHYCONT_ON_DEMAND
 void vgl_mem_provide_phycont(size_t size);
 #endif

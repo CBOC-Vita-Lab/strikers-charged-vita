@@ -12,11 +12,14 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
 import urllib.request
+
+MIN_FREE_BYTES = 3 * 1024 * 1024 * 1024
 
 RELEASE = "https://github.com/encounter/nod/releases/download/v2.0.0-alpha.12/"
 GAME_SHA256 = "8f811628ee6646c60620a9c599ef08ed929d2eccc98a779c211847f1500f81fd"
@@ -63,7 +66,10 @@ def obtain_tool(cache, asset):
                 with tempfile.NamedTemporaryFile(dir=cache, delete=False) as handle:
                     temporary = Path(handle.name)
                     total = 0
-                    while chunk := response.read(1024 * 1024):
+                    while True:
+                        chunk = response.read(1024 * 1024)
+                        if not chunk:
+                            break
                         total += len(chunk)
                         if total > 20 * 1024 * 1024:
                             raise ValueError("Unexpected extractor download size.")
@@ -74,8 +80,8 @@ def obtain_tool(cache, asset):
             with tool.open("xb") as output, temporary.open("rb") as source:
                 output.write(source.read())
         finally:
-            if temporary is not None:
-                temporary.unlink(missing_ok=True)
+            if temporary is not None and temporary.exists():
+                temporary.unlink()
     if sha256(tool) != expected:
         raise ValueError("Extractor checksum mismatch. Remove only .setup-tools and retry.")
     if os.name != "nt":
@@ -168,19 +174,64 @@ def check_game(root):
     check_file_table(root)
 
 
-def prepare(disc, output, tool):
+def check_free_space(output, min_bytes=MIN_FREE_BYTES):
+    probe = output.resolve().parent
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    usage = shutil.disk_usage(probe)
+    if usage.free < min_bytes:
+        avail_gib = usage.free / (1024 ** 3)
+        need_gib = min_bytes / (1024 ** 3)
+        raise ValueError(
+            f"Not enough free disk space in {probe}: need at least {need_gib:.0f} GiB free, "
+            f"but only {avail_gib:.2f} GiB is available."
+        )
+
+
+def check_disc_path(disc):
+    if disc.is_dir():
+        raise ValueError(
+            "That is a folder, not a disc file. If it is already extracted, "
+            "copy sys/ and files/ to the Vita (see MANUAL-INSTALL.md)."
+        )
     if not disc.is_file():
         raise FileNotFoundError(f"Disc image not found: {disc}")
+
+
+def prepare(disc, output, tool):
+    check_disc_path(disc)
     if output.exists() or output.is_symlink():
         raise FileExistsError(f"Choose a new output folder; existing files will not be replaced: {output}")
-    info = subprocess.run([str(tool), "info", str(disc.resolve())], check=True,
-                          capture_output=True, text=True)
+    try:
+        info = subprocess.run([str(tool), "info", str(disc.resolve())], check=True,
+                              capture_output=True, text=True)
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or "").strip()[-300:]
+        suffix = f": {detail}" if detail else ""
+        raise ValueError(
+            f"nodtool could not read this file{suffix}. "
+            "It may be damaged, not a Wii disc, or an unsupported format."
+        ) from None
     check_disc_info(info.stdout)
+    check_free_space(output)
     output.mkdir(parents=True)
-    print("Supported disc found. Extracting and checking game data...", flush=True)
-    subprocess.run([str(tool), "extract", "--quiet", "--validate", "--partition", "data",
-                    str(disc.resolve()), str(output.resolve())], check=True)
-    check_game(output)
+    try:
+        print("Supported disc found. Extracting and checking game data...", flush=True)
+        try:
+            subprocess.run([str(tool), "extract", "--quiet", "--validate", "--partition", "data",
+                            str(disc.resolve()), str(output.resolve())],
+                           check=True, capture_output=True, text=True)
+        except subprocess.CalledProcessError as error:
+            detail = (error.stderr or error.stdout or "").strip()[-300:]
+            suffix = f": {detail}" if detail else ""
+            raise ValueError(
+                f"nodtool failed while extracting the disc{suffix}. "
+                "The dump may be damaged or incomplete. Deleted the unfinished output folder."
+            ) from None
+        check_game(output)
+    except Exception:
+        shutil.rmtree(output, ignore_errors=True)
+        raise
 
 
 BRANDED_NAME = "Strikers-Charged-Vita-with-game-art.vpk"
@@ -209,8 +260,11 @@ def brand_package(output, package):
 
 
 def main():
+    if sys.version_info < (3, 8):
+        print("STOP: Python 3.8 or newer is required to run PREPARE-GAME.py.", file=sys.stderr)
+        return 1
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("disc", type=Path, help="Your Wii USA Rev 1 ISO or RVZ")
+    parser.add_argument("disc", type=Path, help="Your Wii USA Rev 1 ISO, RVZ, or WBFS")
     parser.add_argument("--output", type=Path, default=Path("prepared-game"), help="New output folder")
     parser.add_argument("--no-art", action="store_true",
                         help="Do not make the copy of the package that uses your game's own art for the home screen")
@@ -218,8 +272,7 @@ def main():
                         help="The player package to copy with your game's art (default: the one next to this tool)")
     args = parser.parse_args()
     try:
-        if not args.disc.is_file():
-            raise FileNotFoundError(f"Disc image not found: {args.disc}")
+        check_disc_path(args.disc)
         if args.output.exists() or args.output.is_symlink():
             raise FileExistsError("Output already exists. Choose a new folder with --output.")
         asset = tool_asset(platform.system(), platform.machine())
@@ -227,7 +280,7 @@ def main():
         prepare(args.disc, args.output, tool)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"STOP: {error}", file=sys.stderr)
-        print("No Vita files were changed. Fix the error and use a new output folder.", file=sys.stderr)
+        print("No Vita files were changed. Fix the error and retry (or choose a new --output folder).", file=sys.stderr)
         return 1
     print(f"READY: {args.output.resolve()}")
     print("Copy only its sys and files folders into ux0:data/mscharged/game/.")

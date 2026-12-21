@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <utility>
 
@@ -65,6 +66,8 @@ unsigned g_fatalWaitMs = 120 * 1000;
 #if defined(__vita__)
 SceUID g_block = -1;
 SceUID g_screenBlock = -1;
+bool g_screenSingleBuf = false;           // MEM-2: TakeScreen found no CDRAM for a second framebuffer
+uint32_t* g_screenShadow = nullptr;        // MEM-2: host-heap draw buffer of that fallback (may be null: direct drawing)
 SceUID g_ownerThread = -1;
 uint64_t NowMs() { return sceKernelGetProcessTimeWide() / 1000u; }
 bool OnOwnerThread() { return sceKernelGetThreadId() == g_ownerThread; }
@@ -259,16 +262,32 @@ uint32_t* TakeScreen() {
     if (!g_ready && !Init()) return nullptr;
     if (g_screenTaken) return g_screenPending ? nullptr : g_screenPixels;
 #if defined(__vita__)
+    g_screenSingleBuf = false;
     const SceSize size = (kWidth * kHeight * 4 + 0x3FFFF) & ~0x3FFFFu;
     g_screenBlock = sceKernelAllocMemBlock("msc_settings_fb", SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW, size, nullptr);
     void* base = nullptr;
-    if (g_screenBlock < 0) return nullptr;
-    if (sceKernelGetMemBlockBase(g_screenBlock, &base) < 0 || !base) {
+    if (g_screenBlock >= 0 && (sceKernelGetMemBlockBase(g_screenBlock, &base) < 0 || !base)) {
         sceKernelFreeMemBlock(g_screenBlock);
         g_screenBlock = -1;
-        return nullptr;
+        base = nullptr;
     }
-    g_screenPixels = static_cast<uint32_t*>(base);
+    if (g_screenBlock >= 0 && base) {
+        g_screenPixels = static_cast<uint32_t*>(base);
+    } else {
+        // MEM-2: while the game is running only ~1 MiB of CDRAM is free, so the temporary
+        // 2 MiB second framebuffer fails. Fall back to the console's own surface (g_block, never freed
+        // by ReleaseScreen) as the only scanout buffer. The screen draws into a host-heap shadow when one
+        // fits (PresentScreen copies it over in one pass: no half-drawn picture shown), else straight into
+        // the shown surface (a redraw may flicker, the screen still works).
+        if (!g_pixels) return nullptr;
+        g_screenBlock = -1;
+        g_screenSingleBuf = true;
+        g_screenShadow = static_cast<uint32_t*>(std::malloc(static_cast<size_t>(kWidth) * kHeight * 4u));
+        g_screenPixels = g_screenShadow ? g_screenShadow : g_pixels;
+        if (g_screenShadow) std::memcpy(g_screenShadow, g_pixels, static_cast<size_t>(kWidth) * kHeight * 4u);
+        std::fprintf(stderr, "[console] TakeScreen: no CDRAM for a second framebuffer: single scanout buffer (%s)\n",
+                     g_screenShadow ? "host-heap shadow" : "direct drawing");
+    }
 #else
     g_screenStorage.resize(static_cast<size_t>(kWidth) * kHeight);
     g_screenPixels = g_screenStorage.data();
@@ -280,15 +299,24 @@ uint32_t* TakeScreen() {
 uint32_t* PresentScreen() {
     if (!g_ready || g_screenPending) return nullptr;
     if (!g_screenTaken) { Scanout(); return g_pixels; }
-    if (Scanout(g_screenPixels) < 0) return nullptr;
-    std::swap(g_pixels, g_screenPixels);
 #if defined(__vita__)
-    std::swap(g_block, g_screenBlock);
-    // NEXTFRAME is asynchronous: the old front is not writable until this swap retires.
+    if (g_screenSingleBuf) {
+        if (g_screenShadow) std::memcpy(g_pixels, g_screenShadow, static_cast<size_t>(kWidth) * kHeight * 4u);
+        if (Scanout(g_pixels) < 0) return nullptr;
+    } else if (Scanout(g_screenPixels) < 0) {
+        return nullptr;
+    }
+    if (!g_screenSingleBuf) {
+        std::swap(g_pixels, g_screenPixels);
+        std::swap(g_block, g_screenBlock);
+    }
+    // NEXTFRAME is asynchronous: wait for scanout retirement before returning a writable surface.
     g_screenPending = true;
     if (sceDisplayWaitSetFrameBuf() < 0) return nullptr;
     g_screenPending = false;
 #else
+    if (Scanout(g_screenPixels) < 0) return nullptr;
+    std::swap(g_pixels, g_screenPixels);
     g_storage.swap(g_screenStorage);
 #endif
     return g_screenPixels;
@@ -296,11 +324,16 @@ uint32_t* PresentScreen() {
 void ReleaseScreen(bool preservePixels) {
     if (!g_screenTaken) return;
 #if defined(__vita__)
-    // On a failed display wait, retain both surfaces rather than free a possible scanout.
+    // On a failed display wait, retain surfaces rather than release while scanout may still be pending.
     if (g_screenPending && sceDisplayWaitSetFrameBuf() < 0) return;
     g_screenPending = false;
-    sceKernelFreeMemBlock(g_screenBlock);
+    if (!g_screenSingleBuf && g_screenBlock >= 0) {
+        sceKernelFreeMemBlock(g_screenBlock);
+    }
     g_screenBlock = -1;
+    g_screenSingleBuf = false;
+    std::free(g_screenShadow);   // (MEM-2 fallback: g_pixels / g_block stay the console's)
+    g_screenShadow = nullptr;
 #else
     std::vector<uint32_t>().swap(g_screenStorage);
 #endif

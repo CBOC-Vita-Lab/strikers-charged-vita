@@ -21,7 +21,7 @@ struct FsKey {
     uint8_t ztex = 0;         // op << 2 | fmt (0 = off)
     uint8_t zfreeze = 0;      // GX Z-freeze (see vgx_zfreeze.h): the depth comes from a reference plane in u_tev (MSC_VGX_ZFREEZE, default off)
     uint8_t prec = 0;         // FSP_* (1.3): the text's precision and varying forms. 0 in everything that is built, looked up or kept in a list: only the generator's copy has it (ShaderSwitchKey)
-    uint8_t pad = 0;
+    uint8_t pad = 0;          // FSK_* bits (FSK_WIDE, FSK_NODISCARD, FSK_NOFC, FSK_ADEAD, FSK_NOCOLOR)
     struct Stage {
         uint32_t color = 0; // BP 0xC0+2n bits 0..23
         uint32_t alpha = 0; // BP 0xC1+2n bits 4..23 (swap selects stripped)
@@ -29,7 +29,7 @@ struct FsKey {
         uint8_t texEnable = 0, texMap = 0, texCoord = 0, rasChan = 7; // 0, 1, 5/6 (bump alpha), 7 = zero
         uint8_t kcsel = 0, kasel = 0;
         uint8_t rasSwap = 0xE4, texSwap = 0xE4; // 2 bits per output component, r in bits 0..1
-        uint8_t pad[4] = {};
+        uint8_t pad[4] = {}; // stage[0].pad[0]: FSP2_* Wave 4 switch-only generator form flags (set only in ShaderSwitchKey)
     } stage[16];
     struct Ind {
         uint8_t texMap = 0, texCoord = 0, pad[2] = {};
@@ -39,8 +39,8 @@ struct FsKey {
 struct VsKey {
     uint8_t numTexGens = 0;
     uint8_t numChans = 0;   // 0..2 lit colour channels produced
-    uint8_t perVtxPos = 0;  // position/normal matrix row comes from a_pos.w (2: no row above 27 is used, the palette is the short one)
-    uint8_t palRows = 0;    // perVtxPos 2 only: position rows of the palette (the normal rows follow); 0 = kPalRowsShort / 2 (what lists written before the buckets hold)
+    uint8_t perVtxPos = 0;  // position/normal matrix row comes from a_pos.w (2: short palette with normals; 3: pos-only short palette up to 96 rows = 32 matrices, zero normal rows)
+    uint8_t palRows = 0;    // perVtxPos 2 or 3: position rows of the palette (for 2, normal rows follow; for 3, pos-only up to 96); 0 = kPalRowsShort / 2
     // Per channel control: [0] colour0, [1] colour1, [2] alpha0, [3] alpha1.
     struct Chan {
         uint8_t enable = 0, matSrcVtx = 0, ambSrcVtx = 0;
@@ -77,12 +77,28 @@ enum : uint8_t {
     FSP_NOFC = 64,   // MSC_VGX_FINCLAMP=2: no final clamp of the output where the ranges prove it idle, for every draw
 };
 enum : uint8_t { VSP_TEX2 = 1 }; // MSC_VGX_TEX2D=1: the same in the vertex shader (chan[0].pad)
+// Wave 4 switch-only generator form flags in FsKey::stage[0].pad[0] (populated only in ShaderSwitchKey; 0 in built/stored keys):
+enum : uint8_t {
+    FSP2_ATFAST1 = 1,   // MSC_VGX_FS_ATFAST=1: 1-sided lower/upper threshold in u_tev[9]
+    FSP2_ATFAST2 = 2,   // MSC_VGX_FS_ATFAST=2: 1-sided + 2-sided interval threshold in u_tev[9]
+    FSP2_ATEARLY = 4,   // MSC_VGX_FS_ATEARLY=1: early alpha test + discard before colour/fog (all texture fetches stay in Phase 1)
+    FSP2_TEXREUSE = 8,  // MSC_VGX_FS_TEXREUSE=1: deduplicate identical texture fetches
+};
+#define VGX_HAVE_ATFAST 1
+int FsAtFastMode();    // MSC_VGX_FS_ATFAST: 0 off (default), 1 lower/upper, 2 + interval
+int FsAtFastKey(const FsKey& k); // 0=off, 1=lower, 2=upper, 3=interval (0 whenever fog, numIndStages, or zfreeze != 0)
+void AtFastValues(const FsKey& k, float ref0, float ref1, float out[4]); // precomputed alpha thresholds for u_tev[9] / V_FOG
+int FsAtEarlyMode();   // MSC_VGX_FS_ATEARLY: 0 off (default), 1 early alpha test split
+bool FsTexReuseOn();   // MSC_VGX_FS_TEXREUSE: 0 off (default), 1 deduplicate identical texture reads
+bool FsADeadOn();      // MSC_VGX_FS_ADEAD: 0 off (default), 1 elide dead alpha output
+bool FsNoColorOn();    // MSC_VGX_FS_NOCOLOR: 0 off (default), 1 elide dead colour output & fog
+bool VsNeedsNormal(const VsKey& k); // true iff the vertex shader reads a_nrm / normal matrices
 int FsHalfMode();  // MSC_VGX_FS_HALF: 0 off (default), 1 strict arithmetic, 2 strict arithmetic + colour varyings, 3 broad TEV arithmetic (safe vec4 varyings, excludes ind/cmp/zfreeze; <= 4/255 over [0,1] or [-4,4] when FSK_WIDE)
 bool Tex2dOn();    // MSC_VGX_TEX2D
 // MSC_VGX_FS_TRIM. The Vita's compiler keeps every clamp of the text, each a VMIN and a VMAX: about a fifth of a typical shader. FsTrimAnalyze follows the range of every TEV value through
 // a key and says which side of which clamp can act: texels, konst colours, vertex colours and the registers are 0..1, unless FSK_WIDE says a register holds a value GX's 8-bit calls
 // cannot give (GXSetTevColorS10, the movie shader); the key's own bit, because the text depends on it. Bounds are real numbers: float rounding may leave a value an ulp past a bound.
-enum : uint8_t { FSK_WIDE = 1, FSK_NODISCARD = 2, FSK_NOFC = 4 };   // FsKey::pad; only with the switch on, so with it off every key is what it was
+enum : uint8_t { FSK_WIDE = 1, FSK_NODISCARD = 2, FSK_NOFC = 4, FSK_ADEAD = 0x08, FSK_NOCOLOR = 0x10 };   // FsKey::pad; only with the switch on, so with it off every key is what it was
 // MSC_VGX_DISCARD_BLEND (Galaxy r99 GXV_DISCARD_BLEND; default 0): FSK_NODISCARD on an alpha-tested key whose draw is blended so that a source of (0, 0, 0, 0) leaves
 // the target as it is (reverse subtract, or a destination factor of 1, 1 - source alpha or 1 - source colour after the pixel format's mapping), writes no depth (no z
 // update, or no z compare: GX writes no depth then) and no constant destination alpha. Its text has no `discard`: a fragment that fails the test writes vec4(0.0), which
@@ -126,6 +142,7 @@ int VsTrimMode();   // 0 off (default), 1 exact, 2 far lights too
 // `l + step(l, 0.0)` (exactly l for l > 0, exactly 1 for a zero length: the same value as the branch for every non-NaN input), the palette row clamps (`if (pi > 61) pi = 61;`, the
 // short palette's, the texture-matrix row's) are a min() on the whole-numbered float before the integer cast, `pi > 29 ? 93 : 64 + pi` is 64 + min(pi, 29), and the spot gate
 // `dot(n, ld) >= 0.0 ? x : 0.0` is a step() product. Only the text changes (a pack miss for each changed program); proof: tests/vs_nobranch_gl.cpp (Mesa, bit patterns).
+int VsNoBranchMode(); // 0 off (default), 1 exact branchless, 2 branchless inversesqrt normal/texgen normalization (and inversesqrt per-light when MSC_VGX_VS_NOBRANCH_LIGHT=1)
 bool VsNoBranchOn();
 // MSC_VGX_VS_NOBRANCH_LIGHT (default 0, needs VS_NOBRANCH): the per-light part of it, the light direction's normalise guard and the spot gate. Off by default: with it a vertex program of
 // several lights (5 light blocks: Vita3K's shader 4efa3e4a) comes out of Sony's compiler with 85 temporary registers (the same programs with the branches: at most 52 over the whole pack list),
@@ -166,7 +183,7 @@ constexpr int kPalRowsFull = 96, kPalRowsShort = 60, kPalShortMaxRow = 27;
 // many normal rows; P = 30 is the whole short palette (kPalRowsShort rows) and the only size before the buckets. The console copies a program's whole uniform
 // buffer per draw, so a skinned mesh of a few bones is cheaper in a smaller one.
 constexpr int kPalShortPos = kPalRowsShort / 2;
-inline int PalPosRows(const VsKey& k) { return k.perVtxPos == 2 ? (k.palRows ? k.palRows : kPalShortPos) : 0; }
+inline int PalPosRows(const VsKey& k) { return (k.perVtxPos == 2 || k.perVtxPos == 3) ? (k.palRows ? k.palRows : kPalShortPos) : 0; }
 // ---- shader economy (W12 SHADER)
 //   MSC_VGX_ATRIVIAL=0  alpha tests that provably cannot fail are kept (the old text, with its discard)
 // A draw whose alpha test passes for every possible alpha emits no discard, and its key is the key of the draw without a test (one program,

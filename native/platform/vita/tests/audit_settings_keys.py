@@ -152,8 +152,8 @@ READERS = {
     "MSC_LOCK60_UPHARD": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.5, 1.0), "Lock60Init(): atof 0.5..1.0 (default 0.90, kLock60 0.97): single-frame predicted-share ceiling during step-up proof"),
     "MSC_LOCK60_PROOF": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 20, 1800), "Lock60Init(): atof 20..1800 (default 150, kLock60 90): measured proof frames required before climbing a rung"),
     "MSC_LOCK60_PLAY_START": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, -1, 15), "L60SetKind()/L60PlanTour(): EnvInt (default -1, kLock60 1): starting Smooth-floors rung for live play kPlay/kHeavy"),
-    "MSC_LOCK60_PROBEAT": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.70, 1.30), "Lock60Init(): atof 0.70..1.30 (default 0.95, kLock60 1.18): single-frame budget share ceiling during post-climb probation"),
-    "MSC_LOCK60_LATEAT": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.90, 1.30), "Lock60Init(): atof 0.90..1.30 (default 1.00, kLock60 1.30): single-frame budget share ceiling for immediate step-down"),
+    "MSC_LOCK60_PROBEAT": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.70, 1.60), "Lock60Init(): atof 0.70..1.60 (default 0.95, kLock60 1.40): single-frame budget share ceiling during post-climb probation"),
+    "MSC_LOCK60_LATEAT": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 0.90, 1.60), "Lock60Init(): atof 0.90..1.60 (default 1.00, kLock60 1.45): single-frame budget share ceiling for immediate step-down"),
     "MSC_LOCK60_HELD_FULL": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v in ("0", "1"), "L60SetKind()/L60Frame(): EnvInt != 0 starts menu and Mega Strike scenes at 960x544 1x (cut-scenes/replays at 768x544 1x) and evaluates held-30 non-gameplay scenes against the 33.3 ms budget"),
     "MSC_DYNRES": (["renderer/src/vgx_backend_gl.cpp", "native/platform/vita/src/vita_plan.cpp"], lambda v: v in ("off", "0"), "DynInit(): off or 0 turns it off (vita_plan also leaves the GPU timers off)"),
     "MSC_DYNRES_MAX": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_float(v, 1.0, 1.2), "DynInit(): atof, first level whose scale is <= the value"),
@@ -240,17 +240,20 @@ READERS = {
     "MSC_VGX_HUDNATIVE": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v == "1", "the first character is not 0"),
     "MSC_PICTURE_HOLD": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v in ("0", "off", "full", "1", "native") or size_ok(v), "Init(): hold::ParseSize; 0 / off / empty is off, full = 960x544 held, 1 / native = 640x448, WxH any (the build sets full; FULL PICTURE OFF writes 0)"),
     "MSC_VGX_GXM_DIRECT": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v in ("0", "1"), "EnvInt != 0, and only when vitaGL has vglDrawElementsDirect"),
+    "MSC_LOCK60_DEADLINE_RET": (["native/platform/compat/np_fps.cpp"], lambda v: v in ("0", "1"), "v2.2: single-player Smooth 60 deadline-return pacing (strictly gated off in LAN/online/recorded)"),
+    "MSC_SIM_EXACT": (["native/platform/compat/np_fps.cpp"], lambda v: v in ("0", "1"), "v2.2: single-player exact simulation pacing (strictly gated off in LAN/online/recorded)"),
+    "MSC_SPIKE_ABSORB": (["native/platform/compat/np_fps.cpp"], lambda v: is_int(v, 0, 3), "v2.2: single-player frame-spike absorption level (strictly gated off in LAN/online/recorded)"),
     "NP_POINTER_SPEED": (["native/platform/sdk/input/np_game_input.cpp", "native/platform/sdk/src/input_native.cpp"], lambda v: is_float(v, 0.01), "atof, > 0"),
 }
 # keys vita_plan.cpp gives a default to ("quality and timing switches on by default", 1.2) and that no Settings row writes: reader files, whether the reader takes the default
 # value as ON, the value that turns the item off (the A/B of tools/console-1.2 writes it), a transcription of what the reader does with that value
 DEFAULTED = {
-    "MSC_BLEND_ASYNC": (["native/src/Game/RenderSnapshot.cpp"], lambda v: v in ("0", "1"), "gt27: live-play blend of the characters / power-ups on the helper lane, joined in RenderSnapshot::Blend; console int8 A/B 1-step p50 -1 ms"),
+    "MSC_BLEND_ASYNC": (["native/src/Game/RenderSnapshot.cpp"], lambda v: v in ("0", "1"), "0", "gt27: live-play blend of the characters / power-ups on the helper lane, joined in RenderSnapshot::Blend; console int8 A/B 1-step p50 -1 ms"),
     "MSC_VGX_DLWELD": (["renderer/src/vgx_dlcache.cpp"], lambda v: v == "1", "0", "weld17: DlWeldOn(): EnvInt != 0, display-list vertices welded at the promotion (exact)"),
     "MSC_PICTURE_FLOORS": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v == "1", "0", "Init(), DynBuildLevels(): 1 cuts every ladder rung below the owner's floors (Quality 864x488, Smooth 60 800x456 in pixels: vgx_floors.h) and holds a steady 30 at the full size when 60 cannot hold at its floor; the build sets 1, 0 is the old ladders"),
     "MSC_VGX_ASYNC_HEAPONLY": (["renderer/vita/vgx_host_vita.cpp"], lambda v: v == "1", "0", "gxvgx14: VgxHostAsyncWorkerPlace: the shader worker's vglMalloc family takes newlib's heap only (wrappers at the link; exact while the heap has room)"),
     "MSC_VGX_DLREFRESH": (["renderer/src/vgx_dlcache.cpp"], lambda v: v == "1", "0", "dlrefresh24: RefreshOn(): EnvInt != 0, rewritten display lists kept and refreshed in place instead of bypassed (exact)"),
-    "MSC_VGX_FEPAR": (["renderer/src/vgx_fepar.inc"], lambda v: v == "1", "0", "fepar25: FeparMode() != 0, the vertex decode of plain stream draws on a worker thread (exact)"),
+    "MSC_VGX_FEPAR": (["renderer/src/vgx_fepar.inc"], lambda v: v in ("0", "1"), "0", "fepar25 / v2.2: FeparMode(): 1 on 4-core CapUnlocker Vitas (worker on Core 3), 0 on stock 3-core Vitas (avoids Core 1 BE preemption)"),
     "MSC_VGX_TEXSAME": (["renderer/src/vgx_texcache.cpp"], lambda v: v == "1", "0", "fe26: TexSameMode() != 0, a repeated texture bind leaves the bindings clean (exact)"),
     "MSC_VGX_MTXSPLIT": (["renderer/src/vgx_draw.cpp"], lambda v: v == "1", "0", "fe26: MtxSplitMode() != 0, matrix blocks rebuilt from the rows written (exact)"),
     "MSC_STDIO_LOCK": (["native/platform/vita/src/vita_log.cpp"], lambda v: v == "1", "0", "crash26b: ApplyStdioMode(): anything but 0 sends the wrapped printf / fputs / fwrite / putc family on stdout / stderr around the FILE (np_log_stdio.h); 0 is the 1.2 path through the FILE"),
@@ -345,6 +348,15 @@ DEFAULTED = {
     "MSC_VGX_TEX16": (["renderer/src/vgx_texcache.cpp"], lambda v: v in ("0", "1", "2"), "0", "v2.1: lossless 16-bit formats for >=128x128 decoded textures (2 = mipmapped too)"),
     "MSC_VGX_LAZYCLEAR": (["renderer/vita/vgx_host_vita.cpp"], lambda v: v in ("0", "1"), "0", "v2.1: vitaGL LAZY_CLEAR deferred glClear state restoration"),
     "MSC_VGX_VGL_UNIHIST_CAP": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 0, 4096), "0", "v2.1: cap uniform copy history comparison to small buffers (64 bytes)"),
+    "MSC_VGX_GEN_RELAX": (["renderer/src/vgx_guestmem.cpp"], lambda v: v in ("0", "1"), "0", "v2.1: relaxed generation tracking for guest memory pages"),
+    "MSC_VGX_GXMCACHE": (["renderer/vita/vgx_host_vita.cpp"], lambda v: v in ("0", "1") or re.fullmatch(r"0[xX][0-9A-Fa-f]+", v) is not None, "0", "v2.2: vitaGL sceGxm state cache bitmask (0x3F = all 6 lanes)"),
+    "MSC_VGX_STATIC_ARENA": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v in ("0", "1"), "0", "v2.2: persistent CDRAM static vertex arena (default 0 after real-Vita A/B: saves 3.2 MiB CDRAM and BE time)"),
+    "MSC_VGX_OPA_SORT": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v in ("0", "1"), "0", "v2.2: opaque draw state sorting (default 0 after real-Vita A/B: saves Core 1 BE CPU)"),
+    "MSC_VGX_CULL_EARLY": (["renderer/src/vgx_draw.cpp"], lambda v: v in ("0", "1", "2"), "0", "v2.2: record-time early frustum cull before ResolveState (paired with CullBoxCoherent)"),
+    "MSC_VGX_GREY_LA88": (["renderer/src/vgx_texcache.cpp"], lambda v: v in ("0", "1", "2"), "0", "v2.2: greyscale texture upload via compact LA88/I8 format"),
+    "MSC_VGX_REC_SHADOW": (["renderer/src/vgx_rec.cpp"], lambda v: v in ("0", "1", "2"), "0", "v2.2: shadowed GX recorder register fast-path"),
+    "MSC_VITA_TEXCOPY": (["renderer/vita/vgx_host_vita.cpp"], lambda v: v in ("0", "1", "2"), "0", "v2.2: fast DMA/NEON level-0 texture upload path"),
+    "MSC_ALLOC_TLSF": (["native/src/NL/MemAlloc.cpp"], lambda v: v in ("0", "1"), "0", "v2.2: O(1) TLSF allocator for game heaps"),
     "MSC_RENDER_NEON": (["native/src/NL/math.cpp"], lambda v: v in ("0", "1", "2"), "0", "v2.1: boot-self-tested NEON render-pose kernels (render poses only, initialized before NpJobsInit)"),
     "MSC_VITA_PRIO_VBLANK": (["native/platform/sdk/vita/np_plat_vita.cpp"], lambda v: re.fullmatch(r"0x[0-9A-Fa-f]+", v) is not None, "0", "apply_role(): strtoul base 0; 0 or off keeps the timer role's priority"),
     "MSC_VITA_CORE0_ALONE": (["native/platform/vita/src/vita_threads.cpp"], lambda v: v == "1", "0", "KeepCoreZeroForGame(): unset, empty, 0 or off is off; log lists; anything else moves"),
@@ -370,6 +382,7 @@ DEFAULTED = {
     "MSC_VGX_CROWDTRIM_SKEW": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 0, 1), "0", "CtSkewOk(): VGX_KNOB(EnvInt), 1 slightly bent crowd quads (held scenes) are cut too, corners on the original triangles (gpueff18, isolated pixels; Vita plan 1)"),
     "MSC_VGX_CROWDTRIM_PROJ": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 0, 1), "0", "crowd trim quad pass: EnvInt, 1 a q = 1 projective texgen is taken as plain (Vice's held crowd; wave 7, plan 1 since gpueff18)"),
     "MSC_VGX_VGL_MASKBG": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 0, 3), "1", "DrawCachesInit(): VGX_KNOB(EnvInt), vitaGL 0029 vglSetMaskBackground: bit 0 framebuffer-object scenes, bit 1 the display's scene (the present) begin with the mask set and the full-target mask quad is left out; model test run_vitagl_maskkeep_test.sh; Vita plan 3 (gpu24; code default 1)"),
+    "MSC_VGX_VGL_MASKCLIP": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 0, 1), "0", "DrawCachesInit(): VGX_KNOB(EnvInt), vitaGL 0055 vglSetMaskClip: narrows scissor mask clear quad to previous region; model test run_vitagl_maskkeep_test.sh (with tests.c mask_early_done + gly fixes); Vita plan 1 (v2.2 A/B: -0.69 ms GPU, 2x 960x544 Direct Display on The Dump)"),
     "MSC_VITA_WRCOPY": (["renderer/vita/vgx_host_vita.cpp"], lambda v: v in ("0", "1", "2", "3", "auto", "bench"), "0", "WriteCopySetup(): getenv, copies into the uncached pools: 0 plain, 1/2 NEON stores, 3 DMA, auto the fastest byte-exact variant of a start-up benchmark (be24); Vita plan auto (wave 24)"),
     "MSC_VGX_CROWDTRIM_PLAY": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 0, 1), "1", "CtPlayOff(): EnvInt, 1 the crowd trim follows the impostor passes in every picture, 0 it does not in match-play pictures (buf.scene 1; the Vita plan sets 0): cells are dropped, the crowd is drawn whole in open play, the trim still acts in walk-outs, replays and cut-scenes"),
     "MSC_REC_FAST": (["renderer/src/vgx_rec.cpp"], lambda v: is_int(v, 0, 1), "1", "Reset(): EnvInt into g_recFast, 0 the recorder's register writes and fog set-up as before, 1 the inline / early-out / memo forms (same stream bytes)"),
@@ -418,11 +431,15 @@ DEFAULTED = {
     "MSC_VGX_SHQUAD_HELD": (["renderer/src/vgx_backend_gl.cpp"], lambda v: is_int(v, 0, 2), "1", "heldgpu24: EnvInt 0..2; 0 skips shadow-quad CPU scan in held scenes (exact, console 6247 -6.5 ms/pic Core 1)"),
     "MSC_HELD_GOV_SEED": (["renderer/src/vgx_backend_gl.cpp"], lambda v: v in ("0", "1"), "0", "heldcpu24: EnvInt != 0; first replay starts at the cut-scene learned level"),
     "MSC_REPLAY_FARLOD": (["native/include/np/scenecut.h"], lambda v: is_float(v, 0.01), "0", "NpSceneFarLodParse: distance cutoff for match-LOD characters in replays/cut-scenes (int28: 18 avoids DK fly-in body LOD pop)"),
+    "MSC_VITA_CLOCK_MWATCH": (["native/platform/vita/src/np_vita_main.cpp"], lambda v: v in ("0", "1"), "1", "PLT-1: MeasuredWatchOn(): 0 disables periodic busy-core clock measurement so PSVshellPlus 500 MHz profiles are never dropped to 444 MHz"),
+    "MSC_VITA_KUBRIDGE_FLUSH": (["renderer/vita/vgx_host_vita.cpp"], lambda v: v in ("0", "1"), "1", "D22-3/RND-8: explicit kubridge D-cache flush gate, default 0 (hardware-tested uncached stream path unless opted in)"),
+    "MSC_NET_PACE_HINTS": (["native/platform/sdk/net/online/np_service_busy.h"], lambda v: v in ("0", "1"), "0", "NET-5: PaceHintsOn(): 1 honors server poll pacing hints (nextWaitSec / nextPollMs)"),
+    "MSC_FRIENDS_IDLE_STOP_S": (["native/platform/sdk/dwc/np_dwc_friend.cpp"], lambda v: is_int(v, 0, 3600), "0", "O4: PolicyConfig(): atol clamped 0..3600 s; pause friends polling after 3 min idle (resumes immediately on any input)"),
 }
 # defaults the owner left OFF on purpose: they must not be in vita_plan.cpp's list
-KEPT_OFF = ["MSC_FS_HELD", "MSC_VGX_GXMCACHE", "MSC_VGX_FBO_SAMPLES", "MSC_REDUCED_MOTION", "MSC_LAN_INPUT_DELAY",
+KEPT_OFF = ["MSC_FS_HELD", "MSC_VGX_FBO_SAMPLES", "MSC_REDUCED_MOTION", "MSC_LAN_INPUT_DELAY",
             # 1.3 (reports/defaults.md): a console-only risk or a shader form outside the 1.3 pack
-            "MSC_VGX_TEXSWIZZLE", "MSC_VITA_USSE_CDRAM", "MSC_VGX_PALBUCKET", "MSC_VGX_FS_HALF", "MSC_VGX_FOGVTX", "MSC_VITA_CORE_GC",
+            "MSC_VGX_TEXSWIZZLE", "MSC_VITA_USSE_CDRAM", "MSC_VGX_PALBUCKET", "MSC_VGX_FOGVTX", "MSC_VITA_CORE_GC",
             "MSC_FPS_PROBE_EVERY", "MSC_AI_NOCLOCK_BREAK", "MSC_CPU22_BREAK", "MSC_CPU24_BREAK",
             # pace10: console A/B first (np_fps_phase.h); the plan keeps MSC_PAD_LATE=1 until the console decides
             "MSC_PHASE_SYNC",
@@ -560,11 +577,12 @@ def main():
         block = plan[plan.index("kQuality[][2]"):]
         block = block[:block.index("};")]
         defaults = dict(re.findall(r'\{"([A-Z0-9_]+)", "([^"]*)"\}', block))
-        defaults.update(re.findall(r'add\("(MSC_VGX_MSAA|MSC_PICTURE_HOLD|MSC_PICTURE_HOLD_MSAA|MSC_PICTURE_HOLD_PACE|MSC_PICTURE_HOLD_GPUBUSY|MSC_PICTURE_HOLD_COMMIT|MSC_PICTURE_HOLD_AALAST|MSC_PICTURE_HOLD_START|MSC_DUMP_START|MSC_PICTURE_HOLD_SCENES|MSC_PICTURE_HOLD_SCENEPOL|MSC_PICTURE_HOLD_BUDGET_MARGIN|MSC_FX_GOV|MSC_LIVE_TRADES|MSC_SHADOW_LIVE)", "([^"]*)"\)', plan))
+        add_matches = re.findall(r'add\("(MSC_VGX_MSAA|MSC_PICTURE_HOLD|MSC_PICTURE_HOLD_MSAA|MSC_PICTURE_HOLD_PACE|MSC_PICTURE_HOLD_GPUBUSY|MSC_PICTURE_HOLD_COMMIT|MSC_PICTURE_HOLD_AALAST|MSC_PICTURE_HOLD_START|MSC_DUMP_START|MSC_PICTURE_HOLD_SCENES|MSC_PICTURE_HOLD_SCENEPOL|MSC_PICTURE_HOLD_BUDGET_MARGIN|MSC_FX_GOV|MSC_LIVE_TRADES|MSC_SHADOW_LIVE|MSC_SKIN_POSE_PAR_AVOID|MSC_VGX_FEPAR)", "([^"]*)"\)', plan)
+        defaults.update(add_matches)
         known = dict((k, (v[0], v[1], v[2])) for k, v in DEFAULTED.items())
-        for key in ("MSC_DYNRES_FG", "MSC_DOF", "MSC_VITA_ANISO", "MSC_VGX_MSAA", "MSC_PICTURE_HOLD", "MSC_PICTURE_HOLD_MSAA", "MSC_FX_GOV", "MSC_SHADOW_LIVE"):   # (a row writes these: its READERS entry is the check)
+        for key in ("MSC_DYNRES_FG", "MSC_DOF", "MSC_VITA_ANISO", "MSC_VGX_MSAA", "MSC_PICTURE_HOLD", "MSC_PICTURE_HOLD_MSAA", "MSC_FX_GOV", "MSC_SHADOW_LIVE", "MSC_VGX_HUDNATIVE"):   # (a row writes these: its READERS entry is the check)
             known[key] = (READERS[key][0], (lambda v: v[:1] == "0") if key == "MSC_DOF" else READERS[key][1], None)   # (the build's DOF value is 0 since ship26; the row's ON writes lazy)
-        for key, value in defaults.items():
+        for key, value in list(defaults.items()) + add_matches:
             if key not in known:
                 fail("vita_plan.cpp defaults %s=%s: no reader registered in the audit (DEFAULTED)" % (key, value))
                 continue
@@ -574,9 +592,14 @@ def main():
                     fail("default %s: %s does not read it" % (key, f))
             if not on_ok(value):
                 fail("vita_plan.cpp defaults %s=%s: not a value the reader takes as on" % (key, value))
+        speed_block = plan[plan.index("kSpeed[][2]"):]
+        speed_block = speed_block[:speed_block.index("};")]
+        speed_defaults = dict(re.findall(r'\{"([A-Z0-9_]+)", "([^"]*)"\}', speed_block))
         for key in KEPT_OFF:
             if key in defaults:
                 fail("%s must stay off by default but vita_plan.cpp sets it" % key)
+            if key in speed_defaults and speed_defaults[key] not in ("", "0", "off"):
+                fail("%s must stay off by default but vita_plan.cpp kSpeed sets it to %s" % (key, speed_defaults[key]))
         for key in DEFAULTED:
             if key not in defaults:
                 fail("DEFAULTED lists %s but vita_plan.cpp does not default it" % key)

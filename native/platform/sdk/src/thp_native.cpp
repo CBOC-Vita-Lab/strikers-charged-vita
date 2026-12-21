@@ -301,6 +301,7 @@ struct Hw {
     uint8_t* vplane[3] = {nullptr, nullptr, nullptr};   // software picture for the check
     size_t vplaneAlloc[3] = {0, 0, 0};
     bool dead = false;               // given up for the rest of the run
+    bool verifiedOnce = false;       // GFX-6: keep verifyLeft at 0 after the first clean HW JPEG check of the session
     int failStreak = 0;
     int verifyLeft = 0;
     volatile int releasePending = 0;
@@ -450,9 +451,17 @@ bool HwDecided() {
         g_hw.verifyLeft = 2;
         if (const char* v = getenv("MSC_THP_HWJPEG_VERIFY")) g_hw.verifyLeft = atoi(v);
         g_hw.mode = mode;
-        if (mode) fprintf(stderr, "[thp-hw] hardware JPEG decoding of movie frames: %s (verify the first %d frames of each movie)\n", g_hw.codec->name, g_hw.verifyLeft);
+        if (mode) fprintf(stderr, "[thp-hw] hardware JPEG decoding of movie frames: %s (verify the first %d frames of each movie until one check comes out clean, then no more this session)\n", g_hw.codec->name, g_hw.verifyLeft);
     }
     return g_hw.mode != 0;
+}
+
+void HwFreeVerifyPlanesLocked() {
+    for (int i = 0; i < 3; ++i) {
+        free(g_hw.vplane[i]);
+        g_hw.vplane[i] = nullptr;
+        g_hw.vplaneAlloc[i] = 0;
+    }
 }
 
 void HwCloseLocked() {
@@ -460,8 +469,19 @@ void HwCloseLocked() {
         g_hw.codec->close(g_hw.ctx);
         g_hw.ctx = nullptr;
     }
+    HwFreeVerifyPlanesLocked();
+    free(g_hw.scratch);
+    g_hw.scratch = nullptr;
+    g_hw.scratchAlloc = 0;
     g_hw.w = g_hw.h = 0;
-    g_hw.releasePending = 0;
+    __atomic_store_n(&g_hw.releasePending, 0, __ATOMIC_RELEASE);
+    if (g_hw.verifiedOnce) {
+        g_hw.verifyLeft = 0;
+    } else {
+        int verify = 2;
+        if (const char* v = getenv("MSC_THP_HWJPEG_VERIFY")) verify = atoi(v);
+        g_hw.verifyLeft = verify;
+    }
 }
 
 bool EnsureBuf(uint8_t*& p, size_t& alloc, size_t need) {
@@ -553,9 +573,9 @@ bool HwDecodeLocked(Slot& sl) {
     ++g_hw.st.frames;
 
     if (g_hw.verifyLeft > 0) {
-        // The first frames of a movie also go through the software decoder: a different picture size, plane order or
+        // The first frames of a movie (until one movie's check of this session came out clean) also go through the software decoder: a different picture size, plane order or
         // pitch on the real engine would show as a large difference here instead of on the screen.
-        --g_hw.verifyLeft;
+        const int curVerify = g_hw.verifyLeft--;
         bool ok = true;
         bool alloc = true;
         for (int i = 0; i < 3; ++i) alloc = alloc && EnsureBuf(g_hw.vplane[i], g_hw.vplaneAlloc[i], sl.planeBytes[i]);
@@ -574,6 +594,11 @@ bool HwDecodeLocked(Slot& sl) {
                 ok = false;
                 for (int i = 0; i < 3; ++i) memcpy(sl.plane[i], g_hw.vplane[i], sl.planeBytes[i]);   // this frame: the software picture
                 HwGiveUp("the codec's picture differs from the software decoder's");
+                HwFreeVerifyPlanesLocked();
+            } else if (curVerify == 1) {
+                // GFX-6: the whole check (the first MSC_THP_HWJPEG_VERIFY frames, default 2) came out clean: later movies of this session are not checked again
+                g_hw.verifiedOnce = true;
+                HwFreeVerifyPlanesLocked();
             }
         }
         g_hw.st.usVerify += NowUs() - t3;
@@ -606,14 +631,14 @@ bool HwTry(Slot& sl) {
         }
         const bool ok = HwDecodeLocked(sl);
         if (!ok) ++g_hw.st.fellBack;
-        if (g_hw.releasePending) HwCloseLocked();
+        if (__atomic_load_n(&g_hw.releasePending, __ATOMIC_ACQUIRE)) HwCloseLocked();
         np_mutex_unlock(&g_hw.mu);
         return ok;
     }
     np_mutex_lock(&g_hw.mu);
     const bool ok = HwDecodeLocked(sl);
     if (!ok) ++g_hw.st.fellBack;
-    if (g_hw.releasePending) HwCloseLocked();
+    if (__atomic_load_n(&g_hw.releasePending, __ATOMIC_ACQUIRE)) HwCloseLocked();
     np_mutex_unlock(&g_hw.mu);
     return ok;
 }
@@ -622,9 +647,6 @@ bool HwTry(Slot& sl) {
 // frees it when it is done).
 void HwRelease() {
     if (g_hw.mode <= 0) return;
-    int verify = 2;
-    if (const char* v = getenv("MSC_THP_HWJPEG_VERIFY")) verify = atoi(v);
-    __atomic_store_n(&g_hw.verifyLeft, verify, __ATOMIC_RELAXED);
     // A watchdog that fired on a call that then returned was a false alarm (a suspend, a lane kept off its core): the codec is used again.
     // A call that really hangs never returns, so its alarm stays.
     if (g_hw.watchdogDead && !__atomic_load_n(&g_hw.busyStamp, __ATOMIC_ACQUIRE)) {
@@ -1221,6 +1243,19 @@ static void NpThpMovieSummary() {
     }
 }
 
+void SlotFreeBuffers(Slot& sl) {
+    for (int i = 0; i < 3; ++i) {
+        free(sl.plane[i]);
+        sl.plane[i] = nullptr;
+        sl.allocBytes[i] = 0;
+        sl.planeBytes[i] = 0;
+    }
+    free(sl.copy);
+    sl.copy = nullptr;
+    sl.copyAlloc = 0;
+    sl.copySize = 0;
+}
+
 // A movie is opened, closed, restarted or stopped. Without nowait no lane may still be in flight afterwards (the old contract); with
 // nowait the results of the old movie are retired and dropped as their lanes finish, and nobody waits.
 void NpThpReset(void) {
@@ -1244,15 +1279,18 @@ void NpThpReset(void) {
                 SlotWait(sl);
                 SlotRelease(sl);
             }
+            if (SlotState(sl) == kIdle) SlotFreeBuffers(sl);
         }
         HwRelease();
         return;
     }
     for (int i = 0; i < kMaxSlots; ++i) {
         Slot& sl = g_lanes.slot[i];
-        if (SlotState(sl) == kIdle) continue;
-        SlotWait(sl);
-        SlotRelease(sl);
+        if (SlotState(sl) != kIdle) {
+            SlotWait(sl);
+            SlotRelease(sl);
+        }
+        SlotFreeBuffers(sl);
     }
     g_lanes.lastShown = -1;
     HwRelease();

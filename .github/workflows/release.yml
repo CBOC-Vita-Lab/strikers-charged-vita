@@ -27,6 +27,9 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Read the version
         id: v
         run: |
@@ -35,6 +38,38 @@ jobs:
           echo "version=$ver" >> "$GITHUB_OUTPUT"
           awk '/^## /{n++; next} n==1' CHANGELOG.md > notes.md
           if gh release view "v$ver" >/dev/null 2>&1; then echo "exists=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Verify release consistency and lockstep link ID
+        if: steps.v.outputs.version != ''
+        env:
+          RELEASE_VER: ${{ steps.v.outputs.version }}
+        run: |
+          python3 -I -B tools/check-files.py
+          python3 - <<'PY'
+          import hashlib, json, os, sys, zipfile
+          manifest = json.loads(open("cboc-release.json", encoding="utf-8").read())
+          release = json.loads(open("docs/RELEASE.json", encoding="utf-8").read())
+          ver = os.environ["RELEASE_VER"]
+          if manifest["version"] != ver:
+              sys.exit(f"cboc-release.json version {manifest['version']!r} != CHANGELOG version {ver!r}")
+          vpk_path = manifest["package"]["path"]
+          vpk_bytes = open(vpk_path, "rb").read()
+          vpk_sha = hashlib.sha256(vpk_bytes).hexdigest()
+          if vpk_sha != manifest["package"]["sha256"]:
+              sys.exit(f"{vpk_path} SHA-256 {vpk_sha} != cboc-release.json {manifest['package']['sha256']}")
+          with zipfile.ZipFile(vpk_path) as z:
+              eboot = z.read("eboot.bin")
+          eboot_sha = hashlib.sha256(eboot).hexdigest()
+          if eboot_sha != manifest["package"]["runtimeSha256"]:
+              sys.exit(f"eboot.bin SHA-256 {eboot_sha} != cboc-release.json {manifest['package']['runtimeSha256']}")
+          if release.get("buildOptions", {}).get("NP_LINK_BUILD_ID") != "2.0.0":
+              sys.exit("docs/RELEASE.json NP_LINK_BUILD_ID must be 2.0.0")
+          fmt = b"%s build=%s rules=%02x\0"
+          pos = eboot.find(fmt)
+          if pos < 0 or (b"\x002.0.0\x00" not in eboot[pos:pos + 256] and b"build=2.0.0" not in eboot):
+              sys.exit("eboot.bin does not embed link build=2.0.0 next to the fingerprint format")
+          print("Release metadata, VPK SHA-256, and eboot link build=2.0.0 verified.")
+          PY
+          python3 -m unittest tests/test_release_metadata.py tests/test_repack_release.py tests/test_version_identity.py -v
       - name: Build the downloads
         if: steps.v.outputs.version != ''
         run: |

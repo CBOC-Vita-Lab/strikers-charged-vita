@@ -33,8 +33,12 @@
 
 void *vgl_def_frag_buf = NULL;
 void *vgl_def_vert_buf = NULL;
+uint32_t vgl_def_frag_buf_size = 0;
+uint32_t vgl_def_vert_buf_size = 0;
+GLboolean vgl_unif_pool_cached = GL_FALSE;
 static uint8_t *unif_pool = NULL;
 static uint32_t unif_idx = 0;
+static uint32_t unif_rollovers = 0;
 
 #define VERTEX_PROGRAM_CACHE_WAYS 4
 #define VERTEX_PROGRAM_CACHE_SETS 64
@@ -217,6 +221,7 @@ int vglCreateVertexProgram(SceGxmShaderPatcherId id, const SceGxmVertexAttribute
 }
 
 void vglVertexProgramCacheReset(void) {
+	vgl_precomp_direct_flush();
 	sceClibMemset(vertex_program_cache, 0, sizeof(vertex_program_cache));
 	sceClibMemset(&vertex_program_cache_mru, 0, sizeof(vertex_program_cache_mru));
 	sceClibMemset(&vertex_program_cache_last, 0, sizeof(vertex_program_cache_last));
@@ -225,6 +230,7 @@ void vglVertexProgramCacheReset(void) {
 }
 
 void vglVertexProgramCacheInvalidate(SceGxmShaderPatcherId id) {
+	vgl_precomp_direct_flush();
 	if (vertex_program_cache_mru.id == id) {
 		sceClibMemset(&vertex_program_cache_mru, 0, sizeof(vertex_program_cache_mru));
 		vertex_program_cache_mru_valid = GL_FALSE;
@@ -263,6 +269,7 @@ void vglSetupUniformCircularPool() {
 	if (!unif_pool) {
 		unif_pool = gpu_alloc_mapped_for_cpu(UNIFORM_CIRCULAR_POOL_SIZE);
 	}
+	vgl_unif_pool_cached = unif_pool ? vgl_addr_needs_dcache_flush(unif_pool) : GL_FALSE;
 }
 
 // GLB: ring statistics (the size is the compile-time constant UNIFORM_CIRCULAR_POOL_SIZE, 8 MiB in our builds: Makefile.vitadeps VGL_UNIFORM_RING_MIB)
@@ -270,24 +277,211 @@ uint32_t vgl_glb_ring_frame_bytes = 0, vgl_glb_ring_frame_peak = 0, vgl_glb_ring
 
 uint32_t vgl_unif_gen = 1; // 1.3 vglSetDrawCaches: moves at every scene end (gxm.c) and every wrap of the ring
 
-void *vglReserveUniformCircularPoolBuffer(uint32_t size) {
-	void *r;
-	vgl_glb_ring_frame_bytes += size;
-	if (unif_idx + size >= UNIFORM_CIRCULAR_POOL_SIZE) {
-		vgl_glb_ring_wraps++;
-		vgl_unif_gen++;
-#ifndef SKIP_ERROR_HANDLING
-		static uint32_t last_frame_swap = 0;
-		if (last_frame_swap == vgl_framecount) {
-			vgl_log("%s:%d Circular Uniform Pool outage detected! Consider increasing UNIFORM_CIRCULAR_POOL_SIZE...\n", __FILE__, __LINE__);
-		}
-		last_frame_swap = vgl_framecount;
-#endif
-		r = unif_pool;
-		unif_idx = size;
+// v2.2: half-ring frame fence tracks the last frame that wrote into [0, H) vs [H, cap).
+// In normal play each half holds multiple frames (> gxm_display_buffer_count), so wrapping at
+// scene boundaries and crossing H require zero sceGxmFinish() GPU stalls; extreme bursts still
+// fence cleanly before overwriting potentially in-flight uniforms.
+static uint32_t unif_half_frame[2] = { 0, 0 };
+static GLboolean unif_half_used[2] = { GL_FALSE, GL_FALSE };
+static GLboolean unif_in_half1 = GL_FALSE;
+
+static inline GLboolean vgl_unif_half_busy(int half) {
+	return unif_half_used[half] && ((uint32_t)(vgl_framecount - unif_half_frame[half]) <= (uint32_t)gxm_display_buffer_count);
+}
+
+void vglMaybeRolloverUniformPoolAtSceneBoundary(void) {
+	if (!unif_pool)
+		return;
+	const uint32_t reserve = (UNIFORM_CIRCULAR_POOL_SIZE > (4u * 1024u * 1024u)) ? (2u * 1024u * 1024u) : (UNIFORM_CIRCULAR_POOL_SIZE >> 1);
+	if (UNIFORM_CIRCULAR_POOL_SIZE - unif_idx >= reserve)
+		return;
+	if (vgl_unif_half_busy(0)) {
+		sceGxmFinish(gxm_context);
+		unif_half_used[0] = GL_FALSE;
+		unif_half_used[1] = GL_FALSE;
 	} else {
-		r = (unif_pool + unif_idx);
-		unif_idx += size;
+		unif_half_used[0] = GL_FALSE;
+	}
+	unif_idx = 0;
+	unif_in_half1 = GL_FALSE;
+	vgl_def_vert_buf = NULL;
+	vgl_def_vert_buf_size = 0;
+	vgl_def_frag_buf = NULL;
+	vgl_def_frag_buf_size = 0;
+	vgl_glb_ring_wraps++;
+	if (++vgl_unif_gen == 0)
+		vgl_unif_gen = 1;
+	dirty_shader_vert_unifs = GL_TRUE;
+	dirty_shader_frag_unifs = GL_TRUE;
+}
+
+static __attribute__((noinline, cold)) GLboolean vglRolloverUniformPool(uint32_t size, uint32_t reserved_size) {
+	uint32_t vert_bytes = vgl_def_vert_buf ? vgl_def_vert_buf_size : 0;
+	uint32_t frag_bytes = vgl_def_frag_buf ? vgl_def_frag_buf_size : 0;
+	uint32_t vert_size = vert_bytes ? VGL_ALIGN(vert_bytes, 16) : 0;
+	uint32_t frag_size = frag_bytes ? VGL_ALIGN(frag_bytes, 16) : 0;
+	if (vert_size > UNIFORM_CIRCULAR_POOL_SIZE - reserved_size ||
+		frag_size > UNIFORM_CIRCULAR_POOL_SIZE - reserved_size - vert_size) {
+		sceClibPrintf("[VGL_UNIFORM_LIFETIME] error: cache/request exceed backing capacity (vert=%u frag=%u req=%u cap=%u)\n",
+			vert_size, frag_size, reserved_size, (unsigned)UNIFORM_CIRCULAR_POOL_SIZE);
+		if (!vgl_robust_scenes)
+			abort();
+		vert_bytes = frag_bytes = vert_size = frag_size = 0;
+		vgl_def_vert_buf = NULL;
+		vgl_def_vert_buf_size = 0;
+		vgl_def_frag_buf = NULL;
+		vgl_def_frag_buf_size = 0;
+		dirty_shader_vert_unifs = GL_TRUE;
+		dirty_shader_frag_unifs = GL_TRUE;
+	}
+	// Retire any open scene and wait for GPU completion before reusing the uniform ring in place.
+	const int finish_rc = vglFinishUniformPoolScene();
+	unif_half_used[0] = GL_FALSE;
+	unif_half_used[1] = GL_FALSE;
+	const uint32_t old_idx = unif_idx;
+	(void)old_idx;
+	if (finish_rc < 0) {
+		unif_idx = 0;
+		unif_in_half1 = GL_FALSE;
+		vgl_def_vert_buf = NULL;
+		vgl_def_vert_buf_size = 0;
+		vgl_def_frag_buf = NULL;
+		vgl_def_frag_buf_size = 0;
+		vgl_glb_ring_wraps++;
+		if (++vgl_unif_gen == 0)
+			vgl_unif_gen = 1;
+		dirty_shader_vert_unifs = GL_TRUE;
+		dirty_shader_frag_unifs = GL_TRUE;
+		unif_rollovers++;
+		return GL_FALSE;
+	}
+	const GLboolean resume = (finish_rc > 0) ? GL_TRUE : GL_FALSE;
+	if (!resume) {
+		vert_bytes = frag_bytes = vert_size = frag_size = 0;
+	}
+	uint32_t next_idx = 0;
+	// Clean stages may still reference vgl_def_vert_buf / vgl_def_frag_buf after rollover; stage and migrate them safely without overlap.
+	const uint32_t total_keep = vert_size + frag_size;
+	uint8_t stack_stage[4096];
+	uint8_t *stage = stack_stage;
+	GLboolean heap_stage = GL_FALSE;
+	if (total_keep > sizeof(stack_stage)) {
+		stage = (uint8_t *)vglMalloc(total_keep);
+		if (!stage) {
+			sceClibPrintf("[VGL_UNIFORM_LIFETIME] error: staging alloc of %u bytes failed\n", total_keep);
+			if (!vgl_robust_scenes)
+				abort();
+			vert_bytes = frag_bytes = vert_size = frag_size = 0;
+			vgl_def_vert_buf = NULL;
+			vgl_def_vert_buf_size = 0;
+			vgl_def_frag_buf = NULL;
+			vgl_def_frag_buf_size = 0;
+			dirty_shader_vert_unifs = GL_TRUE;
+			dirty_shader_frag_unifs = GL_TRUE;
+		} else {
+			heap_stage = GL_TRUE;
+		}
+	}
+	if (vert_bytes)
+		vgl_fast_memcpy(stage, vgl_def_vert_buf, vert_bytes);
+	if (frag_bytes)
+		vgl_fast_memcpy(stage + vert_size, vgl_def_frag_buf, frag_bytes);
+	const GLboolean pool_cached = vgl_unif_pool_cached;
+	if (vert_bytes) {
+		if (pool_cached)
+			vgl_fast_memcpy(unif_pool, stage, vert_bytes);
+		else
+			vgl_wr_copy(unif_pool, stage, vert_bytes);
+		vgl_def_vert_buf = unif_pool;
+		next_idx = vert_size;
+	} else {
+		vgl_def_vert_buf = NULL;
+		vgl_def_vert_buf_size = 0;
+	}
+	if (frag_bytes) {
+		if (pool_cached)
+			vgl_fast_memcpy(unif_pool + next_idx, stage + vert_size, frag_bytes);
+		else
+			vgl_wr_copy(unif_pool + next_idx, stage + vert_size, frag_bytes);
+		vgl_def_frag_buf = unif_pool + next_idx;
+		next_idx += frag_size;
+	} else {
+		vgl_def_frag_buf = NULL;
+		vgl_def_frag_buf_size = 0;
+	}
+	if (heap_stage)
+		vgl_free(stage);
+	if (next_idx && pool_cached)
+		vgl_dcache_flush(unif_pool, next_idx);
+	const uint32_t half_size = UNIFORM_CIRCULAR_POOL_SIZE >> 1;
+	unif_idx = next_idx;
+	unif_in_half1 = (next_idx > half_size) ? GL_TRUE : GL_FALSE;
+	if (next_idx > 0) {
+		unif_half_used[0] = GL_TRUE;
+		unif_half_frame[0] = vgl_framecount;
+		if (next_idx > half_size) {
+			unif_half_used[1] = GL_TRUE;
+			unif_half_frame[1] = vgl_framecount;
+		}
+	}
+	vgl_glb_ring_wraps++;
+	if (++vgl_unif_gen == 0)
+		vgl_unif_gen = 1;
+	GLboolean resumed = vglResumeUniformPoolScene(resume);
+	if (resume && !resumed) {
+		vgl_def_vert_buf = NULL;
+		vgl_def_vert_buf_size = 0;
+		vgl_def_frag_buf = NULL;
+		vgl_def_frag_buf_size = 0;
+		dirty_shader_vert_unifs = GL_TRUE;
+		dirty_shader_frag_unifs = GL_TRUE;
+	} else if (resumed) {
+		vglRestoreVertexUniformBuffer();
+		vglRestoreFragmentUniformBuffer();
+	}
+	unif_rollovers++;
+	if (unif_rollovers <= 8 || unif_rollovers % 600 == 0) {
+		vgl_log("[VGL_UNIFORM_LIFETIME] rollover=%u frame=%u old_bytes=%u cached_bytes=%u request=%u resumed=%u\n",
+			unif_rollovers, vgl_framecount, old_idx, next_idx, size, resumed);
+	}
+	return (!resume || resumed) ? GL_TRUE : GL_FALSE;
+}
+
+void *vglReserveUniformCircularPoolBuffer(uint32_t size) {
+	if (!unif_pool || size > UNIFORM_CIRCULAR_POOL_SIZE) {
+		sceClibPrintf("[VGL_UNIFORM_LIFETIME] error: invalid/oversized request=%u (pool=%p cap=%u)\n",
+			size, (void *)unif_pool, (unsigned)UNIFORM_CIRCULAR_POOL_SIZE);
+		if (!vgl_robust_scenes)
+			abort();
+		return NULL;
+	}
+	uint32_t alloc_size = VGL_ALIGN(size, 16);
+	vgl_glb_ring_frame_bytes += alloc_size;
+	if (alloc_size > UNIFORM_CIRCULAR_POOL_SIZE - unif_idx) {
+		if (!vglRolloverUniformPool(size, alloc_size))
+			return NULL;
+	}
+	const uint32_t half_size = UNIFORM_CIRCULAR_POOL_SIZE >> 1;
+	if (!unif_in_half1 && unif_idx + alloc_size > half_size) {
+		if (vgl_unif_half_busy(1)) {
+			if (!vglRolloverUniformPool(size, alloc_size))
+				return NULL;
+		}
+		if (unif_idx + alloc_size > half_size)
+			unif_in_half1 = GL_TRUE;
+	}
+	const uint32_t start_idx = unif_idx;
+	const uint32_t end_idx = start_idx + alloc_size;
+	void *r = (unif_pool + start_idx);
+	unif_idx = end_idx;
+	if (start_idx < half_size) {
+		unif_half_used[0] = GL_TRUE;
+		unif_half_frame[0] = vgl_framecount;
+	}
+	if (end_idx > half_size) {
+		unif_half_used[1] = GL_TRUE;
+		unif_half_frame[1] = vgl_framecount;
+		unif_in_half1 = GL_TRUE;
 	}
 	return r;
 }

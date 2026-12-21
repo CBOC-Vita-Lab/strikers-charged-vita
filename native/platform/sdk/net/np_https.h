@@ -140,7 +140,7 @@ int np_https_available(void);
 // 1 if the clock is not earlier than this build (np_https_start would not report CLOCK now), 0 if it is, -1 if the platform has no clock.
 int np_https_clock_ok(void);
 
-// "mbedtls 3.6.7" (the TLS backend compiled in) or "none".
+// "mbedtls 3.6.8" (the TLS backend compiled in) or "none".
 const char* np_https_backend_name(void);
 // The console clock in UTC and the earliest time this build accepts, for the log: "2026-10-30 12:00:00Z (accepted from 2026-10-29 00:00:00Z)".
 void np_https_clock_text(char* out, size_t cap);

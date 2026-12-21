@@ -42,15 +42,18 @@
 
 import { ApiError } from './util.js';
 import { dayIndex, secondsToMidnight } from './limits.js';
+import { dayStart } from './calendar.js';
 
 export const FLUSH_EVERY = 20; // F1 (28 Nov 2026, VitAdhoc's rule): was 200; with the first-request save below a restart forgets at most this many
 export const ROWS_FLUSH_EVERY = 400; // rows written between two writes of the counters (also the one-time margin of a guessed rows counter)
+export const ACTIVE_MS_FLUSH_EVERY = 60_000; // flush active DO wall time at most once per 60 s of active time (caps eviction loss to ~7.7 GB-s)
 export const BLOCK_MAX_MS = 15 * 60 * 1000;
 const MAP_CAP = 20000;
 
-/** @returns {'open'|'new'|'browse'|'report'|'admin'|'live'} what a request is, for the budget levels (shared by the object and the Worker) */
+/** @returns {'open'|'new'|'browse'|'report'|'admin'|'result'|'live'} what a request is, for the budget levels (shared by the object and the Worker) */
 export function classify(method, pathname) {
   if (pathname.startsWith('/v1/admin/')) return 'admin';
+  if (method === 'POST' && /^\/v1\/matches\/[^/]+\/result$/.test(pathname)) return 'result';
   if (pathname === '/v1/info' || pathname === '/v1/time' || pathname === '/v1/servers' || pathname === '/leaderboard') return 'open';
   if (pathname === '/v1/register' || pathname === '/v1/register/challenge') return 'new';
   // POST /v1/rooms/join is 'live' on purpose: a member who lost the link rejoins the room they are in even in the reserve; the object itself refuses
@@ -65,7 +68,7 @@ export function classify(method, pathname) {
 
 /** Is a request of class `klass` refused at budget level `level` ('', 'browse-over', 'new-over', 'over')? */
 export function refusedAt(level, klass) {
-  if (!level || klass === 'admin') return false;
+  if (!level || klass === 'admin' || klass === 'result') return false;
   if (level === 'over') return true;
   if (klass === 'report') return true; // any level above ok
   if (level === 'new-over') return klass === 'new' || klass === 'browse';
@@ -98,7 +101,9 @@ const tierOf = (pct) => TIERS.filter((t) => pct >= t).length;
 
 export function createBudget({ cfg, db, clock, log = (line) => console.log(line) }) {
   const b = cfg.budget;
-  const st = { day: -1, used: 0, flushed: 0, force: false, refused: 0, ceilingRefused: 0, alarms: 0, rows: 0, rowsFlushed: 0, rowsGuessed: false, tierReq: 0, tierRows: 0 };
+  const st = { day: -1, used: 0, flushed: 0, force: false, refused: 0, ceilingRefused: 0, alarms: 0, rows: 0, rowsFlushed: 0, rowsGuessed: false, tierReq: 0, tierRows: 0, tierDo: 0, doActiveMs: 0, activeMsFlushed: 0 };
+  let inflight = 0;
+  let activeSince = 0;
   let addrOpen = new Map();
   let addrAll = new Map();
   let accts = new Map();
@@ -106,18 +111,23 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
 
   const KEY = 'budget'; // "day:requests", the format of 1.3 wave 9 (an older build still reads it after a rollback)
   const KEY_ROWS = 'budget_rows'; // "day:rows", its own row so that the older format never changes
+  const KEY_ACTIVE_MS = 'budget_active_ms'; // "day:ms", approximate active DO wall time in ms
   function load(now) {
     st.day = dayIndex(now);
     st.used = 0;
     st.flushed = 0;
     st.rows = 0;
     st.rowsFlushed = 0;
+    st.doActiveMs = 0;
+    st.activeMsFlushed = 0;
     st.force = true; // the first counted request after a start saves at once, so a restart never loses more than FLUSH_EVERY - 1
     try {
       const row = db.get(`SELECT value FROM settings WHERE key = ?`, KEY);
       const m = row && /^(\d+):(\d+)$/.exec(row.value);
       const rr = db.get(`SELECT value FROM settings WHERE key = ?`, KEY_ROWS);
       const mr = rr && /^(\d+):(\d+)$/.exec(rr.value);
+      const ra = db.get(`SELECT value FROM settings WHERE key = ?`, KEY_ACTIVE_MS);
+      const ma = ra && /^(\d+):(\d+)$/.exec(ra.value);
       // F1 (VitAdhoc's rule): every life saves on its first counted request and then every FLUSH_EVERY, so the row is at most FLUSH_EVERY - 1
       // behind and no margin is added (a margin per restart compounded: hundreds of short lives a day would count requests and rows that never
       // happened and could shut the service for the rest of the day). The bounded loss is the price.
@@ -131,6 +141,10 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
         st.rowsFlushed = st.rows;
         st.rowsGuessed = !known;
       }
+      if (ma && Number(ma[1]) === st.day) {
+        st.doActiveMs = Number(ma[2]);
+        st.activeMsFlushed = st.doActiveMs;
+      }
     } catch { /* the table does not exist yet (first migration still running): start at zero */ }
   }
   function flush() {
@@ -138,9 +152,14 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
     try {
       db.run(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, KEY, `${st.day}:${st.used}`);
       db.run(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, KEY_ROWS, `${st.day}:${st.rows}`);
+      if (st.doActiveMs !== st.activeMsFlushed) {
+        const ms = Math.max(0, Math.floor(st.doActiveMs));
+        db.run(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`, KEY_ACTIVE_MS, `${st.day}:${ms}`);
+        st.activeMsFlushed = st.doActiveMs;
+      }
       st.flushed = st.used;
       st.rowsFlushed = st.rows;
-      st.force = false; // the second upsert's own rowsWritten lands after its value was written: a save is one or two rows behind (harmless)
+      st.force = false; // the upsert's own rowsWritten lands after its value was written: a save is one or two rows behind (harmless)
     } catch { /* never let bookkeeping fail a request: `force` stays set and the next request tries again */ }
   }
   function rollover(now) {
@@ -152,18 +171,28 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
       accts = new Map();
       addrBad = new Map();
     } else if (day > st.day) {
-      st.day = day; st.used = 0; st.flushed = 0; st.refused = 0; st.ceilingRefused = 0; st.alarms = 0; st.rows = 0; st.rowsFlushed = 0; st.rowsGuessed = false; st.tierReq = 0; st.tierRows = 0; st.force = true;
+      st.day = day; st.used = 0; st.flushed = 0; st.refused = 0; st.ceilingRefused = 0; st.alarms = 0; st.rows = 0; st.rowsFlushed = 0; st.rowsGuessed = false; st.tierReq = 0; st.tierRows = 0; st.tierDo = 0; st.doActiveMs = 0; st.activeMsFlushed = 0; st.force = true;
+      if (inflight > 0) activeSince = Math.max(activeSince, dayStart(now));
       addrOpen = new Map();
       addrAll = new Map();
       accts = new Map();
       addrBad = new Map();
     }
   }
+  function accountActive(now) {
+    rollover(now);
+    if (inflight > 0 && now > activeSince) {
+      st.doActiveMs += now - activeSince;
+      activeSince = now;
+    }
+  }
   const reqShare = (now) => { rollover(now); return b.daily ? st.used / b.daily : 0; };
   const rowsShare = (now) => { rollover(now); return b.rowsDaily ? st.rows / b.rowsDaily : 0; };
-  /** the larger of the request share and the rows share decides the level and pollScale */
-  const share = (now) => Math.max(reqShare(now), rowsShare(now));
-  const guardOn = () => !!(b.daily || b.rowsDaily);
+  const doGbSec = (now) => { accountActive(now); return (st.doActiveMs / 1000) * 0.128; };
+  const doShare = (now) => (b.dailyDoGbSecBudget ? doGbSec(now) / b.dailyDoGbSecBudget : 0);
+  /** the larger of the request, rows, and DO duration shares decides the level and pollScale */
+  const share = (now) => Math.max(reqShare(now), rowsShare(now), doShare(now));
+  const guardOn = () => !!(b.daily || b.rowsDaily || b.dailyDoGbSecBudget);
 
   function level(now) {
     if (!guardOn()) return '';
@@ -183,20 +212,25 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
     return Math.round((1 + (b.maxScale - 1) * t) * 100) / 100;
   }
 
-  /** one log line each time the request share or the rows share passes 50 / 75 / 80 / 100 % (no ids; the platform's own logging is off, `wrangler tail` shows it) */
+  /** one log line each time the request, rows, or DO duration share passes 50 / 75 / 80 / 100 % (no ids; the platform's own logging is off, `wrangler tail` shows it) */
   function logTiers(now) {
     const qr = b.daily ? tierOf(reqShare(now) * 100) : 0;
     const qw = b.rowsDaily ? tierOf(rowsShare(now) * 100) : 0;
-    if (qr > st.tierReq || qw > st.tierRows) {
+    const qd = b.dailyDoGbSecBudget ? tierOf(doShare(now) * 100) : 0;
+    if (qr > st.tierReq || qw > st.tierRows || qd > st.tierDo) {
       st.tierReq = Math.max(st.tierReq, qr);
       st.tierRows = Math.max(st.tierRows, qw);
+      st.tierDo = Math.max(st.tierDo, qd);
       try {
-        log(`[budget] day ${st.day}: requests ${st.used}/${b.daily} (${Math.round(reqShare(now) * 100)} %), rows written ${st.rows}/${b.rowsDaily} (${Math.round(rowsShare(now) * 100)} %), level ${level(now) || 'ok'}, pollScale ${pollScale(now)}`);
+        const doPart = b.dailyDoGbSecBudget
+          ? `, doGbSec ${Math.round(doGbSec(now) * 10) / 10}/${b.dailyDoGbSecBudget} (${Math.round(doShare(now) * 100)} %)`
+          : '';
+        log(`[budget] day ${st.day}: requests ${st.used}/${b.daily} (${Math.round(reqShare(now) * 100)} %), rows written ${st.rows}/${b.rowsDaily} (${Math.round(rowsShare(now) * 100)} %)${doPart}, level ${level(now) || 'ok'}, pollScale ${pollScale(now)}`);
       } catch { /* logging never fails a request */ }
     }
   }
   function bump(now, n = 1) {
-    rollover(now);
+    accountActive(now);
     st.used += n;
     if (st.force || st.used - st.flushed >= FLUSH_EVERY || st.rows - st.rowsFlushed >= ROWS_FLUSH_EVERY) flush();
     logTiers(now);
@@ -239,25 +273,43 @@ export function createBudget({ cfg, db, clock, log = (line) => console.log(line)
       if (!b.accountDay) return;
       if (touchMap(accts, pid) > b.accountDay) { st.ceilingRefused++; throw dailyCapped(now, 'requests', 'acct'); }
     },
-    /** the 60 s housekeeping alarm is a Durable Object request too. F1: it is also the trailing save: every request arms the alarm (do.js), so a
-     *  short burst (a few requests, then idle) is written about a minute later, before the idle object is evicted, instead of being lost.
-     *  The alarm's own count is saved too (a one-request life would otherwise lose it). Cost: one two-row save per alarm at most, and the alarm
-     *  only re-arms while there is work: under 1,440 a day, about 2,900 rows at worst (under 6 % of DAILY_ROWS_BUDGET's 50,000). */
+    /** the 60 s housekeeping alarm is a Durable Object request too. It is armed only when `app.needsAlarm()` is true (active rooms,
+     *  queue rows, or unresolved matches, see do.js), and when it fires it also acts as a trailing save for any unflushed counters
+     *  (including the alarm's own count). Active DO wall time is also flushed periodically in `activeEnd()` every ACTIVE_MS_FLUSH_EVERY
+     *  so long-poll sessions without an alarm (e.g. /v1/friends) cap eviction loss. Cost: up to 3 upsert rows per alarm while work is pending. */
     alarm(now) {
-      rollover(now);
+      accountActive(now);
       st.alarms++;
       bump(now);
-      if (st.used > st.flushed || st.rows > st.rowsFlushed) flush();
+      if (st.used > st.flushed || st.rows > st.rowsFlushed || st.doActiveMs !== st.activeMsFlushed) flush();
+    },
+    /** Track approximate active Durable Object wall time (union of in-flight intervals; flushes at most once per ACTIVE_MS_FLUSH_EVERY). */
+    activeStart(now) {
+      accountActive(now);
+      if (inflight === 0) activeSince = now;
+      inflight++;
+    },
+    activeEnd(now) {
+      accountActive(now);
+      if (inflight > 0) inflight--;
+      if (st.doActiveMs - st.activeMsFlushed >= ACTIVE_MS_FLUSH_EVERY) {
+        flush();
+        logTiers(now);
+      }
     },
     /** for /v1/admin/stats */
     summary(now) {
-      rollover(now);
+      accountActive(now);
       return {
         day: st.day, used: st.used, budget: b.daily, sharePct: b.daily ? Math.round(reqShare(now) * 1000) / 10 : null,
         rows: st.rows, rowsBudget: b.rowsDaily, rowsSharePct: b.rowsDaily ? Math.round(rowsShare(now) * 1000) / 10 : null, rowsGuessed: st.rowsGuessed,
         billed: st.used + st.refused + st.ceilingRefused,
         level: level(now) || 'ok', pollScale: pollScale(now), refused: st.refused, ceilingRefused: st.ceilingRefused, alarms: st.alarms,
         addressesTracked: addrAll.size + addrOpen.size, accountsTracked: accts.size,
+        doActiveMs: st.doActiveMs,
+        doGbSec: Math.round(((st.doActiveMs / 1000) * 0.128) * 1000) / 1000,
+        doGbSecBudget: b.dailyDoGbSecBudget,
+        doGbSecSharePct: b.dailyDoGbSecBudget ? Math.round(doShare(now) * 1000) / 10 : null,
       };
     },
     /**

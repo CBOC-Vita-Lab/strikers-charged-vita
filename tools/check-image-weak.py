@@ -28,11 +28,10 @@ MEANT_NULL = {
     "__llvm_profile_write_file": "PGO-generate builds only",
     "np_vita_alloc_fixed": "provided by the recompiled build (kubridge fixed-address blocks); native: any address (np_plat_vita.cpp)",
 }
-# Meant to be null for a stated reason (kubridge: decision of the coordinator, 13 Nov 2026).
+# Meant to be null for a stated reason (all four kubridge weak stubs are required and guarded in v2.2).
 MEANT_NULL.update({
-    "kuKernelFlushCaches": "kubridge is an OPTIONAL plug-in: a strong import of a kernel module that is not installed could stop the app from loading. The weak stub stays unrequired; "
-                           "only the cached-arena flush uses it (default arena is CDRAM; the fallback is the sync-vm flush).",
-    "kuKernelRegisterExceptionHandler": "same: optional kubridge. Without it np_vita_crash.cpp logs 'kubridge is not loaded: no on-screen crash report' and the game runs.",
+    "NpOnlineFriendsAvailable": "optional online friends hook (np_menu_flow.cpp); unimplemented in player builds, MSC_ONLINE_FRIENDS overrides.",
+    "np_live_ab": "lab live A/B diagnostic array (vgx_backend_gl.cpp); absent from player builds by design.",
 })
 # The four sceJpeg calls must be DEFINED from r8 on (Makefile.vpk NP_JPEG_REQUIRE): weak-undefined here is a regression, hardware JPEG is dead again.
 # For an older image (r7) they are listed as pending.

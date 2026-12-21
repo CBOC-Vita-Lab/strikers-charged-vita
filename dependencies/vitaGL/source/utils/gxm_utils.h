@@ -26,10 +26,17 @@
 
 extern void *vgl_def_frag_buf;
 extern void *vgl_def_vert_buf;
+extern uint32_t vgl_def_frag_buf_size;
+extern uint32_t vgl_def_vert_buf_size;
+extern GLboolean vgl_unif_pool_cached;
 extern SceGxmContext *gxm_context;
 
 void vglSetupUniformCircularPool(void);
 void *vglReserveUniformCircularPoolBuffer(uint32_t size);
+void vglMaybeRolloverUniformPoolAtSceneBoundary(void);
+GLboolean vgl_scene_is_open(void);
+int vglFinishUniformPoolScene(void);
+GLboolean vglResumeUniformPoolScene(GLboolean resume);
 extern uint32_t vgl_unif_gen;
 
 #ifdef HAVE_PROFILING
@@ -67,14 +74,20 @@ static inline __attribute__((always_inline)) void vglRestoreVertexUniformBuffer(
 		sceGxmSetVertexDefaultUniformBuffer(gxm_context, vgl_def_vert_buf);
 }
 static inline __attribute__((always_inline)) void *vglReserveFragmentUniformBuffer(uint32_t size) {
-	vgl_def_frag_buf = vglReserveUniformCircularPoolBuffer(size);
-	sceGxmSetFragmentDefaultUniformBuffer(gxm_context, vgl_def_frag_buf);
-	return vgl_def_frag_buf;
+	void *buf = vglReserveUniformCircularPoolBuffer(size);
+	vgl_def_frag_buf = buf;
+	vgl_def_frag_buf_size = buf ? size : 0;
+	if (buf)
+		sceGxmSetFragmentDefaultUniformBuffer(gxm_context, buf);
+	return buf;
 }
 static inline __attribute__((always_inline)) void *vglReserveVertexUniformBuffer(uint32_t size) {
-	vgl_def_vert_buf = vglReserveUniformCircularPoolBuffer(size);
-	sceGxmSetVertexDefaultUniformBuffer(gxm_context, vgl_def_vert_buf);
-	return vgl_def_vert_buf;
+	void *buf = vglReserveUniformCircularPoolBuffer(size);
+	vgl_def_vert_buf = buf;
+	vgl_def_vert_buf_size = buf ? size : 0;
+	if (buf)
+		sceGxmSetVertexDefaultUniformBuffer(gxm_context, buf);
+	return buf;
 }
 
 typedef struct {

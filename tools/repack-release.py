@@ -5,7 +5,9 @@
 
 The previous package supplies the members a source build does not make (the startup shader cache
 `shadercache/`, the LiveArea images and `param.sfo`). From the build come `eboot.bin` and
-`licenses/`. Entries are written in a fixed order with a fixed timestamp, so the same inputs give
+`licenses/`; the repository's notices (every file of `licenses/`, THIRD_PARTY_NOTICES.md and
+`renderer/third_party/LICENSE-*`) are then put into `licenses/` over them (--licenses DIR adds more).
+Entries are written in a fixed order with a fixed timestamp, so the same inputs give
 the same bytes. Prints the SHA-256 of the VPK and of its eboot.bin.
 
 --shadercache DIR (1.2): the package gets the files of DIR as its `shadercache/` instead of the previous package's (the folder
@@ -29,6 +31,7 @@ import zipfile
 
 FIXED = (2026, 1, 1, 0, 0, 0)
 FROM_BUILD = ("eboot.bin", "licenses/")
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def patch_app_version(raw, version):
@@ -86,7 +89,33 @@ def read_app_version(raw):
     return None
 
 
-def main(previous, built, out, shadercache=None, app_version=None):
+def _add_notice_files(members, directory, keep=lambda name: not name.startswith(".")):
+    if not os.path.isdir(directory):
+        return
+    for name in sorted(os.listdir(directory)):
+        path = os.path.join(directory, name)
+        if keep(name) and os.path.isfile(path):
+            with open(path, "rb") as f:
+                members["licenses/" + name] = f.read()
+
+
+def load_repo_licenses(members, licenses_dir=None):
+    """Put the repository's notices into licenses/ over the build's copies: every regular file of licenses/ (including
+    non-.txt texts such as COPYING.NEWLIB, which native/platform/vita/Makefile.vpk's *.txt wildcard misses),
+    THIRD_PARTY_NOTICES.md and renderer/third_party/LICENSE-*. --licenses DIR adds the files of DIR on top."""
+    notices = os.path.join(REPO_ROOT, "THIRD_PARTY_NOTICES.md")
+    if os.path.isfile(notices):
+        with open(notices, "rb") as f:
+            members["licenses/THIRD_PARTY_NOTICES.md"] = f.read()
+    _add_notice_files(members, os.path.join(REPO_ROOT, "renderer", "third_party"), keep=lambda name: name.startswith("LICENSE-"))
+    _add_notice_files(members, os.path.join(REPO_ROOT, "licenses"))
+    if licenses_dir:
+        if not os.path.isdir(licenses_dir):
+            raise ValueError("--licenses is not a directory: " + licenses_dir)
+        _add_notice_files(members, licenses_dir)
+
+
+def main(previous, built, out, shadercache=None, app_version=None, licenses_dir=None):
     members = {}
     with zipfile.ZipFile(previous) as old:
         for name in old.namelist():
@@ -107,6 +136,7 @@ def main(previous, built, out, shadercache=None, app_version=None):
         for name in new.namelist():
             if not name.endswith("/") and name.startswith(FROM_BUILD):
                 members[name] = new.read(name)
+    load_repo_licenses(members, licenses_dir=licenses_dir)
     if "eboot.bin" not in members or not any(n.startswith("shadercache/") for n in members):
         sys.exit("missing eboot.bin or shadercache/ in the inputs")
     if app_version is not None:
@@ -129,6 +159,7 @@ def main(previous, built, out, shadercache=None, app_version=None):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--shadercache", metavar="DIR")
+    parser.add_argument("--licenses", metavar="DIR", help="additional license directory to pack into licenses/ (default: repository licenses/)")
     parser.add_argument("--app-version", metavar="NN.NN")
     parser.add_argument("--keep-donor-version", action="store_true", help="copy the donor's param.sfo unchanged (the donor's APP_VER stays)")
     parser.add_argument("previous")
@@ -140,6 +171,6 @@ if __name__ == "__main__":
     if args.app_version is not None and args.keep_donor_version:
         parser.error("--app-version and --keep-donor-version exclude each other")
     try:
-        main(args.previous, args.built, args.out, shadercache=args.shadercache, app_version=args.app_version)
+        main(args.previous, args.built, args.out, shadercache=args.shadercache, app_version=args.app_version, licenses_dir=args.licenses)
     except ValueError as error:
         parser.error(str(error))

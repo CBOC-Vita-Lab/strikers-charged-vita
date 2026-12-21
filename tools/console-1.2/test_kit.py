@@ -176,6 +176,15 @@ class Generated(unittest.TestCase):
             "MSC_VGX_CMPRA", "MSC_VGX_HSR_FACTS", "MSC_VGX_LADDER_ALIAS", "MSC_VGX_LAZYCLEAR",
             "MSC_VGX_MASKFULL", "MSC_VGX_NODEPTH_PASS", "MSC_VGX_TEX16", "MSC_VGX_TILED_RT",
             "MSC_VGX_VGL_UNIHIST_CAP",
+            # Promoted in v2.2 (verified on retail Vita + host runtime suites):
+            "MSC_ALLOC_TLSF", "MSC_VGX_CULL_EARLY", "MSC_VGX_FOGVTX", "MSC_VGX_FS_ADEAD",
+            "MSC_VGX_FS_ATEARLY", "MSC_VGX_FS_ATFAST", "MSC_VGX_FS_NOCOLOR", "MSC_VGX_FS_REGS",
+            "MSC_VGX_FS_TEXREUSE", "MSC_VGX_GEN_RELAX", "MSC_VGX_GREY_LA88", "MSC_VGX_GXMCACHE",
+            "MSC_VGX_OPA_SORT", "MSC_VGX_PAL32", "MSC_VGX_REC_SHADOW", "MSC_VGX_STATIC_ARENA",
+            "MSC_VITA_TEXCOPY",
+            # Launch audit remediation (v2.2):
+            "MSC_NET_PACE_HINTS", "MSC_VGX_HUDNATIVE", "MSC_VITA_CLOCK_MWATCH", "MSC_VITA_KUBRIDGE_FLUSH",
+            "MSC_VGX_VGL_MASKCLIP", "MSC_FRIENDS_IDLE_STOP_S",
         }
         plan = (REPO / "native/platform/vita/src/vita_plan.cpp").read_text()
         block = plan[plan.index("kQuality[][2]"):]
@@ -542,7 +551,10 @@ class FakeConsole(unittest.TestCase):
 
     def sh(self, *args, **extra):
         env = dict(self.env, **extra)
-        return subprocess.run(["bash", str(HERE / "session.sh"), *args], capture_output=True, text=True, env=env, timeout=120)
+        # +B disables brace expansion: macOS Bash 3.2 erroneously brace-expands
+        # nested `"$(awk "BEGIN{printf \"%.2f\", ...}")"` inside double-quoted
+        # echo arguments in session.sh (cmd_swap/cmd_eswap/cmd_run/cmd_lan).
+        return subprocess.run(["bash", "+B", str(HERE / "session.sh"), *args], capture_output=True, text=True, env=env, timeout=120)
 
     def times(self):
         with open(self.out / "session-times.csv") as f:
@@ -1187,6 +1199,11 @@ class Online24(unittest.TestCase):
         try:
             (tmp / "t.cpp").write_text(r'''#include "platform/sdk/net/online/np_reqlog.h"
 #include <assert.h>
+#include <stdint.h>
+namespace NpNet {
+uint64_t SteadyNowMs(void*) { return 0; }
+}
+extern "C" void NpMpDiagNoteRequest(const char*, const char*, int, const char*, unsigned, int, int, const char*) {}
 using namespace NpNet::ReqLog;
 int main() {
     assert(SafePath("https://x.test/v1/rooms/K7Q-M4D/poll?v=3&token=abc") == "/v1/rooms/:id/poll");

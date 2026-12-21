@@ -25,8 +25,52 @@
 #include "NL/nlString.h"
 #include "Game/TweakValue.inl"
 
+#include <stdlib.h>
+#include <string.h>
+
 static int s_nTournamentLowBound = 3;
 static int s_nTournamentHiBound = 6;
+
+#if defined(NP_TARGET_VITA)
+// np_vita_wire.cpp's MultiPadAllowedNow() lives in an anonymous namespace there; these are the switches it reads (weak: absent in tests).
+bool NpLanActive() __attribute__((weak));
+bool NpOnlineFlowActive() __attribute__((weak));
+bool NpLanEntryActive() __attribute__((weak));
+#endif
+
+// GAME-4: can a second local controller be used on the online screens? Same rule as np_vita_wire.cpp MultiPadAllowedNow(), which makes
+// Players 2..4 report "disconnected" while it is false: MSC_MULTIPAD=0 never, MSC_MULTIPAD=online always, default (unset / other) only while
+// no online / LAN flow is active. While it is false the "two players" button leads to a guest-controller screen that can never be confirmed,
+// so only the one-player button is offered. Front end only: no effect on the match, the lockstep or the link fingerprint.
+static bool OnlineSecondPadUsable()
+{
+#if defined(NP_TARGET_VITA)
+    const char* e = getenv("MSC_MULTIPAD");
+    if (e && e[0])
+    {
+        if (strcmp(e, "0") == 0)
+            return false;
+        if (strcmp(e, "online") == 0)
+            return true;
+    }
+    const bool netBusy = (NpLanActive && NpLanActive()) || (NpOnlineFlowActive && NpOnlineFlowActive())
+        || (NpLanEntryActive && NpLanEntryActive());
+    return !netBusy;
+#else
+    return true;
+#endif
+}
+
+// GAME-4: hide BTN_1 (two local players) on the current slide when it is not offered.
+static void HideTwoPlayerButton(FEPresentation* presentation)
+{
+    if (presentation == 0 || presentation->m_currentSlide == 0)
+        return;
+    TLComponentInstance* second = FEFinder<TLComponentInstance, 4>::FindOrDefault<TLSlide>(
+        presentation->m_currentSlide, "Layer", "Group", "BTN_1");
+    if (second != 0)
+        second->SetVisible(false);
+}
 
 SHOnlinePlayerCount::SHOnlinePlayerCount(int mode)
     : mBackButton()
@@ -38,8 +82,10 @@ SHOnlinePlayerCount::SHOnlinePlayerCount(int mode)
 {
     mBackButton.SetPopScene(false);
 
-    mButtonCount = 2;
-    for (int i = 0; i < mButtonCount; ++i)
+    mButtonInstances[0] = 0;
+    mButtonInstances[1] = 0;
+    mButtonCount = (mMode != ModeRanked && OnlineSecondPadUsable()) ? 2 : 1;   // GAME-4
+    for (int i = 0; i < 2; ++i)
     {
         mButtons[i].mContext = (void*)i;
     }
@@ -63,6 +109,7 @@ void SHOnlinePlayerCount::SceneCreated()
         GetPointerInstance(i)->SetActiveSlide("waiting", true, false);
     }
 
+    mButtonCount = (mMode != ModeRanked && OnlineSecondPadUsable()) ? 2 : 1;   // GAME-4: decided when the screen opens (the online / LAN flow is active by then)
     for (int i = 0; i < mButtonCount; ++i)
     {
         char name[6];
@@ -70,6 +117,8 @@ void SHOnlinePlayerCount::SceneCreated()
         mButtonInstances[i] = FEFinder<TLComponentInstance, 4>::FindOrDefault<TLSlide>(
             presentation->m_currentSlide, "Layer", "Group", name);
     }
+    if (mButtonCount < 2)
+        HideTwoPlayerButton(presentation);
 
     SHNavigation* scene = GetNavigationScene();
     TLComponentInstance* screen = 0;
@@ -183,6 +232,8 @@ void SHOnlinePlayerCount::Update(float fDeltaT)
             }
             mPresentation->SetActiveSlide("out", true);
             mPresentation->Update(0.0f);
+            if (mButtonCount < 2)
+                HideTwoPlayerButton(mPresentation);
             return;
         }
     }
@@ -308,6 +359,8 @@ void SHOnlinePlayerCount::OnButtonPointerPress(unsigned int, void* context)
 
     mPresentation->SetActiveSlide("out", true);
     mPresentation->Update(0.0f);
+    if (mButtonCount < 2)
+        HideTwoPlayerButton(mPresentation);
 
     int item = (int)context;
     switch (item)

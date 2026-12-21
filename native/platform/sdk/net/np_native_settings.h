@@ -118,6 +118,8 @@ bool Restart();
 void Discard();
 // ONLINE ACCOUNT: ask the platform to open the pixel screen's ONLINE page over the paused game (NpVitaSettingsRequestOpen). False when there is none.
 bool OpenAll();
+// Returns and consumes a pending asynchronous ONLINE ACCOUNT open-failure message (translated), or nullptr if none.
+const char* TakeOpenError();
 
 // ---- backend (weak): the platform provides these; the host proof backend is np_native_settings_host.cpp ----
 // Read the settings file's text into out; false when there is no backend (an absent file is true with empty text).

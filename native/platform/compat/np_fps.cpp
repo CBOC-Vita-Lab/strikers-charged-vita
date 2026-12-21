@@ -9,6 +9,7 @@
 #include "np_fps_cadence.h"   // wave 7 (MSC_CADENCE): the scene classes' own rates, decided at the cuts
 #include "np_fps_cad3.h"      // wave 11 (MSC_HELD_CADENCE=auto): a steady 3-refresh cadence for a held scene that cannot make 33 ms
 #include "np_fps_bp.h"
+#include "np_spike_absorb.h" // Wave 3 (MSC_SPIKE_ABSORB=2): credit-only 60 Hz FE spike absorber, pure code
 #include "np_late_cause.h"   // lessons17 (MSC_LATE_CAUSE): which lane made a late picture late, pure code
 #include "np_head17.h"        // wave 17 (MSC_HEAD_STAT): the headroom line, pure code
 #include "np_crowdgov.h"      // crowd25 (MSC_CROWD_GOV): the adaptive crowd-cost governor, pure code
@@ -156,6 +157,9 @@ struct State {
     int hyst;                  // MSC_FPS_HYST: 2 = the 1.2 thresholds (default), 1 = the 1.1 ones
     bool lock60;               // 1.3 MSC_LOCK60: the LOCKED 60 controller (np_fps_ctl.h Config::Lock60); only under auto
     bool native60;             // MSC_LOCK60=2 selects the separate Native 60 mode
+    bool heldDebounceActive;   // PACE-6: last scene under hold60 was held (class 1); debounce brief 1..4 frame gameplay blips before switching 30 -> 60
+    unsigned heldDebounceScene;
+    int heldPlayRun;
     int betweenMode;           // MSC_FPS_BETWEEN: 0 = held 30 (default), 1 = paced (see NpFpsPaced)
     npfps::Between* between;   // ... when (np_fps_between.h)
     bool cadMenus;             // wave 7 MSC_CADENCE_MENUS: the menus (front end, stadium viewer, pause) are a held class too
@@ -321,6 +325,11 @@ void F45Announce()
     if (const char* f = getenv("MSC_F45_FIT_MS")) { const double v = atof(f); if (v >= 10.0 && v <= 22.3) g45.fitMs = v; }
     if (const char* l = getenv("MSC_F45_LEAD")) { const int v = atoi(l); if (v >= 3 && v <= 5) g45.lead.Fix(v); }   // (auto, the default: learned)
     for (int i = 0; i < kD45Count; ++i) g45d[i].store(0, std::memory_order_relaxed);
+    if (g.mode != kMode45 && g45.hold && !g45.use45 && !g45.use50)
+    {
+        fprintf(stderr, "[f45] SMOOTH 60 tiers active (60 <-> 30 only; 45/50 mid-tiers off, show-clock lead %d refreshes)\n", g45.lead.Lead());
+        return;
+    }
     fprintf(stderr, "[f45] 45 cadence on (MSC_CADENCE45=1, or SMOOTH 60 in tiers): live single-player play at %s pictures a second on the fixed pattern %s refreshes (the display holds each picture to its slot; a late picture "
             "takes a later slot, the phase is kept, a stall over 8 refreshes starts the pattern again); each frame's game time is the vblank its picture goes up on; a frame starts (and reads the pad) "
             "%d refreshes before its picture's slot (%.0f ms start to picture; MSC_F45_LEAD=%s: up at once when pictures come ready after their slot, down after 8 s of proven room, 3 to 5), "
@@ -433,7 +442,17 @@ npfps::Config MakeAutoConfig()
         fprintf(stderr, "[hold60] Native 60 recovery: MSC_NATIVE_RECOVERY=%d; first wait %.0f s, failed climbs retain %.0f/%.0f/%.0f s backoff (MSC_NATIVE_RECOVERY=0 restores the common first wait); full 240-picture fit proof unchanged\n",
                 nativeRecovery ? 1 : 0, nativeRecovery ? c.holdFirstMin : c.holdMin, c.holdMin, c.holdMin * 2.0, c.holdMin * 4.0);
     }
-    if (c.lock60) { if (const char* st = getenv("MSC_LOCK60_STICKY")) c.sticky = atoi(st) != 0; c.stickyMinHold = EnvDouble("MSC_LOCK60_STICKY_HOLD", c.stickyMinHold); c.stickyProof = EnvDouble("MSC_LOCK60_STICKY_PROOF", c.stickyProof); fprintf(stderr, "[fps] MSC_LOCK60_STICKY=%d (after a relief to the full-size 30 a gameplay scene stays there at least %.0f s, doubled per relief in %.0f s, latched %.0f s after %d; 60 returns only after %.0f s of headroom under %.0f %% of a refresh)\n", c.sticky ? 1 : 0, c.stickyMinHold, c.stickyWindow, c.stickyLatchSecs, c.stickyLatchAfter, c.stickyProof, c.stickyMargin * 100.0); }
+    if (c.lock60) {
+        if (const char* st = getenv("MSC_LOCK60_STICKY")) c.sticky = atoi(st) != 0;
+        c.stickyMinHold = EnvDouble("MSC_LOCK60_STICKY_HOLD", c.stickyMinHold);
+        c.stickyProof = EnvDouble("MSC_LOCK60_STICKY_PROOF", c.stickyProof);
+        if (c.hold60)
+            fprintf(stderr, "[fps] hold60 relief: after a fall from 60 live play stays at 30 at least %.0f s (doubled per failed climb in %.0f s, up to %.0f s, no latch); 60 returns after %.0f s (%d pictures) fitting %.0f %% of a refresh\n",
+                    c.holdMin, c.stickyWindow, c.holdMax, c.holdProof, c.holdProofPics, c.holdUpFit * 100.0);
+        else
+            fprintf(stderr, "[fps] MSC_LOCK60_STICKY=%d (after a relief to the full-size 30 a gameplay scene stays there at least %.0f s, doubled per relief in %.0f s, latched %.0f s after %d; 60 returns only after %.0f s of headroom under %.0f %% of a refresh)\n",
+                    c.sticky ? 1 : 0, c.stickyMinHold, c.stickyWindow, c.stickyLatchSecs, c.stickyLatchAfter, c.stickyProof, c.stickyMargin * 100.0);
+    }
     if (c.hold60)
     {   // held30 (23 Nov; owner: everything outside live play at a steady 30): a held scene starts at 30 under the hold; MSC_LOCK60_HELD30=0 = as before (starts at 60)
         const char* h3 = getenv("MSC_LOCK60_HELD30");
@@ -472,6 +491,11 @@ npfps::Config MakeAutoConfig()
             fprintf(stderr, "[fps] pace24: MSC_LOCK60_FASTGRACE=%d (inside the cut-in's %.0f s grace the 2 s window falls 60 only under %.0f a second, not under %.0f), MSC_HOLD60_WALLSIM=%d (the climb prices the steps in wall ms, as the frame)\n",
                     c.holdFastGrace ? 1 : 0, c.holdGrace, c.holdPanicRate, c.holdFastRate, c.holdWallSim ? 1 : 0);
         fprintf(stderr, "[fps] MSC_LOCK60_HELD30=%d: under SMOOTH 60 a scene outside live play (walk-out, replay, celebration, cut-scene, menu) %s\n", c.held30 ? 1 : 0, c.held30 ? "starts at 30 and stays there until it ends" : "starts at 60, as before");
+        // Wave 3 (MSC_LOCK60_DEADLINE_RET=0|1, code default 0): fast cost-fit return from 30 -> 60 in SP live play
+        c.dlRet = EnvDouble("MSC_LOCK60_DEADLINE_RET", 0.0) != 0.0;
+        if (c.dlRet)
+            fprintf(stderr, "[hold60] MSC_LOCK60_DEADLINE_RET=1: fast cost-fit return from 30 -> 60 after %d quiet fitting seconds (floor %.1f s; CPU <= %.1f ms, GPU <= %.1f ms, isolated >= %.0f ms spike tolerated; flap within %.1f s disarms for next hold; single-player only)\n",
+                    c.dlRetNeedSecs, c.dlRetFloor, c.dlRetCpuMs, c.dlRetGpuMs, c.dlRetSpikeMs, c.dlRetFlapSecs);
     }
     if (c.lock60 && g45.tiers)
     {   // pace13: Galaxy's governor rules against flapping, host model native/tools/fps/tier_flap_unit.cpp. Both default OFF (a behaviour change under Smooth 60, console A/B first).
@@ -500,9 +524,20 @@ npfps::Config MakeAutoConfig()
     if (c.upFrames < 1) c.upFrames = 1;
     if (c.coolBase < 0.5) c.coolBase = 0.5;
     if (c.coolMax < c.coolBase) c.coolMax = c.coolBase;
-    fprintf(stderr, "[fps] auto thresholds (MSC_FPS_HYST=%d): up when every core and the GPU fit within %.0f%% of a refresh for %.1f s (%d frames, %.0f%% outliers); down after %d frames over %.0f%%; "
-            "cool-down %.0f s doubled per failed try %s (at most %.0f s)\n", g.hyst, c.upMargin * 100.0, c.upHold, c.upFrames, c.upOutliers * 100.0, c.busyFrames, c.downBusy * 100.0, c.coolBase,
-            c.backoffByScene ? "of the scene" : "(downs in the last minute)", c.coolMax);
+    if (c.hold60)
+    {   // PACE-12: the rules Lock60Hold really runs (np_fps_ctl.h Auto::Frame hold60 branch), not the 1.2 auto thresholds
+        char fastGrace[96] = "";
+        if (c.holdFastGrace)
+            snprintf(fastGrace, sizeof fastGrace, " and the fast window falls only under %.0f a second (MSC_LOCK60_FASTGRACE=1)", c.holdPanicRate);
+        fprintf(stderr, "[fps] hold60 thresholds: 60 falls when the last %.0f s deliver under %.0f pictures a second, the last %.0f s under %.0f, or a core / the GPU stays over %.0f%% for %d frames while under %.0f a second; "
+                "inside the %.0f s cut-in grace and the 2.5 s climb grace the slow window is not judged%s; climb after %.0f s (%d pictures) fitting %.0f%% of a refresh (%.0f%% may be over); relief %.0f..%.0f s\n",
+                c.holdFastSecs, c.holdFastRate, c.holdSlowSecs, c.holdSlowRate, c.downBusy * 100.0, c.busyFrames, c.holdSlowRate,
+                c.holdGrace, fastGrace, c.holdProof, c.holdProofPics, c.holdUpFit * 100.0, c.holdUpOver * 100.0, c.holdMin, c.holdMax);
+    }
+    else
+        fprintf(stderr, "[fps] auto thresholds (MSC_FPS_HYST=%d): up when every core and the GPU fit within %.0f%% of a refresh for %.1f s (%d frames, %.0f%% outliers); down after %d frames over %.0f%%; "
+                "cool-down %.0f s doubled per failed try %s (at most %.0f s)\n", g.hyst, c.upMargin * 100.0, c.upHold, c.upFrames, c.upOutliers * 100.0, c.busyFrames, c.downBusy * 100.0, c.coolBase,
+                c.backoffByScene ? "of the scene" : "(downs in the last minute)", c.coolMax);
     return c;
 }
 
@@ -677,7 +712,11 @@ void Init()
     }
     atexit(Summary);
     static const char* const modeName[6] = {"game (the build's own swap modes)", "30", "60", "unlocked", "auto", "45 (live play at 45: 1, 1, 2 refreshes; everything else at a locked 30)"};
-    if (g.lock60) fprintf(stderr, "[fps] LOCKED 60 (MSC_LOCK60): auto with the 60-first controller: every scene starts at 60; 30 only as a relief when the renderer's ladder is at its floor and frames still miss\n");
+    if (g.lock60)
+        fprintf(stderr, "[fps] %s (MSC_LOCK60): %s\n",
+                g45.hold ? "SMOOTH 60 (hold60)" : "LOCKED 60",
+                g45.hold ? "live play starts at 60 and holds while delivered rate stays up; held scenes start at 30"
+                         : "auto with the 60-first controller: every scene starts at 60; 30 only as a relief when the renderer's ladder is at its floor and frames still miss");
     if (g.mode == kMode45 || g45.tiers) F45Announce();
     if (g45.use50) fprintf(stderr, "[f50] MSC_LOCK60_USE50=1: the mid tier is a STRICT 50 (5 pictures in 6 refreshes, 1-1-1-1-2: 49.95 a second, 20 ms an average slot): 60 -> 50 -> 30, each picture shows the world at the vblank it goes up on "
             "(the only artefact is one held refresh in six), a frame starts %d refreshes before its slot; the 30 only when the 50 cannot hold; MSC_LOCK60_USE45 is not used while this is on; the ladder's budget at 50 is %.1f ms, the fallback's proof fits %.1f ms\n",
@@ -1121,14 +1160,39 @@ bool g_bpHaveEntry = false;
 bool g_bpHeldNow = false;   // MSC_LAT_BP_HELD: this picture is a replay / cut-scene / walk-out (set at the picture's begin)
 bool BpHeldOn() { static const bool v = [] { const char* e = getenv("MSC_LAT_BP_HELD"); const bool on = !(e && *e && atoi(e) == 0); if (on) fprintf(stderr, "[fps] MSC_LAT_BP_HELD=1: in a held scene (replay, cut-scene, walk-out) the back-pressure gate waits only on a backlog of more than %u pictures (MSC_LAT_BP_HELD_DEPTH, so at most that many + 1 in flight); the learned depth comes back at the cut to play, with one refresh of wait at most for %u pictures\n", BpCfgFromEnv().heldDepth, BpCfgFromEnv().releasePics); return on; }(); return v; }
 uint32_t g_bpFrames = 0, g_bpWaited = 0, g_bpRefreshes = 0, g_bpMaxWait = 0, g_bpCapped = 0;
+// Wave 3 (MSC_SPIKE_ABSORB=0|2, code default 0): credit-only 60 Hz FE spike absorber hooked into BackPressureGate()
+npfps::SpikeAbsorb g_spikeAbsorb;
+int g_spikeAbsorbMode = -1;
+bool g_bpPrevWaited = false;
+uint32_t g_spikeFeSeen = 0;
+bool SpikeAbsorbOn()
+{
+    if (g_spikeAbsorbMode < 0)
+    {
+        const char* e = getenv("MSC_SPIKE_ABSORB");
+        const int v = (e && *e) ? atoi(e) : 0;
+        g_spikeAbsorbMode = v > 0 ? v : 0;
+        if (g_spikeAbsorbMode > 0)
+        {
+            npfps::SpikeAbsorbConfig sc;
+            sc.on = true;
+            g_spikeAbsorb.Configure(sc);
+            fprintf(stderr, "[fps] spike-absorb on (MSC_SPIKE_ABSORB=%d, credit-only): +1 pending queue credit (2 -> 3) during isolated 60 Hz FE spikes (single-player live 60 Hz only; zero steady-state latency)\n", g_spikeAbsorbMode);
+        }
+    }
+    return g_spikeAbsorbMode > 0;
+}
+int32_t SpikeFeReadyUs(double fallbackBusyMs);
 }
 static bool BackPressureGate()
 {
     static const bool on = [] { const char* e = getenv("MSC_LAT_BP"); const bool v = !(e && *e && atoi(e) == 0); if (v) fprintf(stderr, "[fps] back-pressure on (MSC_LAT_BP=1): a picture starts, and the pad is read, only when at most 1 to 4 earlier pictures are unshown (found by the cadence), waiting at most 6 refreshes\n"); return v; }();
     if (!on || !NpLatHandedOverTag || !NpLatShownTag) return false;
-    if (&NpLanActive != 0 && NpLanActive()) return false;
+    // Wave 3 lockstep gate: close existing gap by checking BOTH NpLanActive() AND NpFpsNetOrRecorded().
+    const bool singlePlayerOnly = !((&NpLanActive != 0 && NpLanActive()) || NpFpsNetOrRecorded());
+    if (!singlePlayerOnly) { g_spikeAbsorb.Pause(); return false; }
     const int shownFor = NpFpsDisplayInterval();
-    if (shownFor <= 0 || g.paced || g.policy == kPolicyGame) { g_bpHaveEntry = false; return false; }
+    if (shownFor <= 0 || g.paced || g.policy == kPolicyGame) { g_bpHaveEntry = false; g_spikeAbsorb.Pause(); return false; }
     const int interval = shownFor == 2 ? HeldPeriod() : shownFor;   // wave 11: a held picture at the steady 3 has 3 refreshes of room
     npfps::BackPressure& bp = g_bp;   // (a 45 frame never comes here: F45Gate)
     const unsigned long now = VIGetRetraceCount();
@@ -1138,13 +1202,38 @@ static bool BackPressureGate()
     g_bpHaveEntry = true;
     bp.SetHeld(g_bpHeldNow);
     const uint64_t sent = NpLatHandedOverTag();
+    const uint64_t shown0 = NpLatShownTag();
     // the refreshes this picture can wait and still be finished in its period: the period less the thread's own busy time (the last frames' length less their waits) less 3 ms
     const double busyMs = g.lastInterval * 1000.0 - (double)g.waitNsPrev * 1e-6;
     if (busyMs > 0.0 && busyMs < 200.0) g_bpBusyMs += (busyMs - g_bpBusyMs) / 8.0;
+    // Wave 3 (MSC_SPIKE_ABSORB=2): +1 pending queue credit (2 -> 3) during isolated 60 Hz FE spikes (strictly singlePlayerOnly && interval == 1 && !bp.Held())
+    unsigned extraDepth = 0u;
+    if (SpikeAbsorbOn())
+    {
+        if (singlePlayerOnly && interval == 1 && !bp.Held() && shown0 > 0)
+        {
+            npfps::SpikePic sp;
+            const int64_t ns = NowNs();
+            sp.nowUs = ns > 0 ? static_cast<uint64_t>(ns / 1000) : 0ull;
+            sp.rhythm60 = true;
+            sp.late = haveGap && gap > 1u;
+            sp.overload = haveGap && gap >= 4u;
+            sp.censored = g_bpPrevWaited;
+            sp.readyUs = SpikeFeReadyUs(busyMs);
+            sp.pending = sent > shown0 ? static_cast<unsigned>(sent - shown0) : 0u;
+            g_spikeAbsorb.Observe(sp, bp.GateDepth());
+            extraDepth = g_spikeAbsorb.Allowance(sp.nowUs);
+        }
+        else
+        {
+            g_spikeAbsorb.Pause();
+        }
+    }
     static const bool sleepOff = [] { const char* e = getenv("MSC_LAT_BP_SLEEP"); return e && *e && atoi(e) > 0; }();   // lessons17 (default off): the pad late sleep that follows the gate comes out of the same room
     const unsigned slack = npfps::GateRoomRefreshes((double)interval * (1001.0 / 60.0), g_bpBusyMs, sleepOff ? g_padSleepUs : 0u, 3.0, 1001.0 / 60.0);
     unsigned waited = 0;
-    while (bp.Waits(sent, NpLatShownTag(), waited, slack)) { VIWaitForRetrace(); ++waited; }
+    while (bp.Waits(sent, NpLatShownTag(), waited, slack, extraDepth)) { VIWaitForRetrace(); ++waited; }
+    g_bpPrevWaited = waited > 0;
     if (bp.Held()) { ++g_bpHeldPics; if (waited) ++g_bpHeldWaited; }
     if (bp.ReleaseLeft()) { ++g_bpRelPics; if (waited) ++g_bpRelWaited; }
     bp.After(waited, static_cast<unsigned>(gap), haveGap, interval);
@@ -1153,6 +1242,12 @@ static bool BackPressureGate()
     if (g_bpFrames >= 1800) {
         fprintf(stderr, "[fps] back-pressure: depth now %u; %u of the last %u pictures waited before the pad (%u refreshes, at most %u in a row, %u at the cap); raised %u times, %u raises taken back (the GPU was the limit), %u descents; held scenes: %u pictures through the gate, %u waited (depth %u); release after a held scene: %u pictures, %u waited%s\n",
                 bp.Depth(), g_bpWaited, g_bpFrames, g_bpRefreshes, g_bpMaxWait, g_bpCapped, bp.Raises(), bp.Reverted(), bp.Descents(), g_bpHeldPics, g_bpHeldWaited, bp.GateDepthHeld(), g_bpRelPics, g_bpRelWaited, bp.Aside() ? ", standing aside (the display reports nothing)" : "");
+        if (SpikeAbsorbOn() && g_spikeAbsorb.GetStats().observed > 0) {
+            char sline[320];
+            npfps::SpikeAbsorb::FormatLine(sline, sizeof sline, g_spikeAbsorb.GetStats(), g_spikeAbsorb.Cfg());
+            fprintf(stderr, "%s\n", sline);
+            g_spikeAbsorb.ClearStats();
+        }
         g_bpFrames = g_bpWaited = g_bpRefreshes = g_bpMaxWait = g_bpCapped = 0;
     }
     return true;
@@ -1381,14 +1476,34 @@ bool LateCauseOn() { if (g_lcOn < 0) { const char* e = getenv("MSC_LATE_CAUSE");
 // held24: MSC_HELD_CADENCE's exit reads the lanes, so they are fed when the cadence is on even with MSC_LATE_CAUSE=0 (the lanes are not just for the [late] line any more)
 static bool HeldCadenceWanted() { const char* hc = getenv("MSC_HELD_CADENCE"); return hc && IEqual(hc, "auto"); }
 static bool CrowdGovOnLate() { const char* e = getenv("MSC_CROWD_GOV"); return e && *e && atoi(e) > 0; }   // crowd25: the governor reads the lanes
+static bool SpikeAbsorbWanted() { const char* e = getenv("MSC_SPIKE_ABSORB"); return e && *e && atoi(e) > 0; }
 extern "C" int NpLateCauseOn(void) { 
 #if NP_BP_BREAK == 12
     return LateCauseOn() ? 1 : 0;   // (host mutant: the lanes only for the [late] line)
 #else
-    return (LateCauseOn() || HeldCadenceWanted() || CrowdGovOnLate()) ? 1 : 0;
+    return (LateCauseOn() || HeldCadenceWanted() || CrowdGovOnLate() || SpikeAbsorbWanted()) ? 1 : 0;
 #endif
 }
 static double HeldLaneMaxMs() { double m = 0; for (int i = 0; i < 3; ++i) { const double v = g_lc.lane[i].Recent(); if (v > m) m = v; } return m; }
+namespace {
+int32_t SpikeFeReadyUs(double fallbackBusyMs)
+{
+    const uint32_t cnt = g_lc.lane[0].Count();
+    if (cnt != 0u)
+    {
+        if (cnt == g_spikeFeSeen) return -1;   // FE lane exists, no new sample yet (1-frame stagger): never mix Core 0 game time into FE usualUs_
+        g_spikeFeSeen = cnt;
+        const double fe = g_lc.lane[0].Last();
+        if (fe >= 0.0 && fe < 200.0) return static_cast<int32_t>(fe * 1000.0 + 0.5);
+        return -1;
+    }
+    if (fallbackBusyMs > 0.0 && fallbackBusyMs < 200.0)
+    {
+        return static_cast<int32_t>(fallbackBusyMs * 1000.0 + 0.5);
+    }
+    return -1;
+}
+}
 extern "C" void NpLateLaneNote(int lane, float ms) { if (lane >= 0 && lane < 3 && ms >= 0.0f && ms < 1000.0f) { g_lc.lane[lane].Note(ms); g_head.LaneNote(lane, ms); } }
 extern "C" int vgx_host_dq_window(int id, unsigned* n, float* meanMs, float* maxMs, unsigned* over8, unsigned* over33) __attribute__((weak));   // diag13 (vgx_host_vita.cpp, MSC_DQ_TIMING): the display queue call's window for the [late] line
 extern "C" int VgxLateCostTake(double* usPerPicture, unsigned long* reads) __attribute__((weak));   // vgx_draw.cpp: what the renderer's clock reads for the line cost
@@ -2100,7 +2215,9 @@ void NpFpsBeginFrame(float realSeconds, unsigned taskState)
         in.gameCore = 0;
         in.gpuMinMs = (&VgxGpuMinMs != 0) ? (double)VgxGpuMinMs() : 0.0;
         in.dynGrace = &VgxDynResGrace != 0 && VgxDynResGrace() != 0;
-        in.p98 = g45.p98 && g45.hold && taskState == (unsigned)kTaskGameplay && !(&NpLanActive != 0 && NpLanActive()) && !NpFpsNetOrRecorded();   // (LAN / online / recorded: the controller as before)
+        const bool spLive = taskState == (unsigned)kTaskGameplay && !(&NpLanActive != 0 && NpLanActive()) && !NpFpsNetOrRecorded();
+        in.p98 = g45.p98 && g45.hold && spLive;   // (LAN / online / recorded: the controller as before)
+        in.singlePlayer = spLive;                 // Wave 3 (MSC_LOCK60_DEADLINE_RET): strictly SP live gameplay only
         in.ladderRoom = &VgxDynResRoom != 0 && VgxDynResRoom() != 0;
         if (g45.hold)
         {   // hold60: the picture's measured work for the climb (the frame length less the counted waits, as [head]; the renderer's lanes by their means, when MSC_LATE_CAUSE feeds them)
@@ -2248,6 +2365,43 @@ void NpFpsBeginFrame(float realSeconds, unsigned taskState)
         // deeper in picture size to keep the 30 even; 30 = always 30 there (like a Mega Strike); auto = as in 1.1.
         in.sceneClass = (replayClass && g.replayMode != 2) ? 1 : 0;
         if (g.lock60) in.sceneClass = (taskState & kTaskGameplay) ? 0 : 1;   // LOCKED 60: a relief outside the match proper lasts until that scene ends (np_fps_ctl.h Lock60)
+        // PACE-6: debounce brief 1..4 frame live-play blips between two held scenes (e.g. goal -> celebration or pre-Mega Strike) under SMOOTH 60 hold60.
+        if (g.lock60 && g45.hold)
+        {
+            if (holdMega)
+            {
+                g.heldPlayRun = 0;
+            }
+            else if (megaEnded)
+            {
+                g.heldDebounceActive = false;
+                g.heldPlayRun = 0;
+            }
+            else if (in.sceneClass == 1)
+            {
+                g.heldDebounceActive = true;
+                g.heldDebounceScene = in.scene;
+                g.heldPlayRun = 0;
+            }
+            else if (g.heldDebounceActive && g.policy == npfps::kPolicy30)
+            {
+                if (++g.heldPlayRun < 5)
+                {
+                    in.sceneClass = 1;
+                    in.scene = g.heldDebounceScene;
+                }
+                else
+                {
+                    g.heldDebounceActive = false;
+                    g.heldPlayRun = 0;
+                }
+            }
+            else
+            {
+                g.heldDebounceActive = false;
+                g.heldPlayRun = 0;
+            }
+        }
         const bool holdReplay = replayClass && g.replayMode == 1;
         // wave 7 (MSC_CADENCE, np_fps_cadence.h): the scene class decides at its cut. Open play is never held by it; a replay and a cut-scene start held at a locked 30 unless the class
         // has earned 60 over visits; the cut back to open play puts the earlier policy back at once; a goal makes the controller wait for its cut.
@@ -2843,6 +2997,123 @@ npfps::SlipBudget g_slipBudget;
 // pacing12 (MSC_CLOCK=debt|slip, default debt; needs MSC_SLIP and MSC_SLIP_BUDGET_MS on, as the plan has them): the game clock of live play keeps a bounded DEBT instead of cutting a late frame's game time (np_game_clock.h)
 npfps::GameClock g_clock;
 int g_clockOn = -1;
+// Wave 3 (MSC_SIM_EXACT=0|1, code default 0): lightweight drift monitor + forward-runaway cap in SP gameplay.
+// Filters GameClock input BEFORE g_clock.Frame() so g_clock.debt_ and totalAdv_ never diverge, banks transient
+// lead-shift excess in carryMs (zero time lost across lead shifts), keeps a safe positive floor (>= 1 ms) so
+// frames never freeze to 0.0 ms, and stays 100% inert when NpLanActive() || NpFpsNetOrRecorded().
+struct SimExactState
+{
+    static constexpr double kStepMs = 20.0;
+    static constexpr double kRefreshMs = 1001.0 / 60.0;
+    static constexpr double kStallMs = 250.0;
+    static constexpr double kMinAdvMs = 1.0;
+    static constexpr double kMaxCarryMs = 100.0;
+    bool haveVc = false;
+    uint32_t lastVc = 0;
+    double retraceMs = 0.0;
+    double simAdvMs = 0.0;
+    double carryMs = 0.0;
+    double maxAheadMs = 0.0;
+    double maxBehindMs = 0.0;
+    double totalTrimmedMs = 0.0;
+    unsigned caps = 0;
+    unsigned frames = 0;
+
+    void Reset()
+    {
+        haveVc = false;
+        lastVc = 0;
+        retraceMs = 0.0;
+        simAdvMs = 0.0;
+        carryMs = 0.0;
+    }
+
+    double PrepareInput(double inMs, double realMs, double debtBefore, bool haveRetrace, uint32_t vc, bool* outStall)
+    {
+        bool stall = (realMs > kStallMs || inMs > kStallMs);
+        double deltaRetraceMs = 0.0;
+        if (haveRetrace)
+        {
+            if (!haveVc)
+            {
+                haveVc = true;
+                lastVc = vc;
+                if (!stall) deltaRetraceMs = realMs;
+            }
+            else
+            {
+                const uint32_t dVc = vc - lastVc;
+                lastVc = vc;
+                if (dVc > 15u || stall)
+                {
+                    stall = true;
+                }
+                else
+                {
+                    deltaRetraceMs = static_cast<double>(dVc) * kRefreshMs;
+                }
+            }
+        }
+        else if (!stall)
+        {
+            deltaRetraceMs = realMs;
+        }
+        if (outStall) *outStall = stall;
+        if (stall)
+        {
+            return inMs;
+        }
+
+        retraceMs += deltaRetraceMs;
+        const double wantTotal = (inMs > 0.0 ? inMs : 0.0) + carryMs;
+        double maxAllowedTotal = (retraceMs + kStepMs) - simAdvMs;
+        const double minFloor = wantTotal < kMinAdvMs ? wantTotal : kMinAdvMs;
+        if (maxAllowedTotal < minFloor) maxAllowedTotal = minFloor;
+
+        const double maxFeed = (maxAllowedTotal > debtBefore) ? (maxAllowedTotal - debtBefore) : minFloor;
+        const double prevCarry = carryMs;
+        double feedMs = wantTotal;
+        if (feedMs > maxFeed)
+        {
+            const double excess = feedMs - maxFeed;
+            feedMs = maxFeed;
+            carryMs = excess > kMaxCarryMs ? kMaxCarryMs : excess;
+            if (excess > prevCarry) totalTrimmedMs += (excess - prevCarry);
+            ++caps;
+        }
+        else
+        {
+            carryMs = 0.0;
+        }
+        return feedMs;
+    }
+
+    void RecordAdvance(double advMs, bool wasStall)
+    {
+        if (wasStall)
+        {
+            retraceMs += advMs;
+        }
+        simAdvMs += advMs;
+        ++frames;
+        const double drift = simAdvMs - retraceMs;
+        if (drift > maxAheadMs) maxAheadMs = drift;
+        if (-drift > maxBehindMs) maxBehindMs = -drift;
+    }
+};
+SimExactState g_simExact;
+int g_simExactOn = -1;
+bool SimExactOn()
+{
+    if (g_simExactOn < 0)
+    {
+        const char* e = getenv("MSC_SIM_EXACT");
+        g_simExactOn = (e && *e && atoi(e) != 0) ? 1 : 0;
+        if (g_simExactOn > 0)
+            fprintf(stderr, "[fps] sim-exact on (MSC_SIM_EXACT=1): caps GameClock forward advance in SP gameplay at cumulative retraceElapsed + 20 ms (1 step); normal debt catch-up preserved; inert in LAN/online/recorded\n");
+    }
+    return g_simExactOn > 0;
+}
 npsimpace::Model g_clockSim;   // pace18: the overlap's smoothed window / join overhead for the clock's cost of a picture
 double g_clockSeenMs = 33.4, g_clockPerPicMs = 11.0, g_clockStepMs = 8.0;   // (the pictures seen, the cost of a picture without its steps and of one step: moving averages; the r9g split as the start)
 bool g_clockWasOver = false;
@@ -2873,6 +3144,10 @@ void SlipLog(const char* what)
     if (g_clockOn > 0)
         fprintf(stderr, "[clock] match #%u %s: game clock %.2f %% of the frame time it was given (the ledger above counts the task-clamped time); debt now %.0f ms, shed %.0f ms, forgiven %.0f ms (%u stalls over 250 ms), overload entered %u times\n",
                 L.match, what, g_clock.TotalPercent(), g_clock.DebtMs(), g_clock.ShedMs(), g_clock.ForgivenMs(), g_clock.Stalls(), g_clock.OverloadEntries());
+    if (g_simExactOn > 0 && g_simExact.frames > 0)
+        fprintf(stderr, "[simexact] match #%u %s: sim %.1f ms vs retrace %.1f ms (drift %+.1f ms; max ahead %.1f ms, max behind %.1f ms); capped %u frames (%.1f ms trimmed)\n",
+                L.match, what, g_simExact.simAdvMs, g_simExact.retraceMs, g_simExact.simAdvMs - g_simExact.retraceMs,
+                g_simExact.maxAheadMs, g_simExact.maxBehindMs, g_simExact.caps, g_simExact.totalTrimmedMs);
 }
 }
 namespace {
@@ -2934,6 +3209,7 @@ void SlipFrame(float real, unsigned taskState)
     if (taskState != (unsigned)kTaskGameplay)
     {
         g_clock.Reset();   // (pacing12: nothing is owed across a pause, a replay or a load)
+        g_simExact.Reset();
         // outside play: nothing is slipped. A ledger with play in it ends two seconds after the match scenes are over (the front end, a load)
         if (!inMatchScene && L.frames >= 60 && ++L.outFrames >= 120)
         {
@@ -2947,7 +3223,7 @@ void SlipFrame(float real, unsigned taskState)
         return;
     }
     L.outFrames = 0;
-    if (&NpLanActive != 0 && NpLanActive()) return;
+    if (&NpLanActive != 0 && NpLanActive()) { g_simExact.Reset(); return; }
     const int interval = g.paced ? 2 : NpFpsDisplayInterval();   // (MSC_FPS_BETWEEN=pace: a frame under two refreshes is on time, as at 30)
     if (interval <= 0 || !(real > 0.0f)) return;
     const float use = g_smBasis >= 0.0 ? (float)g_smBasis : real;   // (wave 9 MSC_SMOOTH_CLOCK: the picture's show-to-show time)
@@ -2978,8 +3254,34 @@ void SlipFrame(float real, unsigned taskState)
         unsigned cap = npfps::CapSteps(cc, target, g_clockSeenMs, g_clockPerPicMs, g_clockStepMs);
         const double debtBefore = g_clock.DebtMs();
         if (g45.spread && g45.live60 && g_smBasis >= 0.0) cap = npfps::Spread60Cap(cap, debtBefore, cc, g45.spreadCapMs);   // hold60b: at the 60 tier the catch-up is spread, one step a picture
-        const double advMs = g_clock.Frame((double)use * 1000.0, cap);   // (the costs above keep the frame's own time)
-        if (cap == 1u && g45.spread && g45.live60 && (double)use * 1000.0 + debtBefore > cc.stepMs + 1e-6) { ++g45.spreadPics; if (debtBefore <= 0.0) ++g45.spreadFrom; }
+        double feedMs = (double)use * 1000.0;
+        const bool simExactActive = SimExactOn() && !(&NpLanActive != 0 && NpLanActive()) && !NpFpsNetOrRecorded();
+        bool simExactStall = false;
+        // Wave 3 (MSC_SIM_EXACT=1): filter input BEFORE g_clock.Frame() so debt/totalAdv stay consistent,
+        // transient lead shifts carry cleanly (0 time lost), positive advance never freezes to 0.0 ms, and signed vcount is guarded.
+        if (simExactActive)
+        {
+            uint32_t vc = 0;
+            bool haveVc = false;
+            if (&sceDisplayGetVcount != 0)
+            {
+                const int rc = sceDisplayGetVcount();
+                if (rc >= 0) { vc = static_cast<uint32_t>(rc); haveVc = true; }
+            }
+            if (!haveVc && &NpVI_GetRetraceCount != 0) { vc = NpVI_GetRetraceCount(); haveVc = true; }
+            if (!haveVc && &VIGetRetraceCount != 0) { vc = static_cast<uint32_t>(VIGetRetraceCount()); haveVc = true; }
+            feedMs = g_simExact.PrepareInput(feedMs, realMs, debtBefore, haveVc, vc, &simExactStall);
+        }
+        else
+        {
+            g_simExact.Reset();
+        }
+        const double advMs = g_clock.Frame(feedMs, cap);   // (the costs above keep the frame's own time)
+        if (simExactActive)
+        {
+            g_simExact.RecordAdvance(advMs, simExactStall);
+        }
+        if (cap == 1u && g45.spread && g45.live60 && feedMs + debtBefore > cc.stepMs + 1e-6) { ++g45.spreadPics; if (debtBefore <= 0.0) ++g45.spreadFrom; }
         adv = (float)(advMs * 0.001);
         // (the tasks clamp their own delta at dt: the fraction is taken against that)
         ++g_clockFrames;
@@ -3028,6 +3330,14 @@ void SlipFrame(float real, unsigned taskState)
 }
 } // namespace
 extern "C" int NpFpsGameOverload(void) { return g_clockOn > 0 && g_clock.Overload() ? 1 : 0; }   // pacing12: the game clock could not run real time over the last second (np_game_clock.h)
+extern "C" void NpFpsSimExactStats(double* simAdvMs, double* retraceMs, double* maxAheadMs, double* maxBehindMs, unsigned* caps)
+{
+    if (simAdvMs) *simAdvMs = g_simExact.simAdvMs;
+    if (retraceMs) *retraceMs = g_simExact.retraceMs;
+    if (maxAheadMs) *maxAheadMs = g_simExact.maxAheadMs;
+    if (maxBehindMs) *maxBehindMs = g_simExact.maxBehindMs;
+    if (caps) *caps = g_simExact.caps;
+}
 namespace {
 // pacing13: the pair controller (np_pair_rate.h). Off unless MSC_PAIR_RATE=1; a seam for the renderer (bg30 reports each picture, hold11 says whether the background has room).
 npfps::PairRate g_pair;

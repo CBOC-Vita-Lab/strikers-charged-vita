@@ -1,5 +1,5 @@
 {
- "date": "2026-12-14",
+ "date": "2026-12-21",
  "scope": "Current source tree (native/, renderer/, dependencies/); packaged runtime provenance is recorded separately in docs/RELEASE.json",
  "files": [
   {
@@ -8,23 +8,19 @@
   },
   {
    "path": "dependencies/Makefile.vitadeps",
-   "sha256": "77f9133cd92bd285b5700745630fad695e00c5306dce8043756c0bee3373af86"
+   "sha256": "d68083daa83662392efbd2dec0eb7aaad4788aed987321e4fcceed5bbbe188a2"
   },
   {
    "path": "dependencies/lock.json",
-   "sha256": "3a74512bb86b435dd86495b1609905e50885c4f83d6787aeb816c6905ec51f57"
+   "sha256": "7db7fa5fb939a27039ce3db09a7b1da672187017cf48803042a1830e93729be0"
   },
   {
    "path": "dependencies/mbedtls/np_user_config.h",
    "sha256": "50826fc20d343d7a24f735676801f173dc7b19f2c6601894697bdcc9a38b5de8"
   },
   {
-   "path": "dependencies/mbedtls/patches/0001-tls13-transform-cleanup.patch",
-   "sha256": "abcaef4e9cb3a4079f3765f5374788fcb5a4b482133890e6a6a9c900cb89fe71"
-  },
-  {
    "path": "dependencies/mbedtls/patches/README.md",
-   "sha256": "653d697b3e884991f3891ff9ac8730a4e8925531e56ddc013ab6db65cb4cef91"
+   "sha256": "125e239cda79971ce4f927a383bf77194164f1e459dab31390f4dddecd962816"
   },
   {
    "path": "dependencies/vitaGL/source/blending.c",
@@ -32,11 +28,11 @@
   },
   {
    "path": "dependencies/vitaGL/source/buffers.c",
-   "sha256": "72e0ccae6606eb97825b4c6f585e72897122a1be30d87d581318baebe1bed0b6"
+   "sha256": "cb4efb818535ad4fd41b11f70fb0ceba01c5b778dab1860947b1b7bbaa1eb872"
   },
   {
    "path": "dependencies/vitaGL/source/custom_shaders.c",
-   "sha256": "80153eff61212fc7bde3da6da2cfc3baf026883cdb3d29cb33e1150f5181f169"
+   "sha256": "722507f531b436eada64207d69188ff86ac3722b865955bcbe01d220f645668b"
   },
   {
    "path": "dependencies/vitaGL/source/debug.c",
@@ -56,11 +52,11 @@
   },
   {
    "path": "dependencies/vitaGL/source/ffp.c",
-   "sha256": "d44dd310f1cf019866ce401184cb0e7bc5f72b847808cd48d00debfea1105d56"
+   "sha256": "9c91774e1350b07ed8ee98bc44c954a4718862446a301fa7d9684814e77d74a4"
   },
   {
    "path": "dependencies/vitaGL/source/framebuffers.c",
-   "sha256": "66e646cfb7434bf53d71dd6f23e3a2a58db2c925f9698fab4a3de9fb9fd77754"
+   "sha256": "ebc446fb6fbd7baf077c6ca8224380dc17405648d8c390c867055c96e8defb9a"
   },
   {
    "path": "dependencies/vitaGL/source/get_info.c",
@@ -68,7 +64,7 @@
   },
   {
    "path": "dependencies/vitaGL/source/gxm.c",
-   "sha256": "9face7ede4047e7a98346e9c27076eaa924b8760b6c000070d609c39df456463"
+   "sha256": "dbd8eb6b25879d76d50a66fa3d2247e30632607b0e25a7191790eee6277788da"
   },
   {
    "path": "dependencies/vitaGL/source/lookup.c",
@@ -84,7 +80,7 @@
   },
   {
    "path": "dependencies/vitaGL/source/rt.c",
-   "sha256": "86f7eb3f4e7048dda91ae590c612d4c7c8d06916cb3564ec1dd01e957a08ca09"
+   "sha256": "41bd40f268533700c398040f682fe91916014a16adc09f791227374b75a86e94"
   },
   {
    "path": "dependencies/vitaGL/source/rt_kinds.h",
@@ -136,7 +132,7 @@
   },
   {
    "path": "dependencies/vitaGL/source/shared.h",
-   "sha256": "a3128bc1217251090d9bc12f8bb5ce61c529baf98eb1c6fcc4ebde7610cb4fe3"
+   "sha256": "0ac9d3dae3b9aba2de160466aab8fcda48fbca249e40d043c565a6e6f5f60b94"
   },
   {
    "path": "dependencies/vitaGL/source/splashscreen.c",
@@ -144,7 +140,7 @@
   },
   {
    "path": "dependencies/vitaGL/source/tests.c",
-   "sha256": "a20064ca9fd7ef46cffd55d27562c83ccfb103bd9386525002fc314dd6ecf290"
+   "sha256": "acd41d61f2f1a4fd92f8563e613da4140d1f0a08cc3ff9b126b7a1bc39b40780"
   },
   {
    "path": "dependencies/vitaGL/source/texture_callbacks.c",
@@ -156,7 +152,7 @@
   },
   {
    "path": "dependencies/vitaGL/source/textures.c",
-   "sha256": "6bdf2f03613902978a8fac1a7b2833609e952a33d10296b3789358f2b49dad38"
+   "sha256": "8ae389e099676abebf6e4ca22e338411dc0147a2a6f5f6ce664609f27d7c1b30"
   },
   {
    "path": "dependencies/vitaGL/source/utils/atitc_utils.c",
@@ -200,7 +196,7 @@
   },
   {
    "path": "dependencies/vitaGL/source/utils/gc_recovery.h",
-   "sha256": "9bc3a5fa9557eeaef19c9fced3e7b004b4b8b6264a5bb47d75918c1957df96a9"
+   "sha256": "7171c1f5c50cdf020158fd64825f332dc2cfb52fc38bec8742b5721836dfb06f"
   },
   {
    "path": "dependencies/vitaGL/source/utils/gc_retry.h",
@@ -220,23 +216,23 @@
   },
   {
    "path": "dependencies/vitaGL/source/utils/gpu_utils.c",
-   "sha256": "e0c2eccd38073635baa4708532c2d90953ed26082a1933571f9eb912be042863"
+   "sha256": "38ad1e1f8433ff44022bef7ea17f9139014fab291aa9ef63900bf0fa6980fbda"
   },
   {
    "path": "dependencies/vitaGL/source/utils/gpu_utils.h",
-   "sha256": "5cfbf27a959f865c963a862fe26bc741c992a8c1ef6d07445da790f3fa9cefcd"
+   "sha256": "0e3a4632a1efe4a2533c9778129afe4730e9ee35b860075008adad7be6ae77a0"
   },
   {
    "path": "dependencies/vitaGL/source/utils/gxm_cache.h",
-   "sha256": "d2b1e9b5b1fe886f76446383202ad1e33917959405fe0a90b7a28a27410537d4"
+   "sha256": "f7bee9cfe6e8cd32f95325fc6ef094b54c149dc92488be4c14f673e2fee95042"
   },
   {
    "path": "dependencies/vitaGL/source/utils/gxm_utils.c",
-   "sha256": "d8eef350aa46b263dcb4264d15bcfdc86f2fe1ea8e66948d091064342f89cea4"
+   "sha256": "f787dda06e95eb1a4cdf64cee061b4da08a2c21e753f89dd4700fab2fcf76d6e"
   },
   {
    "path": "dependencies/vitaGL/source/utils/gxm_utils.h",
-   "sha256": "ea6c527831f1d0a701003f4970b7299b995eeffe714872b64945bd87be8dc8c0"
+   "sha256": "4cd43ffa9b65df9cb1228795cdb478a3a84095c8425dd9280fc42afe8e0d20c3"
   },
   {
    "path": "dependencies/vitaGL/source/utils/math_utils.h",
@@ -244,11 +240,11 @@
   },
   {
    "path": "dependencies/vitaGL/source/utils/mem_utils.c",
-   "sha256": "0416a4209ea8cd06b9f8a490215d2bf67d0816d2d426a731712ef2b95cc34328"
+   "sha256": "c75b3e5690ee3c2c7c88ad04806521bb4a484d93a41fa1f75adb4b494f131792"
   },
   {
    "path": "dependencies/vitaGL/source/utils/mem_utils.h",
-   "sha256": "70a22616691eea1abf0ca4c4ecd4cca3bfa71f8a7cf874f79708f6938016bcb8"
+   "sha256": "d50c19ac46896d033c22e467ef70cef2ccb371041d9e194e74bcebbc01403d66"
   },
   {
    "path": "dependencies/vitaGL/source/utils/preprocessor/const.h",
@@ -300,7 +296,7 @@
   },
   {
    "path": "dependencies/vitaGL/source/utils/wrcopy.c",
-   "sha256": "dfdd55c122521d31cb5f10d585d762fd09b5660442660ce61f3546b914078dcb"
+   "sha256": "53a08e27be9c1d410cbc874dfabf98f982aee74b704273d350a461c6e3794fea"
   },
   {
    "path": "dependencies/vitaGL/source/utils/wrcopy.h",
@@ -312,19 +308,19 @@
   },
   {
    "path": "dependencies/vitaGL/source/vgl.c",
-   "sha256": "daac5ff2842543052ba079940b8b94599dacad136b83b6cf67cd8852446de039"
+   "sha256": "56e4fdfc96b41bde656593fa69246a46bde14ca1e80837a0d881ef9482e4ee25"
   },
   {
    "path": "dependencies/vitaGL/source/vitaGL.h",
-   "sha256": "897385762a99c9918bfd47369d6fce88328654020344f6e28982206e74c5cb70"
+   "sha256": "943c3d7fdcd144c17e20b0b14f45c07178d9cf4fb13b8c605eea550f81fc72a4"
   },
   {
    "path": "native/.gitignore",
-   "sha256": "2c102e5558ed9a2041f6f83f317223f9ec39368196a615023145a3aa83f96b14"
+   "sha256": "2f8dbd186f4d0d2c12c54fd54a1b11c52b64fff220409d5bec00653547a19f49"
   },
   {
    "path": "native/Makefile",
-   "sha256": "5a7706441d97d6add6749d39bcc1fc49aecba342b87286ea935d681be02235db"
+   "sha256": "a9e857b576dc8884dd7d8864b5e50c551248383a0349e5e64a45b2cac38250e5"
   },
   {
    "path": "native/docs/sdk-symbols.tsv",
@@ -6387,18 +6383,6 @@
    "sha256": "34d859191ae1b1f9c36f67cdea82c03d130cf9b01bac945e770173e8008637c0"
   },
   {
-   "path": "native/np_dwc_match.d",
-   "sha256": "1ae9205eacdd9cade79d2afe893c0b91cfc63e21948b4a4a0fa71c333df4498c"
-  },
-  {
-   "path": "native/np_dwc_rank.d",
-   "sha256": "cb5f49776b3d8487ee7c132100528236f477ae87d719df49e0f2318d45efdb51"
-  },
-  {
-   "path": "native/np_online_queue.d",
-   "sha256": "c0c5d8198615a3b3ae35bae7ccf36ff35fd14db18b07f657f50fcee825bbbc1a"
-  },
-  {
    "path": "native/patches/assets/0001-nlFile-load-hook.patch",
    "sha256": "9bc10ebe60827164739d8bf0f735c3d91888871739942134922acfa0ecc6ec7b"
   },
@@ -6764,7 +6748,7 @@
   },
   {
    "path": "native/platform/compat/np_disc_error.cpp",
-   "sha256": "81930e0cc0f8f96dfc812fdd13cfec6a5820d57987b100a47a192e80ae30efd3"
+   "sha256": "a3be4fac63ebb41025cb2c10d96f80f81b1a3dd8868cbdd79249a157d76207a0"
   },
   {
    "path": "native/platform/compat/np_fatal.cpp",
@@ -6772,7 +6756,7 @@
   },
   {
    "path": "native/platform/compat/np_fps.cpp",
-   "sha256": "bc882a24dd00c76f173f46d998b63390660ca0531bcdd6ea2ecaace767e80f84"
+   "sha256": "0bfec8adfd4e181540c76fc630b08553b5d4bbfa3832e6a85dcd5ef18b04722e"
   },
   {
    "path": "native/platform/compat/np_fps45.h",
@@ -6784,7 +6768,7 @@
   },
   {
    "path": "native/platform/compat/np_fps_bp.h",
-   "sha256": "9d2ec2579cfb5156bef239202c7b549cceb28b66d6e167c4375124e4d29e832b"
+   "sha256": "9cbaa1416cd39daf594fd7d73490fa7d0b2517b3018ce3794ce9d3bd9e00cad6"
   },
   {
    "path": "native/platform/compat/np_fps_cad3.h",
@@ -6796,7 +6780,7 @@
   },
   {
    "path": "native/platform/compat/np_fps_ctl.h",
-   "sha256": "21ef368700da084745c9a4687a361ac3847280882b694fd8ac1b5f9d496e2178"
+   "sha256": "0aba96d4b9bf7128bb33823dce741e5b1e0e4df4fb8612d57aedf3c41b30852d"
   },
   {
    "path": "native/platform/compat/np_fps_fif.h",
@@ -6880,7 +6864,7 @@
   },
   {
    "path": "native/platform/compat/np_sdk_boot.cpp",
-   "sha256": "72441ef5bc66a77868b11cd8058148ee8e8c4f803ab6f2955e361d7cbddd7b69"
+   "sha256": "af967b8862bc5ad6685d57d9e0a1c5ece945d17266978e4d74fbae4f305adaea"
   },
   {
    "path": "native/platform/compat/np_settings_describe.cpp",
@@ -6907,6 +6891,10 @@
    "sha256": "90a6d85f78e433b019d9b19e06f176eff5ffb64bdec33c7289ee4b993134d2a3"
   },
   {
+   "path": "native/platform/compat/np_spike_absorb.h",
+   "sha256": "121b77f9814ae0e7639abe7d477d788da52e909b46310012def4d83002fe9225"
+  },
+  {
    "path": "native/platform/compat/np_touchdiag.cpp",
    "sha256": "d5d9b5d2087cb4083fa244d9325e3a1f2945f9e12a2ff1cd38f728ad06453b4c"
   },
@@ -6920,7 +6908,7 @@
   },
   {
    "path": "native/platform/gx/Makefile",
-   "sha256": "e30539e0666dbccd7c866611928e29b3ad8d67f27e17c14171f9c5e68994f0e4"
+   "sha256": "2d5b1dcc3e94821572dec523eeb78049b5e227298ba033357f20d33080a01067"
   },
   {
    "path": "native/platform/gx/gx.mk",
@@ -7060,7 +7048,7 @@
   },
   {
    "path": "native/platform/harness/src/np_harness.cpp",
-   "sha256": "449f15b47df5467f38b9ddbd24fdf71a4e7665b8250e00171822c04ff38fc10e"
+   "sha256": "acdec6efd100ca8c39c81b4b840911427aa2794fae4ca3f8fed3806395fd755b"
   },
   {
    "path": "native/platform/harness/src/np_harness_game.cpp",
@@ -7140,7 +7128,7 @@
   },
   {
    "path": "native/platform/sdk/dwc/np_dwc_friend.cpp",
-   "sha256": "b4c1893c48c259fb4c43602fb7da0ac7dd65fa9bae6db2b1fc2ad8e6f42f1f6e"
+   "sha256": "9a1dbca5858183c11e23390b96198613d005bdcc1a12b9de9354b1925380d88b"
   },
   {
    "path": "native/platform/sdk/dwc/np_dwc_login.cpp",
@@ -7148,11 +7136,11 @@
   },
   {
    "path": "native/platform/sdk/dwc/np_dwc_match.cpp",
-   "sha256": "28f6a6b24d9ba9ebc8fb117625002fd2ae5f5f54b4a1a623e164cf46a958d62f"
+   "sha256": "fd9f127624daad20d67f5573abd3da3943232e1a86e103e938f9e6c3694be886"
   },
   {
    "path": "native/platform/sdk/dwc/np_dwc_rank.cpp",
-   "sha256": "ed04f7550da1380b0d39712ccae03cd0f85c21e362091f80875075536d6ff096"
+   "sha256": "2b761261b2e94fb41292a062b370f9756319756b51264ebd5fde97df09adb33f"
   },
   {
    "path": "native/platform/sdk/dwc/np_friends_policy.h",
@@ -7168,7 +7156,7 @@
   },
   {
    "path": "native/platform/sdk/dwc/np_online_api.h",
-   "sha256": "e377afaa83f737a7231b72c13c2adc5f2607e714c118c215c7eab6ec74ed37fd"
+   "sha256": "bcae425c2299e48f603909cd4ae57758f4b0680c2abf2a61a59126df0913945f"
   },
   {
    "path": "native/platform/sdk/dwc/np_online_fake.cpp",
@@ -7192,7 +7180,7 @@
   },
   {
    "path": "native/platform/sdk/dwc/np_online_http.cpp",
-   "sha256": "e033230fee9faa76f307321534c19d16055d94ac28d0550fffda33b566a0717a"
+   "sha256": "b110cfc7c8b729a1b3903401a9f1b1111c519ca5b35a9a9ac941b636e02e2869"
   },
   {
    "path": "native/platform/sdk/dwc/np_online_http.h",
@@ -7268,11 +7256,11 @@
   },
   {
    "path": "native/platform/sdk/include/np/np_text_strings.tsv",
-   "sha256": "9de7793440f83e4b61476ea718708f55941990a408deebce8682bdd58ad0043c"
+   "sha256": "b60620dd57a21d25cd1fb7ee0f304df4b41e7aa86e470eae4784891fb58b4339"
   },
   {
    "path": "native/platform/sdk/include/np/np_text_table.h",
-   "sha256": "3f6e184bd1403abb834e615e9c4e1d68950f94b89777e12ccde60c7e3dc8716c"
+   "sha256": "cd57ae58b4980ae0a0259a52c69077821d0ac137420cb2e3961b362792d3f15d"
   },
   {
    "path": "native/platform/sdk/input/np_art.cpp",
@@ -7292,7 +7280,7 @@
   },
   {
    "path": "native/platform/sdk/input/np_controls.h",
-   "sha256": "9a1cb7ba5c4e1ff691176315706e1307dae189cf040afb72048e4b4ce8f95239"
+   "sha256": "1cb7fc85f3041e92f19131b689c803714ed08068f03ee6c8bdfbd74c764ebb81"
   },
   {
    "path": "native/platform/sdk/input/np_ctl_font.h",
@@ -7360,11 +7348,11 @@
   },
   {
    "path": "native/platform/sdk/net/np_https.cpp",
-   "sha256": "98599a0028176a662ebfd54e1bb9b7c942767ea85334ce8f24e0d63fba4f19d9"
+   "sha256": "a9ff8b71e8c3c7e7d56d6d544fa9bbcf298b6c23c40457effde0410ba342bef3"
   },
   {
    "path": "native/platform/sdk/net/np_https.h",
-   "sha256": "366489d6e93915fb06da87a34415502dd4d94de36f33c05da404eb11280bff33"
+   "sha256": "a41835516d81c1008c0823d7c50a515abad4ec56c694c55d2540dc5453a499fe"
   },
   {
    "path": "native/platform/sdk/net/np_https_roots.h",
@@ -7376,7 +7364,7 @@
   },
   {
    "path": "native/platform/sdk/net/np_https_sys.cpp",
-   "sha256": "3030df147fb0ee2ebf2313dfde360e1ee4e01c79be84a36ebaef68d421e434bd"
+   "sha256": "5c287ca7ab66789483fb8eee41f4e4ca111906fe8ba6aebef2a0e9d713b29588"
   },
   {
    "path": "native/platform/sdk/net/np_https_sys.h",
@@ -7428,7 +7416,7 @@
   },
   {
    "path": "native/platform/sdk/net/np_menu_flow.cpp",
-   "sha256": "e598f093a84ddda50efa0234759d39319aa35ae615c8f3d70f097175bd2fbaf3"
+   "sha256": "588f3f365f7c715fbbd2b3fd6ba7784e97ecb10fc77c5ffc4142916776200cd6"
   },
   {
    "path": "native/platform/sdk/net/np_menu_flow.h",
@@ -7468,11 +7456,11 @@
   },
   {
    "path": "native/platform/sdk/net/np_native_settings.cpp",
-   "sha256": "96d9bdaf6fb545186fc18aa95c70f126d3943db0186ad91ef95ea940a482da19"
+   "sha256": "c8b5d2d4f4a594109967dbe54321d795f93337984cc63aae3d8c519c910afe9e"
   },
   {
    "path": "native/platform/sdk/net/np_native_settings.h",
-   "sha256": "b633ab84998df3fb9c1207fd3ea345e1d33eddecaca5be1caa1074111e3155ec"
+   "sha256": "2d49dea35d8eca628b8757a3dece8dc500dc08ae286ee698f2820c730e48fb2f"
   },
   {
    "path": "native/platform/sdk/net/np_native_settings_host.cpp",
@@ -7508,7 +7496,7 @@
   },
   {
    "path": "native/platform/sdk/net/online/np_app_version.h",
-   "sha256": "88b6fc2ab033428dd1ba64ccc8f3512a6f5d2da7333a2df06a9bea82200f1de4"
+   "sha256": "33832bf82d4e9b09ea781cf7dedb4b4b717ae7be3bf92078318877ac33ce3771"
   },
   {
    "path": "native/platform/sdk/net/online/np_crypto.cpp",
@@ -7560,11 +7548,11 @@
   },
   {
    "path": "native/platform/sdk/net/online/np_online.cpp",
-   "sha256": "0bd5f281d2dc694c112028eb68800681e8e709bb54457318ebd6bf639b6f4d1d"
+   "sha256": "7cbc5d8d5c552a71ea25ec255ba769b828720527e98a21e630430d27e35c52f0"
   },
   {
    "path": "native/platform/sdk/net/online/np_online.h",
-   "sha256": "b3cba248378b5550e26cf83d00f5e285822683edf60f895bdfee4f65acedbf2f"
+   "sha256": "5161fcd087d5d2e249e6881eae041d9ac3ef5126ff9172e75d305f3163545923"
   },
   {
    "path": "native/platform/sdk/net/online/np_online_api.h",
@@ -7604,7 +7592,7 @@
   },
   {
    "path": "native/platform/sdk/net/online/np_signal_http.cpp",
-   "sha256": "0f35e07e1022bd1d4c1ef3c2abc0e27a0c9934fd4a158e3cd7a901bddea52235"
+   "sha256": "2043a7626736c3f86c46d97be9ad536b952082d5a6f68b4271b908bad27efebb"
   },
   {
    "path": "native/platform/sdk/net/online/np_signal_http.h",
@@ -7624,7 +7612,7 @@
   },
   {
    "path": "native/platform/sdk/net/online/np_turn.cpp",
-   "sha256": "d6d5faa84322523054e0dc16d10429e197928521ae5f0d8e9f65d32824d457dc"
+   "sha256": "8c2721c2e84efa8f4000d28f147f9c855c5580ed5623e738c700bae8c0facab0"
   },
   {
    "path": "native/platform/sdk/net/online/np_turn.h",
@@ -7636,7 +7624,7 @@
   },
   {
    "path": "native/platform/sdk/net/online/np_udp_vita.cpp",
-   "sha256": "4dbf7796c4cb43d7358a82296685a48f36df8c8ea2845f8cc22a3fd2032ca42e"
+   "sha256": "f2f3c6f1de5a953fbd4dbd61a1ce793e1efdaff63838fe77867673f1399fb581"
   },
   {
    "path": "native/platform/sdk/net/online/third_party/monocypher/LICENCE.md",
@@ -7652,11 +7640,11 @@
   },
   {
    "path": "native/platform/sdk/net/so_net.cpp",
-   "sha256": "6c7417394b19d3658f02508d8da1aa5ba6b1555882ea7cc4547b85afd9541eba"
+   "sha256": "e4be7671463f2cb6c2f79c30bb5ecdfa61374fa67eefa81ed0dc8db0292d73bc"
   },
   {
    "path": "native/platform/sdk/net/vlink.cpp",
-   "sha256": "96878bdf2f7d14dc7fc5df3925d7266218c20e5a83cbee5a83a18a4cf46f4470"
+   "sha256": "4e13cbd5f31fd990af0b0b6ca7c743a4b85e74b3ac4e0d95e3e22542b74a2f8f"
   },
   {
    "path": "native/platform/sdk/net/vlink.h",
@@ -7788,7 +7776,7 @@
   },
   {
    "path": "native/platform/sdk/src/ax/ax_dsp_coef.c",
-   "sha256": "8a94d0a891e06c0487ef635802921e6aac8e8a6e93f093ce49912993a6a946b0"
+   "sha256": "85ecb22aca77fe3e64475d6d7e2d685c2c656014202409e11ca983c5fdeb6d7a"
   },
   {
    "path": "native/platform/sdk/src/ax/ax_internal.h",
@@ -7832,7 +7820,7 @@
   },
   {
    "path": "native/platform/sdk/src/dvd_native.cpp",
-   "sha256": "57a6d260abc5e8efb431f3bf16e06e0c0541190e8641cf9dd644441bafe68848"
+   "sha256": "9886a4241ce58b0a02080b5974417aa0c9b5ed4243f861243629d911b83a2062"
   },
   {
    "path": "native/platform/sdk/src/fmt_endian.c",
@@ -7872,7 +7860,7 @@
   },
   {
    "path": "native/platform/sdk/src/os_core.cpp",
-   "sha256": "ffe10b81b3ab61d75ec633af0110310b9cd45cb4c1fa53ad623a0da90881c7a8"
+   "sha256": "2bfea6d6d0eb68fb82425113370debfe9d43477e6b6f7724dc77c98a1d40ad5f"
   },
   {
    "path": "native/platform/sdk/src/os_interrupt.cpp",
@@ -7916,7 +7904,7 @@
   },
   {
    "path": "native/platform/sdk/src/thp_native.cpp",
-   "sha256": "eeb2b83032295aadc73f525115eb44ddc63affbbcf697bbda8a8ca3a688f95ae"
+   "sha256": "eb7e069a2182c856a07eb0709282f045451ef2b3c7eafe038ea6ef1521bd7095"
   },
   {
    "path": "native/platform/sdk/src/thp_pacing.h",
@@ -8092,7 +8080,7 @@
   },
   {
    "path": "native/platform/sdk/tests/test_mpbeta.cpp",
-   "sha256": "6949caab01436ece48bcad4ecf713590d40b0de2d50df7f515218563dacef7f1"
+   "sha256": "10ad46ba55cf658a2def348d076da3c0b363cc45c86ed4674f06401b55640670"
   },
   {
    "path": "native/platform/sdk/tests/test_mpdiag.cpp",
@@ -8216,7 +8204,7 @@
   },
   {
    "path": "native/platform/vita/Makefile.vpk",
-   "sha256": "157013de0fc719ec01a9c9655bc2586b1e9239045f440db74e7d36862c3ed3ad"
+   "sha256": "a3081410f664cee6d6cc36047e4e614d89fef1fa72f5cdf1f4b5e92eb08885ab"
   },
   {
    "path": "native/platform/vita/include/np_boot_io.h",
@@ -8535,16 +8523,20 @@
    "sha256": "ce0cf3166eb5e177a1147ac0e00bbaa4316a9f9eb03e5f77c5634618f120221d"
   },
   {
+   "path": "native/platform/vita/src/kubridge_guard.cpp",
+   "sha256": "dabbf2e4a0de07d097d4a55a71bf324f4d0640100c83425e7fc0b5fcfcbc9d6b"
+  },
+  {
    "path": "native/platform/vita/src/np_brand_art.cpp",
-   "sha256": "b672f08aaabde872b3d173a2ed142f99e8362e84a142ee2f4193a01bbd161beb"
+   "sha256": "01c06bc98aaeeaa90a25538351b73f3ac3e87c760c92d841606962688561d005"
   },
   {
    "path": "native/platform/vita/src/np_brand_art.h",
-   "sha256": "d77d5270cadc2d1addce79162bb7edd9d73bf26b0761a939ab585309c4c6b0d3"
+   "sha256": "1bb2dbdb9346bebc4afdb318bdb55db4bdb47a7ad0a6b28fcb435ee47481f260"
   },
   {
    "path": "native/platform/vita/src/np_build_identity.h",
-   "sha256": "73a1d8c3b27d22540791272d2ae4050348eee63c5f229400226dbcb5315045eb"
+   "sha256": "829bce82203f32a4d43c2e643ded0f257b3a204961e93e7ea967d3cdbe962ad4"
   },
   {
    "path": "native/platform/vita/src/np_change_guard.cpp",
@@ -8576,11 +8568,11 @@
   },
   {
    "path": "native/platform/vita/src/np_fps_probe.cpp",
-   "sha256": "ef75c7326609cc1b42898ac372394652fab7112e1b4e00fedc003cccd2f85aa4"
+   "sha256": "65c15cc5a163a4ac381a8515b909da0bcca67fbbc99a5311f04aff991e2c7fb2"
   },
   {
    "path": "native/platform/vita/src/np_framesend.cpp",
-   "sha256": "f73adb505cd0632d8fc98e0ae667836f9983c95bbbea96f4a83005f9b6bd6f49"
+   "sha256": "5962c1d7e9edd16e2c157bdba6a0eb974aa358212b591b7e4fdd4db2122f1d91"
   },
   {
    "path": "native/platform/vita/src/np_freeze_button.h",
@@ -8596,7 +8588,7 @@
   },
   {
    "path": "native/platform/vita/src/np_launch_guard.h",
-   "sha256": "dcef535f0befe834b6123bc245b8c1d2152d362bb7bc6bd6adb490c1874d3636"
+   "sha256": "6bf2406fc1f7dc2ea14771da736f0d0df1098219d5bf022c64c2d6c1852b173c"
   },
   {
    "path": "native/platform/vita/src/np_log_stdio.h",
@@ -8620,7 +8612,7 @@
   },
   {
    "path": "native/platform/vita/src/np_settings.cpp",
-   "sha256": "a4aaaf2436bd2e061caae3c4749c42e4db214d589165e251dd5db2a898d1f4ea"
+   "sha256": "03ad2cf948388304d7550c02686d1dc72173e221615059750bf046bc498adc70"
   },
   {
    "path": "native/platform/vita/src/np_settings.h",
@@ -8644,7 +8636,7 @@
   },
   {
    "path": "native/platform/vita/src/np_startup_check.cpp",
-   "sha256": "a25063fda1b07dc0e6ddb848b75c154132ae32c842b963ed3007e5b51280bf90"
+   "sha256": "c922db6040f5ec5e40a2928a19cb6cc463ccc101699d7b1edfea80f96380673e"
   },
   {
    "path": "native/platform/vita/src/np_startup_check.h",
@@ -8652,11 +8644,11 @@
   },
   {
    "path": "native/platform/vita/src/np_stdio_lock.cpp",
-   "sha256": "389cf1c9b506cad739033f197f03d97f56ea24f57153cff8f9449cefcdf9e989"
+   "sha256": "e7743a9aae9fbb9ad96f7ab17107d74e276b1bbf7db437b36b66d0d4e9510442"
   },
   {
    "path": "native/platform/vita/src/np_vita_audio.cpp",
-   "sha256": "06502714323da3197d53fd087aba3ed6b00c604f8c8b9d6126ec62ca7049644d"
+   "sha256": "4679438c97943fce5e1f9711f21cfc77a468336f63cd0e7318f9bb58b2e1e765"
   },
   {
    "path": "native/platform/vita/src/np_vita_clock.h",
@@ -8664,11 +8656,11 @@
   },
   {
    "path": "native/platform/vita/src/np_vita_core3.h",
-   "sha256": "31eb79f1d5ba35fbfc3ff041d4dfc39367d135837e7a829ee0bf6ec506e8a20a"
+   "sha256": "f3a4363ffebc15c2e1fcd5bf7418a63f847082404376e0ae3dbae527108073f4"
   },
   {
    "path": "native/platform/vita/src/np_vita_crash.cpp",
-   "sha256": "07b2f43f357e595ab09bb756db7c8b578c1a3cb9bbc4597de8cefd89f6fbc1a2"
+   "sha256": "498ec85749b17e7f442bdc7fed08f87e18440886f19ae14ab17b4a92c893e5de"
   },
   {
    "path": "native/platform/vita/src/np_vita_envlock.cpp",
@@ -8676,15 +8668,15 @@
   },
   {
    "path": "native/platform/vita/src/np_vita_input.cpp",
-   "sha256": "2f9888a0c4512e9780cc18bd4aed9ca3b6a509405f430b8a952cf393762b8bfe"
+   "sha256": "ecbcb4aa563dac7a5de10129880174cc011ca8131b04422c20fa3b960f865d84"
   },
   {
    "path": "native/platform/vita/src/np_vita_internal.h",
-   "sha256": "9146d965651ff214c6219ad18cb917b8493d27ef4871ebda8ae9e32326b96fd9"
+   "sha256": "06b1f8bc39a0a56603e59cb56f9feb8ee5619f8be3baf3d5586578d81c871968"
   },
   {
    "path": "native/platform/vita/src/np_vita_main.cpp",
-   "sha256": "828c9233a354432fabd111da028dac0df3e3d7bdd6c8206246119b93a927b89e"
+   "sha256": "4b63d9b3125ad2c0b34be24732eb102bae4350556d76f60c1325097546370b4e"
   },
   {
    "path": "native/platform/vita/src/np_vita_multipad.h",
@@ -8692,11 +8684,11 @@
   },
   {
    "path": "native/platform/vita/src/np_vita_platform.cpp",
-   "sha256": "87a1ebb0f699e04bea09de10f040a0dc1edb09087762f6bce60c3afb61584808"
+   "sha256": "4bb86f7477ee427b4ca64d74a1d2ff94e05441e5de575aa9680b4483c5cf1131"
   },
   {
    "path": "native/platform/vita/src/np_vita_process.cpp",
-   "sha256": "623cd51d9b2c9214efae8d00eed0dbb8788f319f1b9a13af424b5df184c18d28"
+   "sha256": "88f42e142d73644226f65a27b9cc27ee6d2af510b109b17327281d3a207d55d1"
   },
   {
    "path": "native/platform/vita/src/np_vita_selftest.cpp",
@@ -8704,19 +8696,23 @@
   },
   {
    "path": "native/platform/vita/src/np_vita_settings.cpp",
-   "sha256": "fd1bb8da326f4972b6eafefd6fbfe81ee55251ae9dec7c55deb47588d0c22148"
+   "sha256": "ff00a5ce39f58edf9457eaaa3c30b31962fe98db68b8ada401d6c7339f737a31"
   },
   {
    "path": "native/platform/vita/src/np_vita_settings.h",
-   "sha256": "2636e21308dc9821b37576d7890b6b70e6dd1eea9d758193e395282a7cc44e51"
+   "sha256": "9b78bfbb84ce8d42c3289d778606138fa10ce74f622fa096d9d8f991794eb7d2"
   },
   {
    "path": "native/platform/vita/src/np_vita_wire.cpp",
-   "sha256": "97ecc2ab753f5b3a3ab8f57672c208e9278845fdf53fd18a6cc80d3e01d2ff19"
+   "sha256": "4c195c4be51c2381d98ae7f585c9af471a55c27665f7181537ecb151263a6881"
   },
   {
    "path": "native/platform/vita/src/plat_realclock.h",
    "sha256": "ceac5b99bcecb4c9fd3af3b44cdcfb61ef77bd48b303db502c47f930a6f136df"
+  },
+  {
+   "path": "native/platform/vita/src/vita_aeabi_memops.S",
+   "sha256": "1466337b5b19c46aee785abfa08ea1b6cbd718625cc95ae12ec87587b8b58794"
   },
   {
    "path": "native/platform/vita/src/vita_audio_queue.h",
@@ -8732,7 +8728,7 @@
   },
   {
    "path": "native/platform/vita/src/vita_bootscreen.cpp",
-   "sha256": "c19314734216848010f0f89af9cc9fcc95989f1cf4f2b2081b89add0c6816057"
+   "sha256": "7b60b0e7b37cece013175d65068627518fc2842b7945ef51739201a194d576f9"
   },
   {
    "path": "native/platform/vita/src/vita_bootstate.h",
@@ -8740,7 +8736,7 @@
   },
   {
    "path": "native/platform/vita/src/vita_console.cpp",
-   "sha256": "575279b450b120cfa6586695e424e17f14a7966b2f7b437e4e4a34bb27db86ec"
+   "sha256": "962e9175aef0c499ee60bb9a45860c528d9b2d0ab184a4e63d4661c47bdc24ea"
   },
   {
    "path": "native/platform/vita/src/vita_font.h",
@@ -8768,11 +8764,11 @@
   },
   {
    "path": "native/platform/vita/src/vita_log.cpp",
-   "sha256": "52ba91fffe641e79fe733ba728cd26b88dcf4fcc2600999c33ba54560a6dec08"
+   "sha256": "05cd4639e02cea0425a444e87dded10dd54317c73ccee3b7e7fa35dc7ea49289"
   },
   {
    "path": "native/platform/vita/src/vita_memreport.cpp",
-   "sha256": "9d4abfc41f482b41b88ac5d419ecba0a1808b0413e5d14371046fa85cabda78e"
+   "sha256": "ea352d2bfb42519537a0d5a3ca28f37d6a092ce31400874a30194a22801932e6"
   },
   {
    "path": "native/platform/vita/src/vita_notice.h",
@@ -8784,7 +8780,7 @@
   },
   {
    "path": "native/platform/vita/src/vita_plan.cpp",
-   "sha256": "185550713a48a47f4cb1e2283509007afa102ffa868be95006c1656344a7bb7b"
+   "sha256": "f56417c325b10e8d67879c6127adc4e9d550fc5e209804f5f7bbddaa285955ed"
   },
   {
    "path": "native/platform/vita/src/vita_plan_defaults.h",
@@ -8792,7 +8788,7 @@
   },
   {
    "path": "native/platform/vita/src/vita_probe.cpp",
-   "sha256": "d6cab450024fd79dc76a7a6407c68d5e2ee0182da7afff885a1030433fb2c4c7"
+   "sha256": "2d3537b946d218d44564708968ff0179b79ec3bb686388db59ed1b5d495fedb6"
   },
   {
    "path": "native/platform/vita/src/vita_sampler.cpp",
@@ -8808,11 +8804,11 @@
   },
   {
    "path": "native/platform/vita/src/vita_threads.cpp",
-   "sha256": "db574e7ad6a1f97d8e96f11a1b5b6cff25c83bbbba39ece7b365e31ab4ba447a"
+   "sha256": "7fcdd52b7808039ba35493c025cfebe53d1f0ecc3dc6d2b4ff3858ee439f37bd"
   },
   {
    "path": "native/platform/vita/tests/audit_settings_keys.py",
-   "sha256": "0b88253385ca43fe4f17b27453c8aabe30970244eb29ca5facb4644d8c50481f"
+   "sha256": "6ae1b574e51a09677a0ff3180f5caa8e62561b2c5a1e7df844a3fbf887711861"
   },
   {
    "path": "native/platform/vita/tests/check_elf_hooks.py",
@@ -9031,6 +9027,10 @@
    "sha256": "b6004bd54d62b1cc3f30ebeb61add3aa511118c2a78ea63fa4dec35bb2ed2e18"
   },
   {
+   "path": "native/platform/vita/tests/kubridge_guard_stubs_data.cpp",
+   "sha256": "3e3d9b82699249701434037894732b46122337b76ab49a1219757fb4705cf3de"
+  },
+  {
    "path": "native/platform/vita/tests/run_change_guard_tests.py",
    "sha256": "7910c95b610432adada89c49703e6b5ed0e05f452ef5adec202c483176bde6ea"
   },
@@ -9057,6 +9057,10 @@
   {
    "path": "native/platform/vita/tests/run_jobs_tests.sh",
    "sha256": "a0733d39c82d8ee6bb168e14cf6de884963b63c4a7e4f5011e0e44e9093cb9a7"
+  },
+  {
+   "path": "native/platform/vita/tests/run_kubridge_guard_tests.py",
+   "sha256": "baca29dde7b6fe31f57f2ee93b2aa7130715afebe0e13a1ce2a2bb8128b23726"
   },
   {
    "path": "native/platform/vita/tests/run_lan_flag_test.sh",
@@ -9136,7 +9140,7 @@
   },
   {
    "path": "native/platform/vita/tests/test_audio_out.cpp",
-   "sha256": "afd0fa0dbbbf6af8fa6fb4528724b0578f862d0b348c3d26f7eecbd061f96c6f"
+   "sha256": "78ef2293c35a831745b7445f10717b3fb4a54cd73ef1eae41589811c245c4d64"
   },
   {
    "path": "native/platform/vita/tests/test_audio_queue.cpp",
@@ -9203,6 +9207,10 @@
    "sha256": "d6364c3658a264d85008ed2f76b27299bb2a134fd8bfe32f4dbabb809ae05292"
   },
   {
+   "path": "native/platform/vita/tests/test_kubridge_guard.cpp",
+   "sha256": "a0f28cdda9854b71415e7e6598b2528a9e002797c25d51cd1817527be28ad2fc"
+  },
+  {
    "path": "native/platform/vita/tests/test_lan_flag.cpp",
    "sha256": "05970af84e0adb64e2db02a9916ca860d4a6f87eb4988955de1ec5c708d878f8"
   },
@@ -9232,7 +9240,7 @@
   },
   {
    "path": "native/platform/vita/tests/test_native_settings.cpp",
-   "sha256": "285193a95c8e9c2b01f953269093152ae31a3d1e1b9bc8495d85209d6bb978fb"
+   "sha256": "c89d334d7a599ba5cb86bd128f32500a712880c2fdcff15eb8fd757939552ef1"
   },
   {
    "path": "native/platform/vita/tests/test_neon.cpp",
@@ -9260,11 +9268,11 @@
   },
   {
    "path": "native/platform/vita/tests/test_settings.cpp",
-   "sha256": "df9bbd5289c6bedc2399e388359bf5a5f08382b5da2f97a5ad3c9f8d16752a4f"
+   "sha256": "c1c799369f2f5b65d976bd7d5f272357432881d38d50347770c7d4a385bab68a"
   },
   {
    "path": "native/platform/vita/tests/test_settings_display.cpp",
-   "sha256": "99c68f1251cc2a6ceecd3ad24e050eef8634d4f385c2317887f77ac408338b61"
+   "sha256": "9e886d541be4fde1b9e53c1d97a128c554afca57fcc108ed9d2a3ca46585976e"
   },
   {
    "path": "native/platform/vita/tests/test_settings_guard.cpp",
@@ -9272,7 +9280,7 @@
   },
   {
    "path": "native/platform/vita/tests/test_settings_runtime.cpp",
-   "sha256": "5d5c7d3b4ec83d1c62a67e1a31e2442ab0a473b4932fbee7f5c244a0850a8c3b"
+   "sha256": "2857395df948acac8317af08ffaca5bb734af61a66bccf90a5df5c50d3c2d3be"
   },
   {
    "path": "native/platform/vita/tests/test_silent_frames.cpp",
@@ -9408,7 +9416,7 @@
   },
   {
    "path": "native/platform/vita/vita.mk",
-   "sha256": "f4c75f03c40a095014d221b1639d51407d6edfa27cbfb7c91c3bb4c7bfd0c6c5"
+   "sha256": "66b5ea7217d7c32405951f224083c2a1243fae1c6a1bb80c68296f3f32dc0237"
   },
   {
    "path": "native/platform/vita/vita_clang.mk",
@@ -9416,7 +9424,7 @@
   },
   {
    "path": "native/platform/vita/vita_require.mk",
-   "sha256": "848f12992670020466aabcccd6cd84b67859c4162e6f6fa43f9bc4d2b390a886"
+   "sha256": "c016667542abb634ee88be385cc3715073bc91583b3016f2b82ac2243bf1f5bb"
   },
   {
    "path": "native/platform/vita/vitagl/0001-glb-aligned-pool-stats-cached-stream-skip-sets.patch",
@@ -12264,7 +12272,7 @@
   },
   {
    "path": "native/src/Game/AI/Fielder.cpp",
-   "sha256": "25aa9199f50273cda975a08cb62782dde692a324ce499bb7c47e67f054563dfd"
+   "sha256": "753a8e248d63391a5d304d45927b0beb391ed2b171d5f77f8d37cfb381d9fd47"
   },
   {
    "path": "native/src/Game/AI/FielderAbility.cpp",
@@ -13204,7 +13212,7 @@
   },
   {
    "path": "native/src/Game/Goalie.cpp",
-   "sha256": "335e9639ba68fb59509adac191f4decb54cd321948bb8be728f263454579556b"
+   "sha256": "faaa3a04e2864a5a67c40e0e3082c18a3f0daca2728aafecbc87398af1103598"
   },
   {
    "path": "native/src/Game/GoalieFatigue.cpp",
@@ -13608,7 +13616,7 @@
   },
   {
    "path": "native/src/Game/Render/BirdoEgg.cpp",
-   "sha256": "39e1c47332a99a0ca4c0a144b42ddf33d125a245fa6b8dc1467822c5235e7f3a"
+   "sha256": "a62e4204f92f0b2bd017054de82e28f57b8dbe1fbfeff4810777e60fc41cc383"
   },
   {
    "path": "native/src/Game/Render/BulletBill.cpp",
@@ -13728,7 +13736,7 @@
   },
   {
    "path": "native/src/Game/Render/KoopaShellObject.cpp",
-   "sha256": "b517868e7cf2e9ab08b12785c1866e380e0889a5f69284d22382dac42a6aae34"
+   "sha256": "78ac288e819acc466488bcda5c92c9386d6dac1f209586411345446ecdc8ecc3"
   },
   {
    "path": "native/src/Game/Render/MegaBallIndicators.cpp",
@@ -13908,7 +13916,7 @@
   },
   {
    "path": "native/src/Game/ReplayManager.cpp",
-   "sha256": "b756e9b0320d640ee7c2b3d33598a4324c8a907dc017bf41be52d9478e9fbef9"
+   "sha256": "f25ef88de9d4aba231690c2b75b7bfdb705c2d8e7c7b72cd47c09d6242c241b7"
   },
   {
    "path": "native/src/Game/RumbleActions.cpp",
@@ -14100,7 +14108,7 @@
   },
   {
    "path": "native/src/Game/SH/SHOnlinePlayerCount.cpp",
-   "sha256": "b4df106aec18583b4cc70c865ce5720ac0bc8e2b1db1f341f5170ce81e6f03e6"
+   "sha256": "7fdfb9e440cdc76891926d57008d73957f4387b5d0400684a2498aaeb57a1e93"
   },
   {
    "path": "native/src/Game/SH/SHOnlineRanking.cpp",
@@ -14152,7 +14160,7 @@
   },
   {
    "path": "native/src/Game/SH/SHVitaSettings.cpp",
-   "sha256": "66fb7d2fbee7d28cf8fecae8acbaa8e61a0f9a1e0d4a648845661e1d56f208a7"
+   "sha256": "6552aa98e6f557643a0e0e23650396178d3eef6e39f13d1a1f6ef9f94606c066"
   },
   {
    "path": "native/src/Game/SHierarchy.cpp",
@@ -14204,7 +14212,7 @@
   },
   {
    "path": "native/src/Game/Task/GameRenderTask.cpp",
-   "sha256": "f2928deb8cee3f33b54c4be3f5bc9bbafe73a4e8e6c1a561a2588a87d31a2bac"
+   "sha256": "888f83e4d6f8331e055133f41c1fb547948afa0e651938e9be04c34835dead6c"
   },
   {
    "path": "native/src/Game/Task/LoadingTask.cpp",
@@ -14388,7 +14396,7 @@
   },
   {
    "path": "native/src/Game/main.cpp",
-   "sha256": "45d804b6040e5e1da72c822d54b2e18f6d58315a441a666c99f0e0f9b1f5f917"
+   "sha256": "d2f1a426768b48b80ce61429251d2effe85144ec727c200b7725d1b2e520d83d"
   },
   {
    "path": "native/src/Game/objectblur.cpp",
@@ -14408,7 +14416,7 @@
   },
   {
    "path": "native/src/NL/MemAlloc.cpp",
-   "sha256": "2c9a7b2f3976d5a8120933d3e7e34613b6ce73c4ca76bf0588011cbb5462afda"
+   "sha256": "8042a6cd41f8437d1e633763ce5550db41971a78dc999413828bee5e7fb366e0"
   },
   {
    "path": "native/src/NL/PointerEntryTable.cpp",
@@ -15020,7 +15028,7 @@
   },
   {
    "path": "native/src/NL/nlMemory.cpp",
-   "sha256": "44b7087af979eefc0c22b8adf0627bdb2fd78187bd39b8e80fbc34b9f40b5ab7"
+   "sha256": "caf017bf4506d104444e01bd8804793cf41b41e01e6ed382cae38db193fa1e8c"
   },
   {
    "path": "native/src/NL/nlPolygonRegion.cpp",
@@ -16259,6 +16267,10 @@
    "sha256": "07884a1ba6f49da32861fcf204859780298368360ed5a0a3e4bc44c5f83e6065"
   },
   {
+   "path": "native/tools/fps/wave3_pace_unit.cpp",
+   "sha256": "438e9c1d3cea22a8914ab5139f42d5df491f0c4be0768b7dd71f1757a7f9ea56"
+  },
+  {
    "path": "native/tools/fxtight/fxtight_test.cpp",
    "sha256": "50e838f0bce9fe0a8fe13ad55432b17b75b6f4a65b61c84c55677f3a493826da"
   },
@@ -16477,6 +16489,14 @@
   {
    "path": "native/tools/heapguard/run_heapguard_test.sh",
    "sha256": "49a6a4310bf8ae0c06e0c62036086b3d446483c0e8b15c102bc4ab78ad3c26d9"
+  },
+  {
+   "path": "native/tools/heapguard/run_tlsf_unit_test.sh",
+   "sha256": "6d567026ed7c9a2f482c45942b5954db9da1c34d56f8b7862441a19025e3efee"
+  },
+  {
+   "path": "native/tools/heapguard/tlsf_unit.cpp",
+   "sha256": "21fc2f5c8fb3c01f5ffca4073ec23099b79d171b0b665b1d1dee939fb4217c2e"
   },
   {
    "path": "native/tools/https/run_https_test.sh",
@@ -17236,7 +17256,7 @@
   },
   {
    "path": "native/tools/net/online_test.cpp",
-   "sha256": "42c324ceeacfc02531309b768d1f0968cf320d0f27a07ac83a2df78da68797c2"
+   "sha256": "34260a61418108c92a6f9fb69b693a82076902e1f88371c5c2cd623057e19878"
   },
   {
    "path": "native/tools/net/onlogin23_mutants.sh",
@@ -18752,7 +18772,7 @@
   },
   {
    "path": "renderer/native/native-vita.mk",
-   "sha256": "78d08100489718442a1c2c1279044745645159eb507835063a0418e13edd8fdd"
+   "sha256": "6cea19dcacd5381b1a679d0351f8532279ae6ea6416e8f38ce27fafdd93e5b1c"
   },
   {
    "path": "renderer/native/native.mk",
@@ -18908,7 +18928,7 @@
   },
   {
    "path": "renderer/src/vgx_arena.h",
-   "sha256": "cc21e750339ca1520376fb1bcc008ac6419046c4d216effff925c80bb5ff42bb"
+   "sha256": "9ef410d4368b475f36332238e3ec637fa091939d408a55a12a5d801e225f38c6"
   },
   {
    "path": "renderer/src/vgx_async_shaders.h",
@@ -18924,7 +18944,7 @@
   },
   {
    "path": "renderer/src/vgx_backend_gl.cpp",
-   "sha256": "be4be01071c0a1be726b3813d1cffc8b31edeaba14c91226852db8cad48efe51"
+   "sha256": "bdf2a57c5b4763408c3e0ec2ccfa42702154686541a8c44ead35edf0ba7e5d5f"
   },
   {
    "path": "renderer/src/vgx_backend_null.cpp",
@@ -18972,7 +18992,7 @@
   },
   {
    "path": "renderer/src/vgx_cull.h",
-   "sha256": "08cb87e3f0cd7a58f4418e1dd24e5b261050b0817f98b2300c4e8271f8fd7004"
+   "sha256": "6bc890d63066e629354c8f2bdfd99bf2667a09cb6fe52046e21c59f7bbff7317"
   },
   {
    "path": "renderer/src/vgx_cutlearn.h",
@@ -18980,7 +19000,7 @@
   },
   {
    "path": "renderer/src/vgx_dlcache.cpp",
-   "sha256": "3702db437e82d49654aec8f161c7a283626d8a83569b7e703272279996aade3f"
+   "sha256": "bb141cb1ca0d30f8d87d8deb7663bc056b2a252ae674ffdb2de7390aaf895078"
   },
   {
    "path": "renderer/src/vgx_dlweld.h",
@@ -18992,7 +19012,7 @@
   },
   {
    "path": "renderer/src/vgx_draw.cpp",
-   "sha256": "205fdbdc593b0e1c7afeb81d518e54fcf8d84812325812f6257ebff06111c87d"
+   "sha256": "2230222d5232804a22d9bccdba13bd688609bd5e6e2295f5582252cb0e53916a"
   },
   {
    "path": "renderer/src/vgx_drawcensus.h",
@@ -19000,7 +19020,7 @@
   },
   {
    "path": "renderer/src/vgx_dumpmat25.h",
-   "sha256": "bd6fd174a90b5fc2b5e6711b05181d4a08b9a0eb692747981fa448694139e95e"
+   "sha256": "625a2b1506caa4db99a5c4d10bdd92eb904247606be49d93cb97a53303813911"
   },
   {
    "path": "renderer/src/vgx_dumpplay.h",
@@ -19036,11 +19056,11 @@
   },
   {
    "path": "renderer/src/vgx_fepar.inc",
-   "sha256": "14c99390b3cf9fbef4443e1183ad24d99495dbebd1ddc905aabb9d30136b5be2"
+   "sha256": "259dd198b6950845f6246afb7bd1bd544ad4bf7f91ad8df874a27e2d86aa2f77"
   },
   {
    "path": "renderer/src/vgx_floors.h",
-   "sha256": "027f82a472e7c28fdb6fc68646dae3a5400d94f1f77fc7221b1c73c0153ecab6"
+   "sha256": "ee4e3de352ee68356e8e5bb36ddbff07c1c1ebb9e25c49f53aa1b43072cfcf1b"
   },
   {
    "path": "renderer/src/vgx_fognoop.h",
@@ -19075,12 +19095,16 @@
    "sha256": "eb96a157ba25ea5b894570434c689f65e03461b0abb586377fbbdc1b846200b0"
   },
   {
+   "path": "renderer/src/vgx_greyla.h",
+   "sha256": "3fa5c27d098d7fd43c38a01382e654702c251b4e0283fe32173410ac6dbd1df6"
+  },
+  {
    "path": "renderer/src/vgx_guestmem.cpp",
-   "sha256": "07067c017a1fb5a0e0fd0ffd0f8c9b596e457a899f1815f2a4a67aabf0f93f91"
+   "sha256": "77ba175904ccf8eaf377f14b89fc1fd69775953a079c23486407b1256b0d820b"
   },
   {
    "path": "renderer/src/vgx_guestmem.h",
-   "sha256": "75e55dd8acbf704cd3fda9d12728fda8ddbc5082c88d5bd1046bcfd877546d67"
+   "sha256": "0d9ed9ff80b6c56c8c8dfdbb1d0a07266b0ebdb414aec0e414421f8e29b59798"
   },
   {
    "path": "renderer/src/vgx_hdtex.cpp",
@@ -19156,7 +19180,7 @@
   },
   {
    "path": "renderer/src/vgx_lock60.h",
-   "sha256": "8cd21580b34ba3c9a2d4ac193f7c4beaa8e762e553f7faefd089e2028f46ab84"
+   "sha256": "158a0310fcc99117ad431f4c038ef051f4ed4b11f2411b710c2fc746d7df2001"
   },
   {
    "path": "renderer/src/vgx_megawarm.h",
@@ -19188,11 +19212,11 @@
   },
   {
    "path": "renderer/src/vgx_picture_math.h",
-   "sha256": "56fba7e4a41e6388f93da9f76ea5abe030edc1f4a6f6be3424221b87b5cb5a48"
+   "sha256": "72b99bc387ac8019939b5dde4bfd4661e3587bd89e86e3b8f8aeb0128e82fae5"
   },
   {
    "path": "renderer/src/vgx_play.cpp",
-   "sha256": "3ca6f28d58ce6e3623108352b4ece293235315640dfed7891998ab952c650ebb"
+   "sha256": "3b231a8e2ea812a1c5d4d9955b5d8d0e54dd15667ce50412a3079c7fb8d05d7e"
   },
   {
    "path": "renderer/src/vgx_poolkeep.h",
@@ -19220,11 +19244,11 @@
   },
   {
    "path": "renderer/src/vgx_rec.cpp",
-   "sha256": "3c101199714a99ce98636ba1f59cf1104c3cf8cf72bec3508686c8c8722702a8"
+   "sha256": "87da98cea3551299286d1c65659366c5d470097886abedceaba9f508eb97c406"
   },
   {
    "path": "renderer/src/vgx_rec.h",
-   "sha256": "a37990ad224b24782ac7e53b66360169687b411ae6ad78158a93afa873c001fb"
+   "sha256": "8fca89d3f54a02dbc44bf0073ed55ba4f2acbb3e51998276a1d56248a35eb38c"
   },
   {
    "path": "renderer/src/vgx_rungpremake.h",
@@ -19240,11 +19264,11 @@
   },
   {
    "path": "renderer/src/vgx_shadergen.cpp",
-   "sha256": "634e32edc40f14f6ec027cbcc6167f7f71c04bc61c1d8533e7226f670ba075df"
+   "sha256": "f55f7d23fb4aa4b6ed0bd43c741aba4e2eeada782e262596cbd2353526aef429"
   },
   {
    "path": "renderer/src/vgx_shadergen.h",
-   "sha256": "d765117449a81bfe635627c2486a2574c8ff21d94d9b1cb4aaebf984358012a8"
+   "sha256": "40ee5e382c564524fd629522aa725ff85eaa45933225372c19d33f5fcebec918"
   },
   {
    "path": "renderer/src/vgx_shadertab.h",
@@ -19252,7 +19276,7 @@
   },
   {
    "path": "renderer/src/vgx_shadertext.h",
-   "sha256": "d5c40dc6986f71d3102beb76196fbb07ed2ebb3d7f06c3f6eb31c64b873461bb"
+   "sha256": "ff204c6a9a5811c8e4116deedcd17642931593af4333f847cc3a5a30ce23d15d"
   },
   {
    "path": "renderer/src/vgx_shadow_partition.h",
@@ -19284,11 +19308,11 @@
   },
   {
    "path": "renderer/src/vgx_state.cpp",
-   "sha256": "ad61ea9a3ffea7583e33f24d1a678f275d04327345f13cf62516cc00485a14a6"
+   "sha256": "9efc9604f65071f20521dc724ceec4479e5b03040dd7a04ca69866bcfecb0bb8"
   },
   {
    "path": "renderer/src/vgx_state.h",
-   "sha256": "09b4d7fca81fb3c2c28643d148f539428ac7af725914c6e09ce8b71b53fa9184"
+   "sha256": "678aa4da261fa324c660e34a2aa2bd859efbd61a63c5d1e37e146a5a881bacdf"
   },
   {
    "path": "renderer/src/vgx_stats.cpp",
@@ -19296,19 +19320,19 @@
   },
   {
    "path": "renderer/src/vgx_svol_stencil.h",
-   "sha256": "8d53c9491f0dcd72c618e53fcce2a0be67266829261cc122c47ade83bcfa6818"
+   "sha256": "3f0cf529f18f8565cb2ae0a85a1b6707c67b02c02572ccecfad846ad7ae234dd"
   },
   {
    "path": "renderer/src/vgx_sync.h",
-   "sha256": "492f5ed3625318865a9dbfe2a37bf8ff399248cbb60e7262c057387542b1046d"
+   "sha256": "964ae2cf73bfa9a4fc5597ea5fc7cef2b1be8c14d85068a9fd28a7fad731303d"
   },
   {
    "path": "renderer/src/vgx_tev_compact.h",
-   "sha256": "1791b5d44a3ed5d2322d73283ed66268edab5a69b243f0de130e924fd6e6cd01"
+   "sha256": "f1700ed3762c0b1a5cb0bb33a2e41222b23763349c5127a49e6eaa81600a886b"
   },
   {
    "path": "renderer/src/vgx_texcache.cpp",
-   "sha256": "316b8d28b2679f712f2e572e2a68459b8f955f48e95b7de687848cb8ae3ad9c5"
+   "sha256": "2b252744295a3f9fe880e05c5249a8cac32ab1ff459e4d9aa613023b288b3891"
   },
   {
    "path": "renderer/src/vgx_texclass20.h",
@@ -19316,7 +19340,7 @@
   },
   {
    "path": "renderer/src/vgx_texcomp.h",
-   "sha256": "f07888cb7f9e90ed6313110a8cef5bd3f5e6a5a97e838b92c7845cf821a154f9"
+   "sha256": "b8d171b39f7ef7dbdae8696abf2e7304c1239d9d32121c3c80cedcce46df3296"
   },
   {
    "path": "renderer/src/vgx_texdecode.cpp",
@@ -19335,8 +19359,12 @@
    "sha256": "e96e78e804c72f319117edc9375b3de0af19c28f2cc13ca4b5f395829b8384b7"
   },
   {
+   "path": "renderer/src/vgx_vita_fpu.h",
+   "sha256": "7fe6bcbfabc32d1b716512445016af7ef44784bb9bcc03db593edd0ccf684865"
+  },
+  {
    "path": "renderer/src/vgx_warble19.h",
-   "sha256": "af6f5c988d3681929e98a0351ebc5f8ab8aa1e378578fc8006de86622bafa70f"
+   "sha256": "dfc53ea7e025c97a0e80ad5346918aef63b9dd0889d523d2e4c18d0bb41d956c"
   },
   {
    "path": "renderer/src/vgx_warmspread.h",
@@ -19472,7 +19500,7 @@
   },
   {
    "path": "renderer/tests/floors.cpp",
-   "sha256": "c90a200f112689af9ca96a2be62832cd8e49641dd3bec21c345bec0120c8c9d4"
+   "sha256": "739215d91dcbcd3059431ba58d245b3989362e98c624a2cdc9720421ec7449bd"
   },
   {
    "path": "renderer/tests/fognoop.cpp",
@@ -19527,6 +19555,10 @@
    "sha256": "b663926d22cdea256dc2e7f9c574e58b3cbee804237efe7ba0637fa4ebcf006b"
   },
   {
+   "path": "renderer/tests/greyla_swizzle_test.cpp",
+   "sha256": "cd08e428463babdbdb6dc77502e6d68d7fe7b5daae072491dab8a25ae7ae8c14"
+  },
+  {
    "path": "renderer/tests/gx_seqfill.cpp",
    "sha256": "e3c774a203cfe47e00fa7f086a08694434ef3293de6900b62bf1b859a9bd2d12"
   },
@@ -19568,7 +19600,7 @@
   },
   {
    "path": "renderer/tests/lock60.cpp",
-   "sha256": "c53589aecd7db137c4a434583a8f839727823466077cf49b06fd32610388c0a8"
+   "sha256": "4ce0e29fa3a6afe891537e6dcd888479fa949e5c5dc428cd895175f0ed5663bb"
   },
   {
    "path": "renderer/tests/mega_warm.cpp",
@@ -19612,7 +19644,7 @@
   },
   {
    "path": "renderer/tests/picture_math.cpp",
-   "sha256": "0ec65b7ff771a3084a90fac248b5547577863a737049a7293db2bf5d41e890a0"
+   "sha256": "ae45ac1f21a46d7f0e55b73266650a9caadc29d3804ad958b90764373303a673"
   },
   {
    "path": "renderer/tests/pool_keep.cpp",
@@ -19629,6 +19661,10 @@
   {
    "path": "renderer/tests/program_evict.cpp",
    "sha256": "07f2c3679ad327224c9281a05bf7d705d6b87767b91bf9b24a1758c89ac9c120"
+  },
+  {
+   "path": "renderer/tests/rec_shadow_test.cpp",
+   "sha256": "cb770ebe1f272430804578cf8443fc73b1ad9458c2c49989aff055dc238f14df"
   },
   {
    "path": "renderer/tests/rt_validity_platform/vitashark.h",
@@ -19948,11 +19984,11 @@
   },
   {
    "path": "renderer/tests/run_vitagl_direct_draw_test.sh",
-   "sha256": "55c7477bb7f9f8bbc0f4dadb3986e72a301bb536c2f1facc1400069a965953e1"
+   "sha256": "090b9307b62fb8d7755e3e8d7ff6d209fcb669560665e7320f62cfe22c39b34f"
   },
   {
    "path": "renderer/tests/run_vitagl_draw_caches_test.sh",
-   "sha256": "e431ec507c58fb388e037e1111de04afda245a291a6d92faa52d5c6d20e60ced"
+   "sha256": "759a66b4c5f95b3d0c464bd2fd57f089c9f8f68acd677a471adbe9de328457b3"
   },
   {
    "path": "renderer/tests/run_vitagl_gcretry_test.sh",
@@ -19964,7 +20000,7 @@
   },
   {
    "path": "renderer/tests/run_vitagl_maskkeep_test.sh",
-   "sha256": "0840e7de07ee9c9c2eacd61d7ae31a76dca9db5e88c62dca367e1d8eda70b72d"
+   "sha256": "9fb58e969b8e80036c5bcbac1cca137f1623ffdf6c5e0b965ba07d98c5645b2f"
   },
   {
    "path": "renderer/tests/run_vitagl_memfree_test.sh",
@@ -20080,7 +20116,7 @@
   },
   {
    "path": "renderer/tests/svol_stencil.cpp",
-   "sha256": "10f1c2d1d21c50650f59d5b4b87a67409a0d90538b7439c294da0b908741bbb5"
+   "sha256": "3378689e16ad9eac1e8b024fba8c79647ecf180dcbe2f5c1e9cfe612187a3b5b"
   },
   {
    "path": "renderer/tests/tev_canon_prove.py",
@@ -20092,7 +20128,7 @@
   },
   {
    "path": "renderer/tests/tev_pixels.cpp",
-   "sha256": "009827055e4cdfa979f52acf30b22bdcdc676197baa9e213d4f7597d1e3b04f8"
+   "sha256": "154bb67c315ca9d6eef94267a3c478ba5d11269fee0641cc2229dbc31677d24b"
   },
   {
    "path": "renderer/tests/texcomp.cpp",
@@ -20156,11 +20192,11 @@
   },
   {
    "path": "renderer/tests/vitagl_direct_draw.c",
-   "sha256": "73ff65bc5eb53bfd7c6ad7a794612ecf97d0654b66123000746612613c96037f"
+   "sha256": "c5a805203091b8f326a52bc07997251779560db95c4b56161f932dd0603ba736"
   },
   {
    "path": "renderer/tests/vitagl_draw_caches.c",
-   "sha256": "87100f7b5068bb8027b1098145ac96879ae9dd12d1817c73a4bd995dd21f6558"
+   "sha256": "a717c9eed903258bbba7ba8dbba2c9dcf3d411828f1da67ea9753d8e510124c1"
   },
   {
    "path": "renderer/tests/vitagl_gc_retry.c",
@@ -20184,7 +20220,7 @@
   },
   {
    "path": "renderer/tests/vitagl_rt_validity.c",
-   "sha256": "eea8ce6f9572c68e11c4cbf39d1d7e576483f48ca5259fd92b2abda698a8b233"
+   "sha256": "3d068b09460996bc2522238ae466e43c6e8def3afb09f1ea24f974e04a755116"
   },
   {
    "path": "renderer/tests/vitagl_scene_entry.c",
@@ -20408,7 +20444,7 @@
   },
   {
    "path": "renderer/vita/vgx_host_vita.cpp",
-   "sha256": "55d67ddcaf9469dc9e3037f90d9acfd051db63c1d9ef4419cc69e0e608641e2c"
+   "sha256": "a0d4957a8e46ba98aad4e5a4d4ff1c7f05025fe80c01d0f5521fba77e0242e68"
   },
   {
    "path": "renderer/vita/vgx_listmerge.h",
@@ -20417,6 +20453,14 @@
   {
    "path": "renderer/vita/vgx_memsite17.h",
    "sha256": "65936f6cd3ecb9be3f7efb8a2ca4f689ec73324be18794cff824786263ee7cfa"
+  },
+  {
+   "path": "renderer/vita/vgx_swizzle_layout.h",
+   "sha256": "ee40447c155e0d974c10f13b6340a6f6e4a9551604506d81b31e1ca347bb71ea"
+  },
+  {
+   "path": "renderer/vita/vgx_texup_scratch.h",
+   "sha256": "73b58efe8d7102563c5243b62253e02f57a3e04251b4304bca333377dbb34ddd"
   }
  ]
 }

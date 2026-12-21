@@ -18,14 +18,26 @@
 #define _GXM_CACHE_H_
 
 extern SceGxmContext *gxm_context;
+extern uint32_t vgl_tex_unit_dirty;
+extern uint32_t vgl_tex_unit_stale;
+extern void *vgl_direct_tex_prog;
+extern uint8_t vgl_direct_tex_prev_ident;
 
 typedef struct {
 	const SceGxmVertexProgram *vprog;
 	const SceGxmFragmentProgram *fprog;
 	const void *vstream[SCE_GXM_MAX_VERTEX_STREAMS];
 	const SceGxmVertexProgram *vstream_prog[SCE_GXM_MAX_VERTEX_STREAMS];
+	uint16_t vstream_valid;
 	uint32_t ftex[SCE_GXM_MAX_TEXTURE_UNITS][4];
 	uint32_t ftex_valid;
+	const texture *ftex_ptr[SCE_GXM_MAX_TEXTURE_UNITS];
+	uint32_t ftex_ver[SCE_GXM_MAX_TEXTURE_UNITS];
+	uint32_t ftex_ptr_valid;
+	const void *vunif_ptr;
+	const void *funif_ptr;
+	uint32_t vtex[4][4];
+	uint8_t vtex_valid;
 } vgl_gxc_t;
 
 extern vgl_gxc_t vgl_gxc;
@@ -41,7 +53,16 @@ static inline __attribute__((always_inline)) void vgl_gxc_reset(void) {
 #endif
 	vgl_gxc.vprog = NULL;
 	vgl_gxc.fprog = NULL;
+	vgl_gxc.vstream_valid = 0;
 	vgl_gxc.ftex_valid = 0;
+	vgl_gxc.ftex_ptr_valid = 0;
+	vgl_gxc.vunif_ptr = NULL;
+	vgl_gxc.funif_ptr = NULL;
+	vgl_gxc.vtex_valid = 0;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prog = NULL;
+	vgl_direct_tex_prev_ident = 0;
 	for (int i = 0; i < SCE_GXM_MAX_VERTEX_STREAMS; i++) {
 		vgl_gxc.vstream[i] = NULL;
 		vgl_gxc.vstream_prog[i] = NULL;
@@ -50,8 +71,8 @@ static inline __attribute__((always_inline)) void vgl_gxc_reset(void) {
 
 static inline __attribute__((always_inline)) void vgl_gxc_SetVertexProgram(SceGxmContext *ctx, const SceGxmVertexProgram *p) {
 	vgl_gxc_calls[0]++;
-	if (vgl_gxc_enabled && ctx == gxm_context) {
-		if (vgl_gxc.vprog == p) {
+	if (ctx == gxm_context) {
+		if (vgl_gxc_enabled && vgl_gxc.vprog == p) {
 			vgl_gxc_skipped[0]++;
 			return;
 		}
@@ -62,8 +83,8 @@ static inline __attribute__((always_inline)) void vgl_gxc_SetVertexProgram(SceGx
 
 static inline __attribute__((always_inline)) void vgl_gxc_SetFragmentProgram(SceGxmContext *ctx, const SceGxmFragmentProgram *p) {
 	vgl_gxc_calls[1]++;
-	if (vgl_gxc_enabled && ctx == gxm_context) {
-		if (vgl_gxc.fprog == p) {
+	if (ctx == gxm_context) {
+		if (vgl_gxc_enabled && vgl_gxc.fprog == p) {
 			vgl_gxc_skipped[1]++;
 			return;
 		}
@@ -75,32 +96,122 @@ static inline __attribute__((always_inline)) void vgl_gxc_SetFragmentProgram(Sce
 static inline __attribute__((always_inline)) int vgl_gxc_SetVertexStream(SceGxmContext *ctx, uint32_t idx, const void *ptr) {
 	vgl_gxc_calls[2]++;
 	if (vgl_gxc_enabled && ctx == gxm_context && idx < SCE_GXM_MAX_VERTEX_STREAMS) {
-		if (vgl_gxc.vstream[idx] == ptr && vgl_gxc.vstream_prog[idx] == vgl_gxc.vprog && vgl_gxc.vprog) {
+		const uint16_t bit = (uint16_t)(1u << idx);
+		if ((vgl_gxc.vstream_valid & bit) && vgl_gxc.vstream[idx] == ptr && vgl_gxc.vstream_prog[idx] == vgl_gxc.vprog && vgl_gxc.vprog) {
 			vgl_gxc_skipped[2]++;
 			return 0;
 		}
-		vgl_gxc.vstream[idx] = ptr;
-		vgl_gxc.vstream_prog[idx] = vgl_gxc.vprog;
+		int r = sceGxmSetVertexStream(ctx, idx, ptr);
+		if (r) {
+			vgl_gxc.vstream_valid &= (uint16_t)~bit;
+			vgl_gxc.vstream[idx] = NULL;
+			vgl_gxc.vstream_prog[idx] = NULL;
+		} else {
+			vgl_gxc.vstream[idx] = ptr;
+			vgl_gxc.vstream_prog[idx] = vgl_gxc.vprog;
+			vgl_gxc.vstream_valid |= bit;
+		}
+		return r;
+	}
+	if (ctx == gxm_context && idx < SCE_GXM_MAX_VERTEX_STREAMS) {
+		vgl_gxc.vstream_valid &= (uint16_t)~(1u << idx);
+		vgl_gxc.vstream[idx] = NULL;
+		vgl_gxc.vstream_prog[idx] = NULL;
 	}
 	return sceGxmSetVertexStream(ctx, idx, ptr);
 }
 
 static inline __attribute__((always_inline)) int vgl_gxc_SetFragmentTexture(SceGxmContext *ctx, uint32_t idx, const SceGxmTexture *tex) {
 	vgl_gxc_calls[3]++;
-	if (vgl_gxc_enabled && ctx == gxm_context && idx < SCE_GXM_MAX_TEXTURE_UNITS) {
-		const uint32_t *w = (const uint32_t *)tex;
-		uint32_t *c = vgl_gxc.ftex[idx];
-		if ((vgl_gxc.ftex_valid & (1u << idx)) && c[0] == w[0] && c[1] == w[1] && c[2] == w[2] && c[3] == w[3]) {
+	if (ctx == gxm_context && idx < SCE_GXM_MAX_TEXTURE_UNITS) {
+		const uint32_t bit = 1u << idx;
+		if (tex) {
+			const uint32_t *w = (const uint32_t *)tex;
+			uint32_t *c = vgl_gxc.ftex[idx];
+			if (vgl_gxc_enabled && (vgl_gxc.ftex_valid & bit) && c[0] == w[0] && c[1] == w[1] && c[2] == w[2] && c[3] == w[3]) {
+				vgl_gxc_skipped[3]++;
+				return 0;
+			}
+			vgl_gxc.ftex_ptr_valid &= ~bit;
+			vgl_direct_tex_prog = NULL;
+			vgl_direct_tex_prev_ident = 0;
+			vgl_tex_unit_dirty = ~0u;
+			vgl_tex_unit_stale = ~0u;
+			int r = sceGxmSetFragmentTexture(ctx, idx, tex);
+			if (r) {
+				vgl_gxc.ftex_valid &= ~bit;
+			} else {
+				c[0] = w[0];
+				c[1] = w[1];
+				c[2] = w[2];
+				c[3] = w[3];
+				vgl_gxc.ftex_valid |= bit;
+			}
+			return r;
+		}
+		vgl_gxc.ftex_valid &= ~bit;
+		vgl_gxc.ftex_ptr_valid &= ~bit;
+		vgl_direct_tex_prog = NULL;
+		vgl_direct_tex_prev_ident = 0;
+		vgl_tex_unit_dirty = ~0u;
+		vgl_tex_unit_stale = ~0u;
+	}
+	return sceGxmSetFragmentTexture(ctx, idx, tex);
+}
+
+static inline __attribute__((always_inline)) int vgl_gxc_set_ftex_tex(unsigned int idx, const texture *t) {
+	vgl_gxc_calls[3]++;
+	if (t && idx < SCE_GXM_MAX_TEXTURE_UNITS) {
+		const uint32_t bit = 1u << idx;
+		if (vgl_gxc_enabled && (vgl_gxc.ftex_ptr_valid & bit) && vgl_gxc.ftex_ptr[idx] == t && vgl_gxc.ftex_ver[idx] == t->gxm_tex_ver) {
 			vgl_gxc_skipped[3]++;
 			return 0;
 		}
-		c[0] = w[0];
-		c[1] = w[1];
-		c[2] = w[2];
-		c[3] = w[3];
-		vgl_gxc.ftex_valid |= 1u << idx;
+		vgl_gxc.ftex_valid &= ~bit;
+		const uint32_t *w = (const uint32_t *)&t->gxm_tex;
+		int r = sceGxmSetFragmentTexture(gxm_context, idx, &t->gxm_tex);
+		if (r) {
+			vgl_gxc.ftex_ptr_valid &= ~bit;
+		} else {
+			vgl_gxc.ftex_ptr[idx] = t;
+			vgl_gxc.ftex_ver[idx] = t->gxm_tex_ver;
+			vgl_gxc.ftex_ptr_valid |= bit;
+			vgl_gxc.ftex[idx][0] = w[0];
+			vgl_gxc.ftex[idx][1] = w[1];
+			vgl_gxc.ftex[idx][2] = w[2];
+			vgl_gxc.ftex[idx][3] = w[3];
+		}
+		return r;
 	}
-	return sceGxmSetFragmentTexture(ctx, idx, tex);
+	if (idx < SCE_GXM_MAX_TEXTURE_UNITS) {
+		const uint32_t bit = 1u << idx;
+		vgl_gxc.ftex_ptr_valid &= ~bit;
+		vgl_gxc.ftex_valid &= ~bit;
+	}
+	return sceGxmSetFragmentTexture(gxm_context, idx, t ? &t->gxm_tex : NULL);
+}
+
+static inline __attribute__((always_inline)) int vgl_gxc_DrawPrecomputed(SceGxmContext *ctx, const SceGxmPrecomputedDraw *d) {
+	int r = sceGxmDrawPrecomputed(ctx, d);
+	if (ctx == gxm_context) {
+		vgl_gxc.vstream_valid = 0;
+	}
+	return r;
+}
+
+static inline __attribute__((always_inline)) int vgl_gxc_ForceUnregisterProgram(SceGxmShaderPatcher *sp, SceGxmShaderPatcherId id) {
+	vgl_gxc_reset();
+	return sceGxmShaderPatcherForceUnregisterProgram(sp, id);
+}
+
+static inline __attribute__((always_inline)) int vgl_gxc_ReleaseFragmentProgram(SceGxmShaderPatcher *sp, SceGxmFragmentProgram *p) {
+	vgl_gxc_reset();
+	return sceGxmShaderPatcherReleaseFragmentProgram(sp, p);
+}
+
+static inline __attribute__((always_inline)) int vgl_gxc_ReleaseVertexProgram(SceGxmShaderPatcher *sp, SceGxmVertexProgram *p) {
+	vgl_gxc_reset();
+	return sceGxmShaderPatcherReleaseVertexProgram(sp, p);
 }
 
 // (the real functions are called inside the wrappers above: a function-like macro is not expanded in its own expansion or when the name is not
@@ -111,8 +222,12 @@ static inline __attribute__((always_inline)) int vgl_gxc_SetFragmentTexture(SceG
 #define sceGxmSetFragmentTexture(ctx, i, t) vgl_gxc_SetFragmentTexture(ctx, i, t)
 #define sceGxmBeginScene(...) ({ vgl_gxc_reset(); int vgl_gxc_r_ = sceGxmBeginScene(__VA_ARGS__); vgl_gxc_reset(); vgl_gxc_r_; })
 #define sceGxmEndScene(...) ({ vgl_gxc_reset(); int vgl_gxc_r_ = sceGxmEndScene(__VA_ARGS__); vgl_gxc_reset(); vgl_gxc_r_; })
-#define sceGxmDrawPrecomputed(...) ({ int vgl_gxc_r_ = sceGxmDrawPrecomputed(__VA_ARGS__); vgl_gxc_reset(); vgl_gxc_r_; })
+#define sceGxmDrawPrecomputed(ctx, d) vgl_gxc_DrawPrecomputed(ctx, d)
 #define sceGxmSetPrecomputedVertexState(...) ({ sceGxmSetPrecomputedVertexState(__VA_ARGS__); vgl_gxc_reset(); })
+#define sceGxmSetPrecomputedFragmentState(...) ({ vgl_gxc_reset(); sceGxmSetPrecomputedFragmentState(__VA_ARGS__); vgl_gxc_reset(); })
+#define sceGxmShaderPatcherForceUnregisterProgram(sp, id) vgl_gxc_ForceUnregisterProgram(sp, id)
+#define sceGxmShaderPatcherReleaseFragmentProgram(sp, p) vgl_gxc_ReleaseFragmentProgram(sp, p)
+#define sceGxmShaderPatcherReleaseVertexProgram(sp, p) vgl_gxc_ReleaseVertexProgram(sp, p)
 
 #ifdef GXM_STATE_CACHE
 /*
@@ -230,21 +345,68 @@ static inline __attribute__((always_inline)) void vgl_gxs_RegionClip(SceGxmConte
 	if (vgl_gxs_need(ctx, GXS_REGIONCLIP, a, 5)) sceGxmSetRegionClip(ctx, m, x0, y0, x1, y1);
 }
 static inline __attribute__((always_inline)) int vgl_gxs_VertexTexture(SceGxmContext *ctx, unsigned int idx, const SceGxmTexture *tex) {
-	if (idx < 4) { // (the shaders of the games use unit 0; the kinds of units 4 and up do not exist)
+	if (idx < 4 && tex) { // (the shaders of the games use unit 0; the kinds of units 4 and up do not exist)
 		const uint32_t *w = (const uint32_t *)tex;
 		if (!vgl_gxs_need(ctx, GXS_VTEX0 + idx, w, 4))
 			return 0;
+		int r = sceGxmSetVertexTexture(ctx, idx, tex);
+		if (ctx == gxm_context) {
+			if (!r) {
+				vgl_gxc.vtex[idx][0] = w[0];
+				vgl_gxc.vtex[idx][1] = w[1];
+				vgl_gxc.vtex[idx][2] = w[2];
+				vgl_gxc.vtex[idx][3] = w[3];
+				vgl_gxc.vtex_valid |= (uint8_t)(1u << idx);
+			} else {
+				vgl_gxc.vtex_valid &= (uint8_t)~(1u << idx);
+			}
+		}
+		return r;
 	}
+	if (ctx == gxm_context && idx < 4)
+		vgl_gxc.vtex_valid &= (uint8_t)~(1u << idx);
 	return sceGxmSetVertexTexture(ctx, idx, tex);
 }
 static inline __attribute__((always_inline)) int vgl_gxs_VertexDefaultUBuf(SceGxmContext *ctx, const void *b) {
-	if (!vgl_gxs_need(ctx, GXS_VDEFUBUF, GXS_ARGS1((uintptr_t)b), 1))
-		return 0;
+	vgl_gxs_calls[GXS_VDEFUBUF]++;
+	if (ctx == gxm_context) {
+		const int active = (vgl_gxs_mask & GXS_GROUP_UBUF) != 0;
+		if (active && b && (vgl_gxs_valid & (1u << GXS_VDEFUBUF)) && b == vgl_gxc.vunif_ptr) {
+			vgl_gxs_skipped[GXS_VDEFUBUF]++;
+			return 0;
+		}
+		int r = sceGxmSetVertexDefaultUniformBuffer(ctx, b);
+		if (r || !active) {
+			vgl_gxc.vunif_ptr = NULL;
+			vgl_gxs_valid &= ~(1u << GXS_VDEFUBUF);
+		} else {
+			vgl_gxc.vunif_ptr = b;
+			vgl_gxs_val[GXS_VDEFUBUF][0] = (uint32_t)(uintptr_t)b;
+			vgl_gxs_valid |= (1u << GXS_VDEFUBUF);
+		}
+		return r;
+	}
 	return sceGxmSetVertexDefaultUniformBuffer(ctx, b);
 }
 static inline __attribute__((always_inline)) int vgl_gxs_FragmentDefaultUBuf(SceGxmContext *ctx, const void *b) {
-	if (!vgl_gxs_need(ctx, GXS_FDEFUBUF, GXS_ARGS1((uintptr_t)b), 1))
-		return 0;
+	vgl_gxs_calls[GXS_FDEFUBUF]++;
+	if (ctx == gxm_context) {
+		const int active = (vgl_gxs_mask & GXS_GROUP_UBUF) != 0;
+		if (active && b && (vgl_gxs_valid & (1u << GXS_FDEFUBUF)) && b == vgl_gxc.funif_ptr) {
+			vgl_gxs_skipped[GXS_FDEFUBUF]++;
+			return 0;
+		}
+		int r = sceGxmSetFragmentDefaultUniformBuffer(ctx, b);
+		if (r || !active) {
+			vgl_gxc.funif_ptr = NULL;
+			vgl_gxs_valid &= ~(1u << GXS_FDEFUBUF);
+		} else {
+			vgl_gxc.funif_ptr = b;
+			vgl_gxs_val[GXS_FDEFUBUF][0] = (uint32_t)(uintptr_t)b;
+			vgl_gxs_valid |= (1u << GXS_FDEFUBUF);
+		}
+		return r;
+	}
 	return sceGxmSetFragmentDefaultUniformBuffer(ctx, b);
 }
 // Uniform buffer objects: the buffer index is part of the key (eight slots, valid bit per slot); the kinds count the calls.
@@ -291,8 +453,26 @@ static inline __attribute__((always_inline)) int vgl_gxs_FragmentUBO(SceGxmConte
 #define sceGxmSetVertexUniformBuffer(ctx, i, b) vgl_gxs_VertexUBO(ctx, i, b)
 #define sceGxmSetFragmentUniformBuffer(ctx, i, b) vgl_gxs_FragmentUBO(ctx, i, b)
 // (a reserve binds a new default buffer itself: the cached pointer is no longer the current one)
-#define sceGxmReserveVertexDefaultUniformBuffer(ctx, ...) ({ vgl_gxs_valid &= ~(1u << GXS_VDEFUBUF); sceGxmReserveVertexDefaultUniformBuffer(ctx, __VA_ARGS__); })
-#define sceGxmReserveFragmentDefaultUniformBuffer(ctx, ...) ({ vgl_gxs_valid &= ~(1u << GXS_FDEFUBUF); sceGxmReserveFragmentDefaultUniformBuffer(ctx, __VA_ARGS__); })
+#define sceGxmReserveVertexDefaultUniformBuffer(ctx, ...) ({ SceGxmContext *_gxm_ctx = (ctx); if (_gxm_ctx == gxm_context) { vgl_gxc.vunif_ptr = NULL; vgl_gxs_valid &= ~(1u << GXS_VDEFUBUF); } sceGxmReserveVertexDefaultUniformBuffer(_gxm_ctx, __VA_ARGS__); })
+#define sceGxmReserveFragmentDefaultUniformBuffer(ctx, ...) ({ SceGxmContext *_gxm_ctx = (ctx); if (_gxm_ctx == gxm_context) { vgl_gxc.funif_ptr = NULL; vgl_gxs_valid &= ~(1u << GXS_FDEFUBUF); } sceGxmReserveFragmentDefaultUniformBuffer(_gxm_ctx, __VA_ARGS__); })
+#else // !GXM_STATE_CACHE
+static inline __attribute__((always_inline)) int vgl_gxc_VertexTexture(SceGxmContext *ctx, unsigned int idx, const SceGxmTexture *tex) {
+	int r = sceGxmSetVertexTexture(ctx, idx, tex);
+	if (ctx == gxm_context && idx < 4) {
+		if (!r && tex) {
+			const uint32_t *w = (const uint32_t *)tex;
+			vgl_gxc.vtex[idx][0] = w[0];
+			vgl_gxc.vtex[idx][1] = w[1];
+			vgl_gxc.vtex[idx][2] = w[2];
+			vgl_gxc.vtex[idx][3] = w[3];
+			vgl_gxc.vtex_valid |= (uint8_t)(1u << idx);
+		} else {
+			vgl_gxc.vtex_valid &= (uint8_t)~(1u << idx);
+		}
+	}
+	return r;
+}
+#define sceGxmSetVertexTexture(ctx, i, t) vgl_gxc_VertexTexture(ctx, i, t)
 #endif // GXM_STATE_CACHE
 
 #endif

@@ -1,5 +1,6 @@
 /build/
 *.o
+*.d
 *.a
 *.elf
 *.vpk

@@ -4,6 +4,7 @@
 
 static uint32_t gc_requested;
 static uint32_t gc_completed;
+static int gc_drain_frames;
 static int gc_ready;
 static int gc_broken;
 static const char *volatile gc_failure_operation;
@@ -35,6 +36,10 @@ static int gc_return_credit(void) {
 }
 
 static void gc_advance_producer(void) {
+	if (frame_elem_purge_idx > 0 || frame_rt_purge_idx > 0)
+		gc_drain_frames = FRAME_PURGE_FREQ - 1;
+	else if (gc_drain_frames > 0)
+		gc_drain_frames--;
 	frame_purge_idx = (frame_purge_idx + 1) % FRAME_PURGE_SLOTS;
 	frame_elem_purge_idx = 0;
 	frame_rt_purge_idx = 0;
@@ -75,6 +80,13 @@ static int gc_enqueue(uint32_t *ticket) {
 	}
 	if (ticket) *ticket = target;
 	return 1;
+}
+
+static int gc_enqueue_if_needed(void) {
+	// Skip waking the GC worker when every purge ring slot is known empty (keeps ring & semaphore symmetry exact).
+	if (frame_elem_purge_idx == 0 && frame_rt_purge_idx == 0 && gc_drain_frames == 0)
+		return 1;
+	return gc_enqueue(NULL);
 }
 
 static void gc_publish_completion(void) {

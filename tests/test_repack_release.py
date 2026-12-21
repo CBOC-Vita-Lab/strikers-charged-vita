@@ -160,6 +160,19 @@ class RepackReleaseTests(unittest.TestCase):
             with self.subTest(raw=raw[:12]):
                 self.assert_rejected(raw)
 
+    def test_repack_includes_all_repository_licenses_including_non_txt_notices(self):
+        self.donor(sfo())
+        result = self.run_tool("--app-version", "02.20")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with zipfile.ZipFile(self.output) as archive:
+            names = set(archive.namelist())
+            for expected in ("licenses/COPYING.NEWLIB", "licenses/COPYING.LIBGLOSS",
+                             "licenses/vitaGL-COPYING.LESSER", "licenses/THIRD_PARTY_NOTICES.md",
+                             "licenses/LGPL-2.1.txt", "licenses/test.txt"):
+                self.assertIn(expected, names)
+            self.assertEqual(archive.read("licenses/COPYING.NEWLIB"),
+                             (ROOT / "licenses/COPYING.NEWLIB").read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

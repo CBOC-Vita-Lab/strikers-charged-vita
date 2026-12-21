@@ -17,8 +17,10 @@
 #include "Game/Effects/EmissionManager.h"
 #include "Game/Effects/ParticleSystem.h"
 #ifdef NP_NATIVE
+#include "np/fps.h"
 #include "np/fx.h"
 #include "np/stadiumcut.h"
+#include "Game/Render/MegastrikeBackgroundOverlay.h"
 #include <stdio.h>
 #include "np/fxtight.h"
 #endif
@@ -759,7 +761,12 @@ bool RenderParticleSystem(ParticleSystem* source, GLView* view,
         NpStadiumCutLogTemplate((unsigned)t->m_uHashID, (int)t->m_eBlend, (unsigned)t->m_hTexture, t->mProperties[1]->base * t->mProperties[2]->base, t->m_rParticleLife.base, t->m_fFountainLife, (int)source->m_uLayer, (int)source->m_NumParticles);
     }
     if (NpStadiumCutHas(NP_CUT_AMBIENTFX) && NpStadiumCutFxHashed((unsigned)source->m_pTemplate->m_uHashID)) return true;   // MSC_STADIUM_CUT bit 32
-    if (isWarble && NpStadiumCutHas(NP_CUT_WARBLE))   // MSC_STADIUM_CUT bit 1: no heat shimmer, so gWarbleEnabled stays false and the pre-warble copy, offset pass and composite are not made
+    // GFX-1: cut heat shimmer only in SMOOTH 60 live play (MSC_FPS auto, or any frame at 60; TASK_GAMEPLAY without the Mega Strike overlay, the MSC_SHADOW_LIVE test).
+    // 30 LOCKED and every held scene (replays, walk-outs, celebrations, Mega Strikes) keep it. A relief to 30 inside SMOOTH 60 live play stays cut, so a climb's
+    // proof measures the same GPU work the 60 then draws and the shimmer does not blink on and off with each 60 <-> 30 switch. Render only (no simulation state).
+    const bool warbleLive60 = (NpFpsMode() == 4 || NpFpsPolicy() == 2) && nlTaskManager::m_pInstance != 0 &&
+        nlTaskManager::m_pInstance->mCurrentState == TASK_GAMEPLAY && !gMegastrikeBackgroundOverlay.mActive;
+    if (isWarble && warbleLive60 && NpStadiumCutHas(NP_CUT_WARBLE))   // MSC_STADIUM_CUT bit 1: no heat shimmer in live 60, so gWarbleEnabled stays false and the pre-warble copy, offset pass and composite are not made
     {
         NpStadiumCutCount(NP_CUT_WARBLE, 1);
         return true;

@@ -103,6 +103,39 @@ describe('public board memo recheck', () => {
     expect(calls.n).toBeLessThanOrEqual(22);
   });
 
+  it('boardMemo strips internal x-msc-budget and x-msc-block headers before caching', async () => {
+    const { env, worker } = await setup({});
+    const mockEnv = {
+      ...env,
+      GAME: {
+        idFromName: () => 'main',
+        get: () => ({
+          fetch: async () => new Response(JSON.stringify({ board: 'season', rows: [] }), {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'cache-control': 'public, max-age=60',
+              'x-msc-budget': 'browse-over',
+              'x-msc-block': 'addr',
+            },
+          }),
+        }),
+      },
+    };
+    const r1 = await worker.fetch(new Request('https://svc.invalid/v1/public/leaderboard?board=season', {
+      headers: { 'cf-connecting-ip': '203.0.113.10' },
+    }), mockEnv);
+    expect(r1.status).toBe(200);
+    // Second request hits boardMemo (different IP so gate doesn't block addr, and route is on): stripped internal headers must not appear
+    const r2 = await worker.fetch(new Request('https://svc.invalid/v1/public/leaderboard?board=season', {
+      headers: { 'cf-connecting-ip': '203.0.113.11' },
+    }), mockEnv);
+    expect(r2.status).toBe(200);
+    expect(r2.headers.get('x-msc-cache')).toBe('hit');
+    expect(r2.headers.get('x-msc-budget')).toBeNull();
+    expect(r2.headers.get('x-msc-block')).toBeNull();
+  });
+
   it('memoizes GET /v1/info for 5 s keyed by X-Msc-Build and clears on /v1/admin/switches', async () => {
     const { srv, calls, go, env, worker } = await setup({ ADMIN_TOKEN: 'adm-secret-test' });
     const a = await signUp(srv, 'MemoA1', 2);

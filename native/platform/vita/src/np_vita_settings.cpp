@@ -44,6 +44,7 @@ extern "C" void VgxQuiesceCancel(void) __attribute__((weak));
 
 extern "C" bool np_vita_radio_dialog_active(void) __attribute__((weak));
 extern "C" const char* NpGameRootPath(void);
+extern "C" void NpNativeSettingsSetOpenError(const char* enReason, int finalFailure) __attribute__((weak));   // MEM-2: platform/sdk/net/np_native_settings.cpp
 namespace NpChangeGuardVita { void SettingsSaved() __attribute__((weak)); }   // np_change_guard_vita.cpp (r16 F2): a saved screen clears the start check's failed-start count
 bool NpLanActive();   // platform/sdk/net/np_lan.cpp: a multiplayer session (any phase) exists
 bool NpOnlineFlowActive();   // platform/sdk/dwc/np_online_flow.cpp: between selecting the online entry and leaving its screens
@@ -55,6 +56,8 @@ constexpr const char* kSettingsFile = "ux0:/data/mscharged/np-player.txt";
 constexpr const char* kSettingsBackup = "ux0:/data/mscharged/np-player.txt.bak";
 constexpr const char* kOpenMarker = "ux0:/data/mscharged/np-settings-open";
 constexpr const char* kMenuScript = "ux0:/data/mscharged/np-settings-menu-script";
+
+bool g_safeNoKubridge = false;
 
 bool ReadFile(const char* path, std::string& out) {
     const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
@@ -182,6 +185,8 @@ const char* SavedFilePath() {
     return kSettingsFile;
 }
 
+bool SafeNoKubridge() { return g_safeNoKubridge; }
+
 bool Requested(int argc, char** argv) {
     // what the system passed (a LiveArea start has no arguments; the relaunch of "Save and start" has "-play"), for the log of a console test
     if (argc > 0 && argv)
@@ -197,6 +202,10 @@ bool Requested(int argc, char** argv) {
     }
     const bool parameter = ReadSettingsParameter();
     g_openRequest.Seed(parameter);
+    if (HasArgument(argc, argv, "-nokubridge")) {
+        g_safeNoKubridge = true;
+        setenv("MSC_VITA_KUBRIDGE_FLUSH", "0", 1);
+    }
     if (HasArgument(argc, argv, "-play")) return false;   // started again by "Save and start"
     if (Exists(kOpenMarker)) return true;
     // set18: "-settings" is the old LiveArea tile (gone since 1.3's template.xml content-rev 5; a console keeps the tile until the bubble is refreshed). It no longer opens a settings
@@ -208,7 +217,13 @@ bool Requested(int argc, char** argv) {
     // moment after the start, which the first samples may miss.
     for (int i = 0; i < 10; ++i) {
         VitaInput::Raw raw;
-        if (VitaInput::Read(raw) && (raw.buttons & (VitaInput::kLTrigger | VitaInput::kRTrigger)) == (VitaInput::kLTrigger | VitaInput::kRTrigger)) return true;
+        if (VitaInput::Read(raw) && (raw.buttons & (VitaInput::kLTrigger | VitaInput::kRTrigger)) == (VitaInput::kLTrigger | VitaInput::kRTrigger)) {
+            // v2.2: SAFE START (L + R) disables optional kubridge D-cache flush calls even if np-player.txt opted in.
+            g_safeNoKubridge = true;
+            setenv("MSC_VITA_KUBRIDGE_FLUSH", "0", 1);
+            std::fprintf(stderr, "[settings] SAFE START (L+R): MSC_VITA_KUBRIDGE_FLUSH=0\n");
+            return true;
+        }
         sceKernelDelayThread(16 * 1000);
     }
     return false;
@@ -226,8 +241,10 @@ void RequestOpen() {
     // decided again at the press (the pause menu decided when it was made): not in a LAN/online session, nor while one is being set up
     if (NpLanActive() || NpOnlineFlowActive()) {
         VitaLog::Note("Settings not opened: a multiplayer session is running or being set up");
+        if (NpNativeSettingsSetOpenError) NpNativeSettingsSetOpenError("Leave multiplayer before opening ONLINE ACCOUNT.", 1);
         return;
     }
+    if (NpNativeSettingsSetOpenError) NpNativeSettingsSetOpenError(nullptr, 0);
     g_menuRequest = true;
 }
 
@@ -418,6 +435,7 @@ Result Run(bool running) {
                 }
                 if (previous == 0xFFFFFFFFu) pick = 0;   // the first sample only sets what is held (L + R, or Cross of the LiveArea tap)
                 previous = b;
+                // D22-4 / UI-1: keep Cross = confirm and Circle/Square = back consistently across 100% of screens.
                 if (pick & VitaInput::kUp) key = kKeyUp;
                 else if (pick & VitaInput::kDown) key = kKeyDown;
                 else if (pick & VitaInput::kLeft) key = kKeyLeft;
@@ -598,7 +616,9 @@ Result Run(bool running) {
     if (result == Result::kStart) {
         // The game starts again as a fresh process so that every variable of the new file is read where the game reads it. If the system will not do that,
         // the caller reads the file again and goes on in this process.
-        char* argv[] = {const_cast<char*>("-play"), nullptr};
+        char* argvNoKu[] = {const_cast<char*>("-play"), const_cast<char*>("-nokubridge"), nullptr};
+        char* argvPlain[] = {const_cast<char*>("-play"), nullptr};
+        char** argv = g_safeNoKubridge ? argvNoKu : argvPlain;
         const bool cancelled = VitaPlan::CancelPendingStart();
         const int rc = sceAppMgrLoadExec("app0:eboot.bin", argv, nullptr);
         VitaPlan::RestorePendingStart(cancelled);
@@ -640,12 +660,16 @@ void Pump() {
     // 1.3: never over a LAN/online match: the screen takes the display and the game thread stops, which would desync the peers. An old shortcut's press is dropped (logged).
     if (g_openRequest.Pending() && (NpLanActive() || NpOnlineFlowActive())) {
         g_openRequest.Opened();
+        if (NpNativeSettingsSetOpenError) NpNativeSettingsSetOpenError("Leave multiplayer before opening ONLINE ACCOUNT.", 1);
         VitaLog::Note("Settings not opened: a multiplayer session is running (leave it first)");
         return;
     }
     if (!g_openRequest.Pending() || VitaBootScreen::Active() || (np_vita_radio_dialog_active && np_vita_radio_dialog_active())) return;
     const auto failed = [] {
-        if (g_openRequest.Failed()) VitaLog::Note("Settings could not open after 3 tries: the press was dropped, the game goes on");
+        const bool gaveUp = g_openRequest.Failed();
+        if (NpNativeSettingsSetOpenError)
+            NpNativeSettingsSetOpenError("Could not open ONLINE ACCOUNT right now. Try again.", gaveUp ? 1 : 0);
+        if (gaveUp) VitaLog::Note("Settings could not open after 3 tries: the press was dropped, the game goes on");
     };
     if (!VitaPlatform::BeginSettings()) {
         failed();
@@ -658,6 +682,7 @@ void Pump() {
         return;
     }
     g_openRequest.Opened();
+    if (NpNativeSettingsSetOpenError) NpNativeSettingsSetOpenError(nullptr, 0);
     std::fprintf(stderr, "[settings] returned to running game\n");
     VitaLog::Flush();
 }
@@ -683,6 +708,9 @@ extern "C" bool NpNativeSettingsBackendRestart(void) { return NpSettingsScreen::
 extern "C" bool NpNativeSettingsBackendOpenAll(void) {
     NpSettingsScreen::RequestOpen();
     return true;
+}
+extern "C" bool NpNativeSettingsBackendOnlineBlocked(void) {
+    return NpLanActive() || NpOnlineFlowActive();
 }
 
 // platform/sdk/net/np_pause_settings.cpp reaches the screen through this (a weak reference there: other builds have none)

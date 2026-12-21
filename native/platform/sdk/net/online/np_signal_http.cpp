@@ -124,6 +124,7 @@ public:
         for (size_t i = 0; i < queue_.size(); ++i)
             if (queue_[i].kind == K_ENDPOINT) { queue_.erase(queue_.begin() + long(i)); break; }   // only the newest matters
         queue_.push_back(j);
+        PreemptHeldPoll();
     }
 
     void ReportPunch(const PunchReport& r) override {
@@ -138,6 +139,7 @@ public:
         else snprintf(body, sizeof body, "{\"result\":\"fail\",\"path\":\"direct\",\"ms\":%u}", ms);
         j.body = body;
         queue_.push_back(j);
+        PreemptHeldPoll();
     }
 
     void SetRelayOnly(bool on) override {
@@ -150,7 +152,7 @@ public:
         turnState_ = TURN_WORKING;
         turnError_[0] = 0;
         for (size_t i = 0; i < queue_.size(); ++i)
-            if (queue_[i].kind == K_TURN) return;
+            if (queue_[i].kind == K_TURN) { PreemptHeldPoll(); return; }
         Job j;
         j.kind = K_TURN;
         j.method = "POST";
@@ -159,6 +161,7 @@ public:
         JsonEscapeAppend(&j.body, code_);
         j.body += "}";
         queue_.push_back(j);
+        PreemptHeldPoll();
     }
     TurnStatus TurnState() const override { return turnState_; }
     const TurnInfo& Turn() const override { return turn_; }
@@ -178,6 +181,7 @@ public:
         j.method = "POST";
         j.path = "/v1/rooms/" + std::string(code_) + "/started";
         queue_.push_back(j);
+        PreemptHeldPoll();
     }
 
     void Leave() override {
@@ -199,6 +203,7 @@ public:
         HttpPump();
         if (status_ != WORKING && status_ != IN_ROOM) return;
         const uint64_t now = now_(nowCtx_);
+        if (!queue_.empty() && now >= retryAt_) PreemptHeldPoll();
         if (cur_) {
             HttpResponse r;
             const int rc = HttpPoll(cur_, &r);
@@ -361,6 +366,16 @@ private:
         }
         b += "}";
         return b;
+    }
+
+    // NET-4: urgent signaling jobs (endpoint, punch report, relay credentials, started) must not wait behind a long held room poll
+    // (12-45 s, especially with MSC_NET_PACE_HINTS=1). Cancel the held K_POLL so Poll() immediately sends the urgent job first.
+    void PreemptHeldPoll() {
+        if (cur_ && curJob_.kind == K_POLL && curJob_.extraTimeoutMs > 0) {
+            HttpCancel(cur_);
+            cur_ = 0;
+            nextPoll_ = 0;
+        }
     }
 
     void StartJob(Job& j, uint64_t now) {

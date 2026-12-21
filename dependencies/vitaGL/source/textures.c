@@ -77,6 +77,7 @@ texture *vgl_uncached_tex_tail = NULL;
 texture_unit texture_units[COMBINED_TEXTURE_IMAGE_UNITS_NUM]; // Available texture units
 texture texture_slots[TEXTURES_NUM]; // Available texture slots
 sampler *samplers[COMBINED_TEXTURE_IMAGE_UNITS_NUM] = {NULL}; // Sampler objects bindings
+uint32_t vgl_samplers_active_mask = 0; // Bitmask of non-NULL samplers[] units
 
 void *color_table = NULL; // Current in-use color table
 int8_t server_texture_unit = 0; // Current in use server side texture unit
@@ -274,6 +275,10 @@ static inline __attribute__((always_inline)) void _glTexParameterx(texture *tex,
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
 	}
+	tex->gxm_tex_ver++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prev_ident = 0;
 }
 
 static inline __attribute__((always_inline)) void _glTexParameteri(texture *tex, GLenum target, GLenum pname, GLint param) {
@@ -468,6 +473,10 @@ static inline __attribute__((always_inline)) void _glTexParameteri(texture *tex,
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
 	}
+	tex->gxm_tex_ver++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prev_ident = 0;
 }
 
 static inline __attribute__((always_inline)) void _glTexImage2D_CubeIMPL(texture *tex, GLint level, GLint internalFormat, GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid *data, int index) {
@@ -586,6 +595,10 @@ static inline __attribute__((always_inline)) void _glTexImage2D_CubeIMPL(texture
 	vglSetTexMipmapCount(&tex->gxm_tex, tex->use_mips ? tex->mip_count : 0);
 	if (gamma_correction)
 		vglSetTexGammaMode(&tex->gxm_tex, SCE_GXM_TEXTURE_GAMMA_BGR);
+	tex->gxm_tex_ver++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prev_ident = 0;
 }
 
 static inline __attribute__((always_inline)) void _glTexImage2D_FlatIMPL(texture *tex, GLint level, GLint internalFormat, GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid *data) {
@@ -609,7 +622,7 @@ static inline __attribute__((always_inline)) void _glTexImage2D_FlatIMPL(texture
 	case GL_ALPHA:
 		switch (type) {
 		case GL_UNSIGNED_BYTE:
-			if (internalFormat == GL_RED || internalFormat == GL_ALPHA || internalFormat == GL_INTENSITY) // 0053: GL_INTENSITY is U8_RRRR, one byte a texel like U8_R: the bytes go in as they are
+			if (internalFormat == GL_RED || internalFormat == GL_R8 || internalFormat == GL_ALPHA || internalFormat == GL_INTENSITY) // 0053: GL_INTENSITY is U8_RRRR, one byte a texel like U8_R: the bytes go in as they are
 				fast_store = GL_TRUE;
 			else
 				read_cb = read_r8;
@@ -943,6 +956,10 @@ static inline __attribute__((always_inline)) void _glTexImage2D_FlatIMPL(texture
 		vglSetTexPalette(&tex->gxm_tex, tex->palette_data);
 		tex->palette_data = NULL;
 	}
+	tex->gxm_tex_ver++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prev_ident = 0;
 }
 
 static inline __attribute__((always_inline)) void _glTexSubImage2D(texture *tex, GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const GLvoid *pixels) {
@@ -957,25 +974,40 @@ static inline __attribute__((always_inline)) void _glTexSubImage2D(texture *tex,
 	uint32_t po2_w = 0;
 	uint32_t po2_h;
 
+	const int max_mips = tex->mip_count > 0 ? tex->mip_count : 1;
+	const GLboolean is_2d_target =
+#ifdef HAVE_UNPURE_TEXFORMATS
+		(target == GL_TEXTURE_2D || target == GL_TEXTURE_1D);
+#else
+		(target == GL_TEXTURE_2D);
+#endif
+	if (tex->status != TEX_VALID) {
 #ifndef SKIP_ERROR_HANDLING
-	if (xoffset + width > orig_w) {
-		SET_GL_ERROR(GL_INVALID_VALUE)
-	} else if (yoffset + height > orig_h) {
-		SET_GL_ERROR(GL_INVALID_VALUE)
-	} else if (level < 0) {
-		SET_GL_ERROR_WITH_VALUE(GL_INVALID_VALUE, level)
-	} else if (xoffset < 0) {
-		SET_GL_ERROR_WITH_VALUE(GL_INVALID_VALUE, xoffset)
-	} else if (yoffset < 0) {
-		SET_GL_ERROR_WITH_VALUE(GL_INVALID_VALUE, yoffset)
-	} else if (width < 0) {
-		SET_GL_ERROR_WITH_VALUE(GL_INVALID_VALUE, width)
-	} else if (height < 0) {
-		SET_GL_ERROR_WITH_VALUE(GL_INVALID_VALUE, height)
-	} else if (tex->status != TEX_VALID) {
 		SET_GL_ERROR(GL_INVALID_OPERATION)
+#else
+		return;
+#endif
 	}
-#endif	
+	if (level < 0 || (is_2d_target && level >= max_mips)) {
+#ifndef SKIP_ERROR_HANDLING
+		SET_GL_ERROR_WITH_VALUE(GL_INVALID_VALUE, level)
+#else
+		return;
+#endif
+	}
+	const uint32_t level_w = (level > 0) ? ((level < 31 && (orig_w >> level)) ? (orig_w >> level) : 1u) : orig_w;
+	const uint32_t level_h = (level > 0) ? ((level < 31 && (orig_h >> level)) ? (orig_h >> level) : 1u) : orig_h;
+	if (xoffset < 0 || yoffset < 0 || width < 0 || height < 0 ||
+		(uint32_t)xoffset > level_w || (uint32_t)width > level_w - (uint32_t)xoffset ||
+		(uint32_t)yoffset > level_h || (uint32_t)height > level_h - (uint32_t)yoffset) {
+#ifndef SKIP_ERROR_HANDLING
+		SET_GL_ERROR(GL_INVALID_VALUE)
+#else
+		return;
+#endif
+	}
+	if (width == 0 || height == 0)
+		return;
 
 	// 0058: a level the texture's chain does not hold has no room in its block (the chain stops where the smaller side reaches 1, and mip_count never counts past it)
 	if (level < 0 || (level > 0 && (level >= tex->mip_count || (uint32_t)level >= vgl_mip_chain_levels(nearest_po2(orig_w), nearest_po2(orig_h)))))
@@ -986,6 +1018,8 @@ static inline __attribute__((always_inline)) void _glTexSubImage2D(texture *tex,
 #endif
 
 #ifndef TEXTURES_SPEEDHACK
+	if (!tex->data)
+		return;
 	// Copying the texture in a new mem location and dirtying old one
 	if (tex->last_frame != OBJ_NOT_USED && (vgl_framecount - tex->last_frame <= FRAME_PURGE_FREQ)) {
 		uint32_t size;
@@ -1005,16 +1039,42 @@ static inline __attribute__((always_inline)) void _glTexSubImage2D(texture *tex,
 			size = orig_h * VGL_ALIGN(orig_w, 8) * bpp;
 		}
 		void *texture_data = gpu_alloc_mapped_for_gpu(size);
-		vgl_fast_memcpy(texture_data, tex->data, size);
+		if (!texture_data)
+			return;
+		const GLboolean full_overwrite =
+			target == GL_TEXTURE_2D && pixels != NULL && level == 0 &&
+			xoffset == 0 && yoffset == 0 && width > 0 && height > 0 &&
+			(uint32_t)width == orig_w && (uint32_t)height == orig_h &&
+			tex->mip_count <= 1 &&
+			sceGxmTextureGetType(&tex->gxm_tex) == SCE_GXM_TEXTURE_LINEAR &&
+			((type == GL_UNSIGNED_BYTE &&
+			  (format == GL_RGBA || format == GL_RGB || format == GL_BGRA || format == GL_BGR ||
+			   format == GL_RED || format == GL_R8 || format == GL_ALPHA || format == GL_LUMINANCE ||
+			   format == GL_LUMINANCE_ALPHA || format == GL_RG || format == GL_RG8)) ||
+			 (format == GL_RGB && type == GL_UNSIGNED_SHORT_5_6_5) ||
+			 (format == GL_RGBA &&
+			  (type == GL_UNSIGNED_SHORT_5_5_5_1 || type == GL_UNSIGNED_SHORT_4_4_4_4 ||
+			   type == GL_UNSIGNED_SHORT_1_5_5_5_REV)) ||
+			 (format == GL_BGRA &&
+			  (type == GL_UNSIGNED_INT_8_8_8_8_REV || type == GL_UNSIGNED_INT_8_8_8_8 ||
+			   type == GL_UNSIGNED_SHORT_1_5_5_5_REV)));
+		if (!full_overwrite) {
+			vgl_fast_memcpy(texture_data, tex->data, size);
+		}
 		gpu_free_texture_data(tex);
 		sceGxmTextureSetData(&tex->gxm_tex, texture_data);
 		tex->data = texture_data;
 		tex->last_frame = OBJ_NOT_USED;
+		tex->gxm_tex_ver++;
+		vgl_tex_unit_dirty = ~0u;
+		vgl_tex_unit_stale = ~0u;
 #ifdef HAVE_TEX_CACHE
 		mark_as_cacheable(tex)
 #endif
 	}
 #endif
+	if (!tex->data)
+		return;
 	// Calculating start address of requested texture modification
 	uint8_t *ptr = (uint8_t *)tex->data;
 	uint8_t data_bpp = 0;
@@ -1047,6 +1107,7 @@ static inline __attribute__((always_inline)) void _glTexSubImage2D(texture *tex,
 
 	// Detecting proper read callback and source bpp
 	switch (format) {
+	case GL_R8:
 	case GL_RED:
 	case GL_ALPHA:
 		switch (type) {
@@ -1197,6 +1258,7 @@ static inline __attribute__((always_inline)) void _glTexSubImage2D(texture *tex,
 				write_cb = write_bgra8888;
 			break;
 		case SCE_GXM_TEXTURE_FORMAT_L8:
+		case SCE_GXM_TEXTURE_FORMAT_U8_R:
 		case SCE_GXM_TEXTURE_FORMAT_U8_RRRR:
 		case SCE_GXM_TEXTURE_FORMAT_U8_R111:
 		case SCE_GXM_TEXTURE_FORMAT_P8_ABGR:
@@ -1235,11 +1297,12 @@ static inline __attribute__((always_inline)) void _glTexSubImage2D(texture *tex,
 			mip_stride = VGL_ALIGN(orig_w, 8) * bpp;
 		}
 		ptr += xoffset * bpp + yoffset * mip_stride;
+		uint8_t *flush_start = ptr;
 		if (fast_store) { // Internal format and input format are the same, we can take advantage of this
 			uint8_t *data = (uint8_t *)pixels;
 			uint32_t line_size = width * bpp;
 			uint32_t src_stride = (unpack_row_len ? unpack_row_len : width) * bpp;
-			if (xoffset == 0 && src_stride == mip_w * bpp && src_stride == mip_stride) {
+			if (xoffset == 0 && line_size == src_stride && src_stride == mip_stride) {
 				vgl_tex_copy(ptr, data, line_size * height); // 0051
 			} else {
 				for (int i = 0; i < height; i++) {
@@ -1247,6 +1310,8 @@ static inline __attribute__((always_inline)) void _glTexSubImage2D(texture *tex,
 					data += src_stride;
 					ptr += mip_stride;
 				}
+				if (height > 0 && __builtin_expect(vgl_addr_needs_dcache_flush(flush_start), 0))
+					vgl_dcache_flush(flush_start, (size_t)height * mip_stride);
 			}
 		} else { // Executing texture modification via callbacks
 			uint8_t *ptr_line = ptr;
@@ -1265,6 +1330,8 @@ static inline __attribute__((always_inline)) void _glTexSubImage2D(texture *tex,
 				ptr = ptr_line + mip_stride;
 				ptr_line = ptr;
 			}
+			if (height > 0 && __builtin_expect(vgl_addr_needs_dcache_flush(flush_start), 0))
+				vgl_dcache_flush(flush_start, (size_t)height * mip_stride);
 		}
 		break;
 	case GL_TEXTURE_CUBE_MAP_NEGATIVE_X:
@@ -1282,6 +1349,10 @@ static inline __attribute__((always_inline)) void _glTexSubImage2D(texture *tex,
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
 	}
+	tex->gxm_tex_ver++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prev_ident = 0;
 }
 
 void _glCompressedTexImage2D(texture *tex, GLenum target, GLint level, GLenum internalFormat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) {
@@ -1687,6 +1758,9 @@ void _glCompressedTexImage2D(texture *tex, GLenum target, GLint level, GLenum in
 		vglSetTexMipmapCount(&tex->gxm_tex, tex->use_mips ? tex->mip_count : 1);
 		if (gamma_correction)
 			vglSetTexGammaMode(&tex->gxm_tex, SCE_GXM_TEXTURE_GAMMA_BGR);
+		tex->gxm_tex_ver++;
+		vgl_tex_unit_dirty = ~0u;
+		vgl_tex_unit_stale = ~0u;
 		break;
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
@@ -1709,6 +1783,9 @@ void glPixelStorei(GLenum pname, GLint param) {
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, pname)
 	}
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prev_ident = 0;
 }
 
 inline __attribute__((always_inline)) void glGenTextures(GLsizei n, GLuint *res) {
@@ -1754,6 +1831,7 @@ inline __attribute__((always_inline)) void glGenTextures(GLsizei n, GLuint *res)
 			texture_slots[i].u_mode = SCE_GXM_TEXTURE_ADDR_REPEAT;
 			texture_slots[i].v_mode = SCE_GXM_TEXTURE_ADDR_REPEAT;
 			texture_slots[i].lod_bias = GL_MAX_TEXTURE_LOD_BIAS; // sceGxm range is 0 - (GL_MAX_TEXTURE_LOD_BIAS*2 + 1)
+			texture_slots[i].gxm_tex_ver++;
 		}
 		if (j >= n)
 			return;
@@ -1784,15 +1862,24 @@ void glBindTexture(GLenum target, GLuint texture) {
 	// Setting current in use texture id for the in use server texture unit
 	switch (target) {
 	case GL_TEXTURE_2D:
-		texture_units[server_texture_unit].tex_id[0] = texture;
+		if (texture_units[server_texture_unit].tex_id[0] != texture) {
+			texture_units[server_texture_unit].tex_id[0] = texture;
+			vgl_tex_unit_dirty |= (1u << (uint32_t)server_texture_unit);
+		}
 		break;
 #ifdef HAVE_UNPURE_TEXFORMATS
 	case GL_TEXTURE_1D:
-		texture_units[server_texture_unit].tex_id[1] = texture;
+		if (texture_units[server_texture_unit].tex_id[1] != texture) {
+			texture_units[server_texture_unit].tex_id[1] = texture;
+			vgl_tex_unit_dirty |= (1u << (uint32_t)server_texture_unit);
+		}
 		break;
 #endif
 	case GL_TEXTURE_CUBE_MAP:
-		texture_units[server_texture_unit].tex_id[2] = texture;
+		if (texture_units[server_texture_unit].tex_id[2] != texture) {
+			texture_units[server_texture_unit].tex_id[2] = texture;
+			vgl_tex_unit_dirty |= (1u << (uint32_t)server_texture_unit);
+		}
 		break;
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
@@ -1858,14 +1945,21 @@ void glDeleteTextures(GLsizei n, const GLuint *gl_textures) {
 				break;
 			}
 
+			texture_slots[i].gxm_tex_ver++;
 			for (int k = 0; k < TEXTURE_IMAGE_UNITS_NUM; k++) {
 				texture_unit *tex_unit = &texture_units[k];
-				if (i == tex_unit->tex_id[0])
+				if (i == tex_unit->tex_id[0]) {
 					tex_unit->tex_id[0] = 0;
-				if (i == tex_unit->tex_id[1])
+					vgl_tex_unit_dirty |= (1u << k);
+				}
+				if (i == tex_unit->tex_id[1]) {
 					tex_unit->tex_id[1] = 0;
-				if (i == tex_unit->tex_id[2])
+					vgl_tex_unit_dirty |= (1u << k);
+				}
+				if (i == tex_unit->tex_id[2]) {
 					tex_unit->tex_id[2] = 0;
+					vgl_tex_unit_dirty |= (1u << k);
+				}
 			}
 		}
 	}
@@ -2179,14 +2273,7 @@ void glActiveTexture(GLenum texture) {
 	}
 }
 
-void glGenerateMipmap(GLenum target) {
-	THREAD_SAFE()
-
-	// Setting some aliases to make code more readable
-	texture_unit *tex_unit = &texture_units[server_texture_unit];
-	int texture2d_idx = tex_unit->tex_id[0];
-	texture *tex = &texture_slots[texture2d_idx];
-
+static void _glGenerateMipmapTex(texture *tex, GLboolean generate, int max_levels) {
 #ifndef SKIP_ERROR_HANDLING
 	// Checking if current texture is valid
 	if (tex->status != TEX_VALID)
@@ -2195,54 +2282,15 @@ void glGenerateMipmap(GLenum target) {
 	else {
 		SceGxmTextureFormat fmt = vglGetTexFormat(&tex->gxm_tex);
 		if ((fmt >= SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP && fmt <= SCE_GXM_TEXTURE_BASE_FORMAT_UBC3)
-			|| fmt >= SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2 && fmt <= SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3) {
+			|| (fmt >= SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2 && fmt <= SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3)) {
 			SET_GL_ERROR(GL_INVALID_OPERATION)
 		}
 	}
 #endif
 
-	switch (target) {
-	case GL_TEXTURE_2D:
-		// Generating mipmaps to the max possible level
-		gpu_alloc_mipmaps(-1, tex);
-
-		// Setting texture parameters
-		vglSetTexUMode(&tex->gxm_tex, tex->u_mode);
-		vglSetTexVMode(&tex->gxm_tex, tex->v_mode);
-		vglSetTexMinFilter(&tex->gxm_tex, tex->min_filter);
-		vglSetTexMagFilter(&tex->gxm_tex, tex->mag_filter);
-		vglSetTexMipFilter(&tex->gxm_tex, tex->mip_filter);
-		vglSetTexLodBias(&tex->gxm_tex, tex->lod_bias);
-		vglSetTexMipmapCount(&tex->gxm_tex, tex->use_mips ? tex->mip_count : 0);
-
-		break;
-	default:
-		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
-	}
-}
-
-void glGenerateTextureMipmap(GLuint target) {
-	THREAD_SAFE()
-
-	// Setting some aliases to make code more readable
-	texture *tex = &texture_slots[target];
-
-#ifndef SKIP_ERROR_HANDLING
-	// Checking if current texture is valid
-	if (tex->status != TEX_VALID)
-		return;
-	// Checking if current texture is compressed
-	else {
-		SceGxmTextureFormat fmt = vglGetTexFormat(&tex->gxm_tex);
-		if ((fmt >= SCE_GXM_TEXTURE_BASE_FORMAT_PVRT2BPP && fmt <= SCE_GXM_TEXTURE_BASE_FORMAT_UBC3)
-			|| fmt >= SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P2 && fmt <= SCE_GXM_TEXTURE_BASE_FORMAT_YUV420P3) {
-			SET_GL_ERROR(GL_INVALID_OPERATION)
-		}
-	}
-#endif
-
-	// Generating mipmaps to the max possible level
-	gpu_alloc_mipmaps(-1, tex);
+	// Allocating (and optionally generating) mipmaps (max_levels <= 0 means full chain)
+	const int req_level = (max_levels > 0) ? (max_levels - 1) : -1;
+	gpu_alloc_mipmaps_ex(req_level, tex, generate);
 
 	// Setting texture parameters
 	vglSetTexUMode(&tex->gxm_tex, tex->u_mode);
@@ -2252,6 +2300,45 @@ void glGenerateTextureMipmap(GLuint target) {
 	vglSetTexMipFilter(&tex->gxm_tex, tex->mip_filter);
 	vglSetTexLodBias(&tex->gxm_tex, tex->lod_bias);
 	vglSetTexMipmapCount(&tex->gxm_tex, tex->use_mips ? tex->mip_count : 0);
+	tex->gxm_tex_ver++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prev_ident = 0;
+}
+
+static void _glGenerateMipmap(GLenum target, GLboolean generate, int max_levels) {
+	// Setting some aliases to make code more readable
+	texture_unit *tex_unit = &texture_units[server_texture_unit];
+	int texture2d_idx = tex_unit->tex_id[0];
+	texture *tex = &texture_slots[texture2d_idx];
+
+	switch (target) {
+	case GL_TEXTURE_2D:
+		_glGenerateMipmapTex(tex, generate, max_levels);
+		break;
+	default:
+		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
+	}
+}
+
+void glGenerateMipmap(GLenum target) {
+	THREAD_SAFE()
+	_glGenerateMipmap(target, GL_TRUE, -1);
+}
+
+void vglAllocTextureMips(GLenum target) {
+	THREAD_SAFE()
+	_glGenerateMipmap(target, GL_FALSE, -1);
+}
+
+void vglAllocTextureMipsLevels(GLenum target, int levels) {
+	THREAD_SAFE()
+	_glGenerateMipmap(target, GL_FALSE, levels);
+}
+
+void glGenerateTextureMipmap(GLuint target) {
+	THREAD_SAFE()
+	_glGenerateMipmapTex(&texture_slots[target], GL_TRUE, -1);
 }
 
 void glCopyTexImage2D(GLenum target, GLint level, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height, GLint border) {
@@ -2548,8 +2635,13 @@ void glDeleteSamplers(GLsizei n, const GLuint *smp) {
 
 	for (int i = 0; i < n; i++) {
 		for (int j = 0; j < COMBINED_TEXTURE_IMAGE_UNITS_NUM; j++) {
-			if (smp[i] == (GLuint)samplers[j])
+			if (smp[i] == (GLuint)samplers[j]) {
 				samplers[j] = NULL;
+				vgl_samplers_active_mask &= ~(1u << j);
+				vgl_tex_unit_dirty = ~0u;
+				vgl_tex_unit_stale = ~0u;
+				vgl_direct_tex_prev_ident = 0;
+			}
 		}
 		vgl_free((void *)smp[i]);
 	}
@@ -2563,7 +2655,16 @@ void glBindSampler(GLuint unit, GLuint smp) {
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_VALUE, unit)
 	}
 #endif
-	samplers[unit] = (sampler *)smp;
+	if (samplers[unit] != (sampler *)smp) {
+		samplers[unit] = (sampler *)smp;
+		if (smp)
+			vgl_samplers_active_mask |= (1u << unit);
+		else
+			vgl_samplers_active_mask &= ~(1u << unit);
+		vgl_tex_unit_dirty = ~0u;
+		vgl_tex_unit_stale = ~0u;
+		vgl_direct_tex_prev_ident = 0;
+	}
 }
 
 void glSamplerParameteri(GLuint target, GLenum pname, GLint param) {
@@ -2672,6 +2773,9 @@ void glSamplerParameteri(GLuint target, GLenum pname, GLint param) {
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, pname)
 	}
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prev_ident = 0;
 }
 
 void glSamplerParameterf(GLuint sampler, GLenum pname, GLfloat param) {
@@ -2732,10 +2836,17 @@ void vglTexAnisoOff(GLboolean off) {
 		return;
 	const uint32_t minf = (ti->control_words[0] >> 10) & 3;
 	if (off) {
-		if (minf == vgl_aniso_min)
+		if (minf == vgl_aniso_min) {
 			ti->control_words[0] = ((SCE_GXM_TEXTURE_FILTER_LINEAR << 10) & 0xC00) | (ti->control_words[0] & 0xFFFFF3FF);
+			tex->gxm_tex_ver++;
+			vgl_tex_unit_dirty = ~0u;
+			vgl_tex_unit_stale = ~0u;
+		}
 	} else if (minf == SCE_GXM_TEXTURE_FILTER_LINEAR && vglAnisoSizeOk(&tex->gxm_tex)) {
 		ti->control_words[0] = ((vgl_aniso_min << 10) & 0xC00) | (ti->control_words[0] & 0xFFFFF3FF);
+		tex->gxm_tex_ver++;
+		vgl_tex_unit_dirty = ~0u;
+		vgl_tex_unit_stale = ~0u;
 	}
 }
 
@@ -2795,6 +2906,9 @@ GLboolean vglTexMakeTiledTarget(void) {
 #ifndef TEXTURES_SPEEDHACK
 	tex->last_frame = OBJ_NOT_USED;
 #endif
+	tex->gxm_tex_ver++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
 	vgl_tiled_made++;
 	return GL_TRUE;
 }
@@ -2841,6 +2955,9 @@ GLboolean vglTileNativeEfb(void) {
 		return GL_FALSE;
 
 	tex->gxm_tex = tiled;
+	tex->gxm_tex_ver++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
 	++vgl_tiled_made;
 	return GL_TRUE;
 }
@@ -2912,13 +3029,23 @@ void vglSetupTexture(GLenum target, void *data, SceGxmTextureFormat format, SceG
 #ifdef HAVE_TEX_CACHE
 	mark_as_cacheable(tex)
 #endif
+	tex->gxm_tex_ver++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prev_ident = 0;
 }
 
 GLboolean vglSwizzleBoundTexture(void) { // (0020, utils/gpu_utils.c gpu_swizzle_texture)
 	texture_unit *tex_unit = &texture_units[server_texture_unit];
 	int texture2d_idx;
 	resolve_tex_target(GL_TEXTURE_2D, return GL_FALSE);
-	return gpu_swizzle_texture(&texture_slots[texture2d_idx]);
+	GLboolean ok = gpu_swizzle_texture(&texture_slots[texture2d_idx]);
+	if (ok) {
+		texture_slots[texture2d_idx].gxm_tex_ver++;
+		vgl_tex_unit_dirty = ~0u;
+		vgl_tex_unit_stale = ~0u;
+	}
+	return ok;
 }
 
 void vglOverloadTexDataPointer(GLenum target, void *data) {
@@ -2937,6 +3064,9 @@ void vglOverloadTexDataPointer(GLenum target, void *data) {
 	case GL_TEXTURE_1D:
 #endif
 		tex->data = data;
+		tex->gxm_tex_ver++;
+		vgl_tex_unit_dirty = ~0u;
+		vgl_tex_unit_stale = ~0u;
 		break;
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
@@ -2959,6 +3089,9 @@ void vglOverloadTexPaletteDataPointer(GLenum target, void *data) {
 	case GL_TEXTURE_1D:
 #endif
 		tex->palette_data = data;
+		tex->gxm_tex_ver++;
+		vgl_tex_unit_dirty = ~0u;
+		vgl_tex_unit_stale = ~0u;
 		break;
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
@@ -2978,6 +3111,9 @@ SceGxmTexture *vglGetGxmTexture(GLenum target) {
 #ifdef HAVE_UNPURE_TEXFORMATS
 	case GL_TEXTURE_1D:
 #endif
+		tex->gxm_tex_ver++;
+		vgl_tex_unit_dirty = ~0u;
+		vgl_tex_unit_stale = ~0u;
 		return &tex->gxm_tex;
 	default:
 		SET_GL_ERROR_WITH_RET(GL_INVALID_ENUM, NULL)

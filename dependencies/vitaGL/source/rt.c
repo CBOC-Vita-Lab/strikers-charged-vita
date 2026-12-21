@@ -31,9 +31,21 @@
 
 uint32_t vgl_rt_flags = 0;
 uint32_t vgl_aniso_min = 0; // utils/gxm_utils.h vglSetTexMinFilter
-void vglSetAnisotropicFilter(uint32_t sceFilter) { vgl_aniso_min = (sceFilter == 2 || sceFilter == 3) ? sceFilter : 0; }
+void vglSetAnisotropicFilter(uint32_t sceFilter) {
+	vgl_aniso_min = (sceFilter == 2 || sceFilter == 3) ? sceFilter : 0;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prog = NULL;
+	vgl_direct_tex_prev_ident = 0;
+}
 uint32_t vgl_aniso_minpx = 0; // utils/gxm_utils.h vglAnisoSizeOk (Strikers 1.3, 0031)
-void vglSetAnisotropicMinSize(uint32_t texels) { vgl_aniso_minpx = texels; }
+void vglSetAnisotropicMinSize(uint32_t texels) {
+	vgl_aniso_minpx = texels;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prog = NULL;
+	vgl_direct_tex_prev_ident = 0;
+}
 GLuint vgl_rt_hint_fb = 0;
 uint32_t vgl_rt_hint = 0;
 GLboolean vgl_rt_hint_valid = GL_FALSE;

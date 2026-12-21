@@ -73,15 +73,18 @@ public:
     // slackRefreshes (pacing12): the refreshes the game thread can wait here and still finish the picture in its period (period - the thread's own busy time - a margin, in refreshes). r10 (console):
     // a wait made AFTER the cadence wait, with a 22 ms picture of work behind it in a 33 ms period, made the picture miss its flip: 3-refresh holds ([hitch] counts +40 %). So a wait of the first
     // refreshes over the depth is only made while it fits; a BACKLOG of more than depth + 1 pictures is made even when it does not (those pictures are late anyway: the queue is the delay).
-    bool Waits(uint64_t sent, uint64_t shown, unsigned waitedSoFar, unsigned slackRefreshes = 1000) const {
+    // Wave 3 (MSC_SPIKE_ABSORB=2): optional extraDepth (+1 credit during isolated 60 Hz FE spikes, capped at maxDepth; 0 = exact existing rule).
+    bool Waits(uint64_t sent, uint64_t shown, unsigned waitedSoFar, unsigned slackRefreshes = 1000, unsigned extraDepth = 0) const {
         if (aside_ || shown == 0) return false;
         if (waitedSoFar >= MaxRefreshes()) return false;
         if (rel_ && waitedSoFar >= 1) return false;   // (held24: the first pictures after a held scene wait one refresh at most)
-        if (sent <= shown + GateDepth()) return false;
+        unsigned effDepth = GateDepth() + extraDepth;
+        if (effDepth > c_.maxDepth) effDepth = c_.maxDepth;
+        if (sent <= shown + effDepth) return false;
 #if NP_BP_BREAK == 6
         return true;
 #else
-        if (sent > shown + GateDepth() + 1) return true;
+        if (sent > shown + effDepth + 1) return true;
         return waitedSoFar < slackRefreshes;
 #endif
     }

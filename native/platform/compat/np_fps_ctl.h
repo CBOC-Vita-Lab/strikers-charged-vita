@@ -131,6 +131,19 @@ struct Config {
 #endif
     bool holdFastGrace = false, holdWallSim = false;
     double holdPanicRate = 24.0;
+    // Wave 3 (MSC_LOCK60_DEADLINE_RET=0|1, code default 0): fast cost-fit return from 30 -> 60 in Lock60Hold
+    // (single-player live play only; 100% inert in LAN/online/recorded games). Per-second window checking CPU
+    // (game/fe/be <= dlRetCpuMs) and GPU (<= dlRetGpuMs), with isolated-event tolerance (single >= dlRetSpikeMs
+    // spike among otherwise fitting frames doesn't reset streak) -> return after dlRetNeedSecs quiet fitting
+    // seconds (after dlRetFloor s) instead of waiting 10 s + 8 s (240 pics), with anti-flap backoff (if fast-return
+    // drops back within dlRetFlapSecs, disable fast-return for the next hold).
+    bool dlRet = false;
+    double dlRetFloor = 3.0;
+    int dlRetNeedSecs = 3;
+    double dlRetCpuMs = 15.5;
+    double dlRetGpuMs = 18.5;
+    double dlRetSpikeMs = 40.0;
+    double dlRetFlapSecs = 20.0;   // strictly > holdSlowSecs (5 s) + settle + p98 sustain (matches failWindow = 20 s)
     // wave 24 (p98, MSC_LOCK60_P98, default off; host test tools/fps/p98_unit.cpp): hold 60 on what the player SEES. Over p98Window seconds of live play 60 stays while BOTH hold: (a) repeated refreshes are
     // at most p98RepeatPct % of the refreshes, (b) no more than one visible hitch (a picture held 3+ refreshes, or 3+ repeats within 0.5 s) per p98HitchSecs. It falls only when (a) or (b) has been violated
     // for p98Sustain seconds AND a repeat is still happening (p98Recent seconds): one burst of 2 s does not take 60 away for the rest of the game. The old slow / busy-core rules are not used (the
@@ -261,6 +274,7 @@ struct FrameIn {
     double stepWallMs = 0;     // pace24 (Config::holdWallSim): wall ms the game thread spent inside the fixed-update steps this picture (np_fps.cpp NpFpsSimBegin/End); 0: not known (simMs is used)
     bool p98 = false;          // p98: the picture is live single-player play (not LAN / online / recorded): the delivered-rate rule and the trials apply; false: the rules as before
     double laneWaitMs = 0;     // hold60b: the part of workMs the game thread spent blocked on the helper lane (the async snapshot blend's join, np_framesend.cpp NpLaneWait); 0: none / not known
+    bool singlePlayer = false; // Wave 3: live single-player gameplay only (false when NpLanActive() || NpFpsNetOrRecorded() or outside gameplay)
 };
 
 #ifndef NP_FREECOST_BREAK
@@ -350,6 +364,7 @@ public:
         P98NewMatch();
         p98N_ = p98Pos_ = 0; p98Viol_ = 0.0; p98LastRep_ = -1e9; nPr_ = 0; nHit_ = 0;
         p98Trials_ = p98Ok_ = p98Fail_ = p98Falls_ = 0; p98Why_ = "";
+        DlResetAll();
     }
     // p98: a new match: the trial backoff starts again
     void P98NewMatch() { p98Backoff_ = 0.0; p98NextTrial_ = 0.0; p98TrialOn_ = false; p98KeptAt_ = -1e9; p98ConsecFail_ = 0; p98DeferUntil_ = -1e9; }
@@ -424,6 +439,12 @@ public:
     At60 HoldTakeAt60() { const At60 a = hAt60_; hAt60_ = At60(); return a; }
     double HoldWait() const { return stickyWait_; }
     unsigned HoldFails() const { return hFails_; }
+    // Wave 3 (MSC_LOCK60_DEADLINE_RET): fast cost-fit return stats
+    unsigned DlReturns() const { return dlReturns_; }
+    unsigned DlEvents() const { return dlEvents_; }
+    unsigned DlFlaps() const { return dlFlaps_; }
+    bool DlArmed() const { return dlArmed_; }
+    int DlFitStreak() const { return dlFitStreak_; }
 
     Prediction Predict(const FrameIn& f) {
         Prediction p;
@@ -557,6 +578,8 @@ public:
                 }
                 if (cur_ != kPolicy60 && !stuck) {
                     Go(kPolicy60, f.now);
+                    dlFastUsed_ = false;
+                    dlArmed_ = true;
                     d.policy = cur_;
                     d.switched = true;
                     d.reason = "LOCKED 60: a new scene starts at 60";
@@ -589,6 +612,75 @@ public:
             }
             const UpParts u = UpCostParts(f, p);
             lastUp_ = u.with;
+            // Wave 3 (MSC_LOCK60_DEADLINE_RET): fast cost-fit return from 30 -> 60 in single-player live play only
+            if (cfg_.dlRet && f.singlePlayer && f.sceneClass == 0 && !classHeld_) {
+                const double picGame = u.game;
+                const bool picSpike = (picGame >= cfg_.dlRetSpikeMs) ||
+                                      (f.workMs >= cfg_.dlRetSpikeMs) ||
+                                      (f.interval * 1000.0 >= cfg_.dlRetSpikeMs);
+                dlWinSpan_ += f.interval;
+                ++dlWinN_;
+                dlWinGameSum_ += picGame;
+                if (picGame > dlWinMaxGame_) dlWinMaxGame_ = picGame;
+                if (u.fe > 0.0) { dlWinFeSum_ += u.fe; ++dlWinFeN_; }
+                if (u.be > 0.0) { dlWinBeSum_ += u.be; ++dlWinBeN_; }
+                if (u.gpu > 0.0) { dlWinGpuSum_ += u.gpu; ++dlWinGpuN_; }
+                if (picSpike) ++dlWinSpikes_;
+                if (dlWinSpan_ >= 1.0 - 1e-6) {
+                    const double meanGame = dlWinN_ > 0 ? dlWinGameSum_ / (double)dlWinN_ : 0.0;
+                    const double meanFe   = dlWinFeN_ > 0 ? dlWinFeSum_ / (double)dlWinFeN_ : 0.0;
+                    const double meanBe   = dlWinBeN_ > 0 ? dlWinBeSum_ / (double)dlWinBeN_ : 0.0;
+                    const double meanGpu  = dlWinGpuN_ > 0 ? dlWinGpuSum_ / (double)dlWinGpuN_ : 0.0;
+                    // Require real GPU telemetry (dlWinGpuN_ > 0) and at least one measured lane so missing telemetry never triggers a false fast climb.
+                    const bool haveTelemetry = (dlWinGpuN_ > 0) && (dlWinFeN_ > 0 || dlWinBeN_ > 0);
+                    const bool lanesGpuOk = haveTelemetry && (meanFe <= cfg_.dlRetCpuMs) && (meanBe <= cfg_.dlRetCpuMs) && (meanGpu <= cfg_.dlRetGpuMs);
+                    bool isolated = false;
+                    if (dlWinSpikes_ == 1 && dlWinN_ >= 2 && lanesGpuOk) {
+                        const double restGame = (dlWinGameSum_ - dlWinMaxGame_) / (double)(dlWinN_ - 1);
+                        if (restGame > 0.0 && restGame <= 16.7) isolated = true;
+                    }
+                    if (isolated) {
+                        ++dlEvents_;
+                    } else {
+                        const bool fits = (dlWinSpikes_ == 0) && (meanGame > 0.0 && meanGame <= cfg_.dlRetCpuMs) && lanesGpuOk;
+                        if (fits) ++dlFitStreak_;
+                        else dlFitStreak_ = 0;
+                    }
+                    DlResetWin();
+                }
+                // PACE-7: respect stickyUntil_ exponential backoff only when a failed climb or fast-return flap occurred within stickyWindow (180 s).
+                bool recentFail = (lastDlFlap_ > -1e8 && f.now - lastDlFlap_ < cfg_.stickyWindow);
+                for (int i = 0; !recentFail && i < nHFail_; ++i)
+                    if (f.now - hFail_[i] < cfg_.stickyWindow) recentFail = true;
+                const bool stickyOk = !recentFail || !(stickyOn_ && f.now < stickyUntil_);
+                if (dlArmed_ && stickyOk && dlFitStreak_ >= cfg_.dlRetNeedSecs &&
+                    (f.now - dlEnterAt_ >= cfg_.dlRetFloor - 1e-6) &&
+                    f.now >= p98DeferUntil_) {
+                    Go(kPolicy60, f.now);
+                    d.policy = cur_;
+                    d.switched = true;
+                    d.reason = "hold60: fast deadline-fit return to 60 (3 quiet fitting seconds, CPU <= 15.5 ms, GPU <= 18.5 ms; MSC_LOCK60_DEADLINE_RET)";
+                    upAt_ = f.now;
+                    hGraceUntil_ = f.now + 2.5;   // PACE-1: short 2.5 s grace after climb so fast-return does not immediately re-drop at 2.0 s
+                    dlFastUsed_ = true;
+                    dlFastUpAt_ = f.now;
+                    ++dlReturns_;
+                    dlFitStreak_ = 0;
+                    DlResetWin();
+                    settle_ = cfg_.settle;
+                    for (int i = 0; i < cfg_.missWindow && i < kMaxWindow; ++i) miss_[i] = 0;
+                    missCount_ = 0;
+                    slowPos_ = slowCount_ = 0;
+                    slowSum_ = 0.0;
+                    busyHigh_ = 0;
+                    gpuHigh_ = 0;
+                    if (stableSince_ < 0) stableSince_ = f.now;
+                    return d;
+                }
+            } else {
+                DlResetWin();
+                dlFitStreak_ = 0;
+            }
             const int need = cfg_.holdProofPics < 1 ? 1 : (cfg_.holdProofPics < kMaxWindow ? cfg_.holdProofPics : kMaxWindow);
             if (goodSince_ < 0) { goodSince_ = f.now; goodFrames_ = 0; hProofN_ = hProofPos_ = hProofOver_ = 0; }
             const double lim = cfg_.holdUpFit * Rms;
@@ -606,7 +698,11 @@ public:
                 d.switched = true;
                 d.reason = "hold60: the work of the last pictures fits a refresh (game thread less waits, the blend lane's wait kept, with the 60's step share; front end, back end, GPU at the floor)";
                 upAt_ = f.now;
-                hGraceUntil_ = 0;   // (a climb has no grace: its own proof said it fits)
+                hGraceUntil_ = f.now + 2.5;   // PACE-1: short 2.5 s grace after climb so transition transients do not immediately re-drop at 2.0 s
+                dlFastUsed_ = false;
+                dlArmed_ = true;
+                dlFitStreak_ = 0;
+                DlResetWin();
                 settle_ = cfg_.settle;
                 for (int i = 0; i < cfg_.missWindow && i < kMaxWindow; ++i) miss_[i] = 0;
                 missCount_ = 0;
@@ -708,13 +804,13 @@ public:
                     const bool fastBad = fastFull && fast < (inGrace ? cfg_.holdPanicRate : cfg_.holdFastRate);
                     if (fastBad) why = "p98: fewer pictures a second than the 45 gives, over the fast window (a collapse)";
                     else if (!inGrace && P98Violated(f)) why = p98Why_;
-                    if (why) failedTry = f.now - upAt_ < cfg_.failWindow && f.now >= hGraceUntil_;
+                    if (why) failedTry = f.now - upAt_ < cfg_.failWindow && (upAt_ >= 0.0 || f.now >= hGraceUntil_);   // (PACE-1: a fall inside the climb's own grace is still a failed climb)
                 }
                 else if (fastFull && fast < fastLimit) why = "hold60: fewer pictures a second than the 45 gives, over the fast window";
                 else if (slowFull && slow < cfg_.holdSlowRate) why = "hold60: under the tolerated rate over the slow window";
                 else if (!useP98 && fastFull && !(cfg_.holdFastGrace && inGrace) && fast < cfg_.holdSlowRate && busyHigh_ >= cfg_.busyFrames) why = "hold60: the busiest core stayed over the budget and the pictures do not come";
                 else if (!useP98 && fastFull && !(cfg_.holdFastGrace && inGrace) && fast < cfg_.holdSlowRate && gpuHigh_ >= cfg_.busyFrames) why = "hold60: the GPU stayed over the budget even at the smallest picture and the pictures do not come";
-                if (why && !useP98) failedTry = f.now - upAt_ < cfg_.failWindow && f.now >= hGraceUntil_;
+                if (why && !useP98) failedTry = f.now - upAt_ < cfg_.failWindow && (upAt_ >= 0.0 || f.now >= hGraceUntil_);   // (PACE-1: upAt_ is recent only after a climb, every cut-in resets it; a fall inside the climb's own grace is still a failed climb)
             }
             else if (miss && f.now - upAt_ < cfg_.probation) { why = "a frame missed its refresh right after going up"; failedTry = true; }
             else if (missCount_ >= cfg_.missLimit) { why = "too many frames missed their refresh"; failedTry = cfg_.backoffByScene && f.now - upAt_ < cfg_.failWindow; }
@@ -830,6 +926,15 @@ public:
                 cooldownUntil_ = f.now + cool;
                 if (nDowns_ < kMaxDowns) downs_[nDowns_++] = f.now;
                 else { memmove(downs_, downs_ + 1, sizeof(double) * (kMaxDowns - 1)); downs_[kMaxDowns - 1] = f.now; }
+                // Wave 3 (MSC_LOCK60_DEADLINE_RET): anti-flap backoff: if fast-return drops back within dlRetFlapSecs (20 s) or as failedTry, disable fast-return for the next hold
+                if (cfg_.hold60 && cfg_.dlRet && dlFastUsed_) {
+                    if (failedTry || (f.now - dlFastUpAt_ < cfg_.dlRetFlapSecs)) {
+                        dlArmed_ = false;
+                        ++dlFlaps_;
+                        lastDlFlap_ = f.now;
+                    }
+                    dlFastUsed_ = false;
+                }
                 Go(kPolicy30, f.now);
                 stableSince_ = -1;
                 ResetEvidence();
@@ -849,6 +954,7 @@ public:
         d.switched = cur_ != kPolicy30;
         d.reason = reason;
         p98TrialOn_ = false;
+        dlFastUsed_ = false;
         if (d.switched) Go(kPolicy30, now);
         stableSince_ = -1;
         ResetEvidence();
@@ -869,6 +975,8 @@ public:
         upAt_ = -1e9;
         ResetEvidence();
         if (p == kPolicy60) {
+            dlFastUsed_ = false;
+            dlArmed_ = true;
             if (cfg_.hold60) hGraceUntil_ = now + cfg_.holdGrace;   // (hold60: a cut back into play)
             settle_ = cfg_.settle;
             for (int i = 0; i < cfg_.missWindow && i < kMaxWindow; ++i) miss_[i] = 0;
@@ -1023,8 +1131,10 @@ private:
         return 0;
 #endif
     }
-    void ResetEvidence() { goodSince_ = -1; goodFrames_ = 0; windowFrames_ = 0; outliers_ = 0; holdSince_ = -1; hProofN_ = hProofPos_ = hProofOver_ = 0; }
-    void Go(Policy p, double now) { if (p == kPolicy60) HoldRestartRate(now); cur_ = p; ++switches_; }
+    void ResetEvidence() { goodSince_ = -1; goodFrames_ = 0; windowFrames_ = 0; outliers_ = 0; holdSince_ = -1; hProofN_ = hProofPos_ = hProofOver_ = 0; DlResetWin(); dlFitStreak_ = 0; }
+    void Go(Policy p, double now) { if (p == kPolicy60) HoldRestartRate(now); else if (p == kPolicy30) dlEnterAt_ = now; cur_ = p; ++switches_; }
+    void DlResetWin() { dlWinSpan_ = 0.0; dlWinN_ = 0; dlWinGameSum_ = 0.0; dlWinMaxGame_ = 0.0; dlWinFeSum_ = dlWinBeSum_ = dlWinGpuSum_ = 0.0; dlWinFeN_ = dlWinBeN_ = dlWinGpuN_ = 0; dlWinSpikes_ = 0; }
+    void DlResetAll() { DlResetWin(); dlEnterAt_ = 0.0; dlFastUsed_ = false; dlFastUpAt_ = -1e9; lastDlFlap_ = -1e9; dlArmed_ = true; dlFitStreak_ = 0; dlReturns_ = dlEvents_ = dlFlaps_ = 0; }
     // hold60: the delivered-rate window
     static const int kRateRing = 512;
     void HoldRestartRate(double now) { hEnter_ = now; hRateN_ = 0; }
@@ -1145,6 +1255,13 @@ private:
     int p98TrRep_ = 0, p98TrSlots_ = 0, p98TrHit_ = 0;
     unsigned p98Trials_ = 0, p98Ok_ = 0, p98Fail_ = 0, p98Falls_ = 0, p98GpuSkips_ = 0;
     const char* p98Why_ = "";
+    // Wave 3 (MSC_LOCK60_DEADLINE_RET)
+    double dlEnterAt_ = 0.0, dlFastUpAt_ = -1e9, lastDlFlap_ = -1e9;
+    bool dlFastUsed_ = false, dlArmed_ = true;
+    int dlFitStreak_ = 0;
+    double dlWinSpan_ = 0.0, dlWinGameSum_ = 0.0, dlWinMaxGame_ = 0.0, dlWinFeSum_ = 0.0, dlWinBeSum_ = 0.0, dlWinGpuSum_ = 0.0;
+    int dlWinN_ = 0, dlWinFeN_ = 0, dlWinBeN_ = 0, dlWinGpuN_ = 0, dlWinSpikes_ = 0;
+    unsigned dlReturns_ = 0, dlEvents_ = 0, dlFlaps_ = 0;
 };
 
 } // namespace npfps

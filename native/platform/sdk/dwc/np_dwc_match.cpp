@@ -54,6 +54,9 @@ extern "C" int NpNetPhase(void);
 extern "C" const char* NpNetError(void);
 extern "C" const char* NpNetClosedReason(void) __attribute__((weak));
 extern "C" void NpLanOnlineSessionTuning(int on) __attribute__((weak));   // np_lan.cpp: the LAN session's keep-alive / input transport settings
+extern "C" int NpFriendsPollActive(void) __attribute__((weak));          // np_dwc_friend.cpp: held friends poll is actively feeding live counts (NET-3)
+extern "C" void NpFriendsPreemptHeld(void) __attribute__((weak));        // np_dwc_friend.cpp: cancel held /v1/friends poll for urgent requests
+extern "C" uint32_t NpVitaInputActivity(void) __attribute__((weak));     // np_vita_input.cpp: advances on button/stick/touch activity (NET-5)
 
 namespace {
 
@@ -100,6 +103,10 @@ bool g_quickRequested = false;   // NpDwcSetQuickMatch: the next matchmaking is 
 bool g_lastMatchQuick = false;   // true if the current or just-finished matchmaking session was unranked quick play
 int g_liveHttp = 0;
 uint64_t g_liveAt = 0, g_liveLastReqAt = 0;
+bool g_liveFailed = false;
+uint64_t g_liveFailAt = 0;
+uint32_t g_liveLastInputSeq = 0;
+uint64_t g_liveLastInputAt = 0;
 
 extern "C" void NpOnlinePollLiveRefresh(void);
 
@@ -199,8 +206,8 @@ bool Start(const char* method, const std::string& path, const std::string& body,
     return g_m.http != 0;
 }
 
-void ParseLiveObject(const NpNet::Json& j, int live) {
-    if (live < 0) return;
+bool ParseLiveObject(const NpNet::Json& j, int live) {
+    if (live < 0) return false;
     NpOnline::LiveStats stats;
     stats.online = int(j.GetNum(live, "online", 0));
     stats.searchingRanked = int(j.GetNum(live, "searchingRanked", 0));
@@ -211,6 +218,18 @@ void ParseLiveObject(const NpNet::Json& j, int live) {
     stats.matchesToday = int(j.GetNum(live, "matchesToday", 0));
     stats.lastMatchMs = int64_t(j.GetNum(live, "lastMatchMs", 0));
     NpOnline::SetLiveStats(stats);
+    return true;
+}
+
+void MarkLiveFailedLocked(uint64_t now) {
+    NpOnline::LiveStats lv;
+    const uint64_t okAt = NpOnline::GetLiveStats(&lv) ? lv.updatedMs : 0u;
+    if (g_liveFailed && g_liveFailAt > okAt) return;   // already shown as "not available": keep the stamp so open popups are not rebuilt every try
+    uint64_t stamp = now ? now : 1u;
+    if (stamp <= okAt) stamp = okAt + 1u;
+    if (stamp <= g_liveFailAt) stamp = g_liveFailAt + 1u;
+    g_liveFailed = true;
+    g_liveFailAt = stamp;
 }
 
 // A queue view: queued (wait), matched (the room), none / timeout (the attempt is over).
@@ -808,12 +827,50 @@ extern "C" int NpOnlineMatchIsQuick(void) {
 extern "C" void NpOnlineRequestLiveRefresh(int force) {
     const char* apiChoice = getenv("MSC_ONLINE_API");
     if (apiChoice && !strcmp(apiChoice, "fake")) return;
-    if (NpNet::ServiceBusyBlocksNew()) return;
-    const std::string base = ServiceBase();
-    if (base.empty()) return;
-    pthread_mutex_lock(&g_lock);
     const uint64_t now = NowMs();
-    const uint64_t minGap = force ? 5000u : 25000u;
+    if (NpNet::ServiceBusyBlocksNew()) {
+        pthread_mutex_lock(&g_lock);
+        MarkLiveFailedLocked(now);
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    const std::string base = ServiceBase();
+    if (base.empty()) {
+        pthread_mutex_lock(&g_lock);
+        MarkLiveFailedLocked(now);
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    pthread_mutex_lock(&g_lock);
+    // NET-5: stop periodic hub /v1/info refreshes after 3 minutes without player input (resume on any input or forced open).
+    // Update input tracking BEFORE checking NpFriendsPollActive() so g_liveLastInputSeq / g_liveLastInputAt stay fresh while friends polling is active.
+    bool idleSkip = false;
+    if (force) {
+        if (NpVitaInputActivity) g_liveLastInputSeq = NpVitaInputActivity();
+        g_liveLastInputAt = now;
+    } else if (NpVitaInputActivity) {
+        const uint32_t seq = NpVitaInputActivity();
+        if (g_liveLastInputAt == 0 || seq != g_liveLastInputSeq) {
+            g_liveLastInputSeq = seq;
+            g_liveLastInputAt = now;
+        } else if (now >= g_liveLastInputAt && now - g_liveLastInputAt >= 180000u) {
+            idleSkip = true;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (idleSkip) return;
+    // NET-3: while the held GET /v1/friends poll is actively delivering live counts, skip redundant hub /v1/info polls.
+    // Call with g_lock unlocked: NpFriendsPollActive -> IsPaused -> NpRankedBusy acquires g_lock.
+    if (NpFriendsPollActive && NpFriendsPollActive()) {
+        if (!force) return;
+        NpOnline::LiveStats curLv;
+        if (NpOnline::GetLiveStats(&curLv) && curLv.updatedMs > 0 && now >= curLv.updatedMs && now - curLv.updatedMs < 15000u) return;
+    }
+    if (force && NpFriendsPreemptHeld) NpFriendsPreemptHeld();
+    pthread_mutex_lock(&g_lock);
+    // NET-5: periodic fallback /v1/info refresh gap raised from 25 s to 60 s (free-tier request budget); a forced refresh (a screen opening)
+    // may ask again after 5 s. A failure does not shorten the gap: a refusing / busy service must not be asked every 5 s.
+    const uint64_t minGap = force ? 5000u : 60000u;
     if (g_liveHttp != 0 || (g_liveLastReqAt && now >= g_liveLastReqAt && now - g_liveLastReqAt < minGap)) {
         pthread_mutex_unlock(&g_lock);
         return;
@@ -828,6 +885,7 @@ extern "C" void NpOnlineRequestLiveRefresh(int force) {
     g_liveLastReqAt = now;
     g_liveHttp = NpNet::HttpStart("GET", base + "/v1/info", "", h, 8000, 0, &err);
     g_liveAt = now;
+    if (!g_liveHttp) MarkLiveFailedLocked(now);   // (a failure shown stays until a fetch succeeds: no "checking..." flicker between tries)
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -851,19 +909,42 @@ extern "C" void NpOnlinePollLiveRefresh(void) {
     if (g_liveHttp == handle) g_liveHttp = 0;
     pthread_mutex_unlock(&g_lock);
 
+    bool ok = false;
     if (rc == 1 && !expired && !r.error && r.status == 200) {
         NpNet::Json j;
         if (j.Parse(r.body.data(), r.body.size()) && j.Root() >= 0) {
-            ParseLiveObject(j, j.Get(j.Root(), "live"));
+            ok = ParseLiveObject(j, j.Get(j.Root(), "live"));
         }
     } else if (rc != 1) {
         NpNet::HttpCancel(handle);
     }
+
+    pthread_mutex_lock(&g_lock);
+    if (ok) {
+        g_liveFailed = false;
+        g_liveFailAt = 0;
+    } else {
+        MarkLiveFailedLocked(now);
+    }
+    pthread_mutex_unlock(&g_lock);
 }
 
 extern "C" uint64_t NpOnlineLiveStatsUpdatedMs(void) {
     NpOnline::LiveStats lv;
-    return NpOnline::GetLiveStats(&lv) ? lv.updatedMs : 0u;
+    const uint64_t okAt = NpOnline::GetLiveStats(&lv) ? lv.updatedMs : 0u;
+    pthread_mutex_lock(&g_lock);
+    const uint64_t failAt = g_liveFailed ? g_liveFailAt : 0u;
+    pthread_mutex_unlock(&g_lock);
+    return okAt >= failAt ? okAt : failAt;
+}
+
+extern "C" int NpOnlineLiveRefreshFailed(void) {
+    NpOnline::LiveStats lv;
+    const uint64_t okAt = NpOnline::GetLiveStats(&lv) ? lv.updatedMs : 0u;
+    pthread_mutex_lock(&g_lock);
+    const bool failed = g_liveFailed && g_liveFailAt > okAt;
+    pthread_mutex_unlock(&g_lock);
+    return failed ? 1 : 0;
 }
 
 extern "C" int NpOnlineFormatHubStatus(char* out, size_t size) {
@@ -973,6 +1054,10 @@ void NpRankedResetForTest() {
     if (g_liveHttp) NpNet::HttpCancel(g_liveHttp);
     g_liveHttp = 0;
     g_liveAt = g_liveLastReqAt = 0;
+    g_liveFailed = false;
+    g_liveFailAt = 0;
+    g_liveLastInputSeq = 0;
+    g_liveLastInputAt = 0;
     g_m = Match();
     g_lastMatchQuick = false;
     g_pumpSet = false;   // (NpDwcResetForTest empties the pump list: the next search adds the hook again)

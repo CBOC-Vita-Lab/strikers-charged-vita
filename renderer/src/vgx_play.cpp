@@ -8,6 +8,7 @@
 #include "vgx_present.h"
 #include "vgx_guestmem.h"
 #include "vgx_sync.h"
+#include "vgx_vita_fpu.h"
 
 #include <algorithm>
 #include <atomic>
@@ -222,11 +223,14 @@ inline void RecHashRec(const uint32_t* r, uint32_t len) {
         else {
             if (op == R_EXT && ((r[0] >> 8) & 0xFF) == 1 && r[1] != 0) { SegClose(); g_sg.tag = r[1]; }
             uint32_t skipFrom = op == R_ARRAY ? 3u : op == R_STREAM_REF ? 2u : op == R_COPY_TEX ? 5u : op == R_DESTROY_COPY ? 1u : 0xFFFFFFFFu;
-            const bool xfl = op == R_XF && r[1] < 0x680u && r[1] + (r[0] >> 8) > 0x600u;
+            const uint32_t xfCnt = (r[0] >> 8) & ~kRecShadowXfFlag;
+            const bool xfl = op == R_XF && r[1] < 0x680u && r[1] + xfCnt > 0x600u;
             for (uint32_t i = 0; i < len; ++i) {
                 if (i >= skipFrom && i < skipFrom + 2) continue;
                 if (op == R_TEX && i == 1) continue;   // the texture load serial counts up every load
                 uint32_t w = r[i];
+                if (i == 0 && op == R_BP) w &= 0xFFu;
+                else if (i == 0 && op == R_XF) w &= ~(kRecShadowXfFlag << 8);
                 if (xfl && i >= 2) { const uint32_t a = r[1] + (i - 2); if (a >= 0x600u && a < 0x680u && ((((a - 0x600u) & 15u) < 3u) || (((a - 0x600u) & 15u) >= 13u && w >= 0x50000000u && w < 0x60000000u))) w = 0; }
                 g_sg.h = RhMix(g_sg.h, w);
             }
@@ -248,10 +252,13 @@ inline void RecHashRec(const uint32_t* r, uint32_t len) {
     else if (op == R_COPY_TEX) { skipFrom = 5; skipTo = 7; }
     else if (op == R_DESTROY_COPY) { skipFrom = 1; skipTo = 3; }
     // (the three reserved words of each XF light block, 0x600 + 16 k + 0..2, and the direction words 13..15 when they hold a host pointer (0x5.......: an unlit light's direction is whatever the game's stack held) are not part of the picture; hashed as 0)
-    const bool xfl = op == R_XF && r[1] < 0x680u && r[1] + (r[0] >> 8) > 0x600u;
+    const uint32_t xfCnt = (r[0] >> 8) & ~kRecShadowXfFlag;
+    const bool xfl = op == R_XF && r[1] < 0x680u && r[1] + xfCnt > 0x600u;
     for (uint32_t i = 0; i < len; ++i) {
         if (i >= skipFrom && i < skipTo) continue;
         uint32_t w = r[i];
+        if (i == 0 && op == R_BP) w &= 0xFFu;
+        else if (i == 0 && op == R_XF) w &= ~(kRecShadowXfFlag << 8);
         if (xfl && i >= 2) { const uint32_t a = r[1] + (i - 2); if (a >= 0x600u && a < 0x680u && ((((a - 0x600u) & 15u) < 3u) || (((a - 0x600u) & 15u) >= 13u && w >= 0x50000000u && w < 0x60000000u))) w = 0; }
         RhWord(w);
     }
@@ -350,10 +357,11 @@ __attribute__((always_inline)) inline uint32_t PlayOne(const uint32_t* r) { // (
     const uint32_t op = r[0] & 0xFF, aux = r[0] >> 8;
     switch (op) {
     case R_NOP: return 1;
-    case R_RESET: ResetState(); return 1;
+    case R_RESET: ResetState(); ++g_tlutLoadGen; return 1;
     case R_BP: {
         const uint8_t reg = static_cast<uint8_t>(r[1] >> 24);
         const uint32_t nv = r[1] & 0x00FFFFFFu;
+        if (__builtin_expect(aux != 0, 0)) RecShadowVerifyBp(reg, nv, g.bp[reg]);
         // GXD_BP_FAST: a register written with the value it holds changes nothing (for the TEV colour registers too: the half of the colour bank
         // a register feeds was set by the last write to it, which was this value; nothing else writes it) - StoreBP would find the same, after a call.
         if (g.bp[reg] == nv && Gxd(GXD_BP_FAST)) return 2;
@@ -362,13 +370,18 @@ __attribute__((always_inline)) inline uint32_t PlayOne(const uint32_t* r) { // (
     }
     case R_XF: {
         const uint32_t a = r[1];
+        uint32_t cnt = aux;
+        if (__builtin_expect(cnt >= kRecShadowXfFlag, 0)) {
+            cnt &= ~kRecShadowXfFlag;
+            RecShadowVerifyXf(a, cnt, r + 2, g.xfReg, g.matIdxA, g.matIdxB);
+        }
         // GXD_BP_FAST: a single XF register written with its value (WriteXFWord would not mark anything). The two matrix-index registers are also
         // kept in matIdxA / matIdxB, which must agree too.
-        if (aux == 1 && a - 0x1000u < 0x58u && g.xfReg[a - 0x1000u] == r[2] && (a != 0x1018 || g.matIdxA == r[2]) && (a != 0x1019 || g.matIdxB == r[2]) &&
+        if (cnt == 1 && a - 0x1000u < 0x58u && g.xfReg[a - 0x1000u] == r[2] && (a != 0x1018 || g.matIdxA == r[2]) && (a != 0x1019 || g.matIdxB == r[2]) &&
             Gxd(GXD_BP_FAST))
             return 3;
         if (Gxd(GXD_XFREC)) { // (the same storage and flags as the multi-word cases of WriteXF)
-            if (aux == 12) {
+            if (cnt == 12) {
                 float* dst = nullptr;
                 if (a < 0xF5u) dst = &g.xfPos[0][0] + a;
                 else if (a >= 0x500u && a < 0x5F5u) dst = &g.xfPost[0][0] + (a - 0x500u);
@@ -376,13 +389,13 @@ __attribute__((always_inline)) inline uint32_t PlayOne(const uint32_t* r) { // (
                     if (UpdateWords12(dst, r + 2)) { g.xfMtxDirty = true; if (a < 0xF5u) MtxMarkPos(a, 12); else MtxMarkPost(a - 0x500u, 12); }
                     return 14;
                 }
-            } else if (aux == 9 && a >= 0x400u && a + 9u <= 0x460u) {
+            } else if (cnt == 9 && a >= 0x400u && a + 9u <= 0x460u) {
                 if (UpdateWords9(&g.xfNrm[0][0] + (a - 0x400u), r + 2)) { g.xfMtxDirty = true; MtxMarkNrm(a - 0x400u, 9); }
                 return 11;
             }
         }
-        WriteXF(a, aux, r + 2);
-        return 2 + aux;
+        WriteXF(a, cnt, r + 2);
+        return 2 + cnt;
     }
     case R_VCD: SetVcd(static_cast<int>(aux & 0xFF), static_cast<int>((aux >> 8) & 0xFF)); return 1;
     case R_VAT:
@@ -463,6 +476,7 @@ __attribute__((always_inline)) inline uint32_t PlayOne(const uint32_t* r) { // (
         TlutSlot& s = g.tlut[aux < 20 ? aux : 19];
         std::memcpy(&s.obj, r + 1, sizeof(TlutObj));
         s.valid = true;
+        ++g_tlutLoadGen;
         g.texDirty = true;
         g.texSlotDirty = 0xFF; g_texSame.verifySlots = 0; // (any texmap may use this palette)
         return 1 + WordsFor(sizeof(TlutObj));
@@ -554,7 +568,7 @@ void OpStatPre(const uint32_t* r) {
         break;
     }
     case R_XF: {
-        const uint32_t a = r[1], c = aux;
+        const uint32_t a = r[1], c = aux & ~kRecShadowXfFlag;
         const uint32_t* cur = nullptr;
         int cls = 4;
         if (a < 0x100 && a + c <= 0x100) { cls = 0; cur = reinterpret_cast<const uint32_t*>(&g.xfPos[0][0]) + a; }
@@ -702,6 +716,7 @@ static void* PlayerLoop(void*) {
 static void (*g_playerThreadInit)() = nullptr;
 void SetPlayerThreadInit(void (*fn)()) { g_playerThreadInit = fn; }
 static void* PlayerThreadEntry(void*) {
+    vgx::VitaRenderFpuInit(); // Core 2 FE thread only (never Core 0)
     if (g_playerThreadInit) g_playerThreadInit();
     return PlayerLoop(nullptr);
 }

@@ -12,18 +12,18 @@ Use `Strikers-Charged-Vita.vpk`, application ID `MSCN00003`.
 
 ## You Need
 
-- A homebrew-enabled PS Vita and VitaShell.
-- Your own Mario Strikers Charged **Wii USA Rev 1 (`R4QE01`)** dump.
+- A homebrew-enabled PS Vita (firmware 3.60–3.74 with HENkaku/Ensō) and VitaShell.
+- Your own Mario Strikers Charged **Wii USA Rev 1 (`R4QE01`)** dump — ISO, RVZ, or WBFS (or any format Dolphin opens), or an already-extracted folder.
 - The matching ready-made native player VPK, application ID **`MSCN00003`**.
-- Your legitimately obtained `libshacccg.suprx` in `ur0:data/`.
+- Your legitimately obtained `libshacccg.suprx` in `ur0:data/` (or `ur0:data/external/`).
 - About 3 GB free on the Vita for the extracted game, app and saves.
 
 ## Installation
 
 1. Download [the VPK](https://github.com/CBOC-Vita-Lab/strikers-charged-vita/releases/latest/download/Strikers-Charged-Vita.vpk), or extract the [complete install ZIP](https://github.com/CBOC-Vita-Lab/strikers-charged-vita/releases/latest/download/Strikers-Charged-Vita-install.zip) for the VPK plus guides and source. **Do not unzip the VPK.** [Download checks](docs/CHECK-DOWNLOAD.md) are optional.
-2. Prepare your own game's complete `sys/` and `files/` folders. If you only have an ISO/RVZ, follow [Dolphin's extraction steps](MANUAL-PREPARE-GAME.md#dolphin-no-python-needed). It is used only for extraction, not gameplay. Already extracted? Skip this step.
-3. Use one of the transfer methods below. Copy both folders into `ux0:data/mscharged/game/`, and copy `Strikers-Charged-Vita.vpk` into `ux0:VPK/`. Create missing folders. Do not copy the ISO/RVZ itself or the whole repository into `ux0:app/`.
-4. Check for `ur0:data/libshacccg.suprx` in VitaShell. If it is missing, copy your legitimately obtained file there. **USB/card drives expose `ux0:`, not `ur0:`:** stage the file in `ux0:VPK/`, end the transfer, then use VitaShell's **Triangle > Copy**, open `ur0:data/`, and **Triangle > Paste**. Do not replace an existing working copy.
+2. Prepare your own game's complete `sys/` and `files/` folders. If you have an ISO, RVZ, or WBFS (or any format Dolphin opens), follow [Dolphin's extraction steps](MANUAL-PREPARE-GAME.md#dolphin-no-python-needed). It is used only for extraction, not gameplay. Already extracted? Skip this step.
+3. Use one of the transfer methods below. Copy both folders into `ux0:data/mscharged/game/`, and copy `Strikers-Charged-Vita.vpk` into `ux0:VPK/`. Create missing folders. Do not copy the ISO/RVZ/WBFS file itself or the whole repository into `ux0:app/`. *(Optional `uma0:` fallback: if your game data lives on a `uma0:` memory card or USB drive, you can place `sys/` and `files/` in `uma0:data/mscharged/game/` instead; saves, settings, and shader caches still live on `ux0:data/mscharged/`.)*
+4. Check for `ur0:data/libshacccg.suprx` (or `ur0:data/external/libshacccg.suprx`) in VitaShell. Most homebrew-ready Vitas already have it. If it is missing, run **ShaRKBR33D** (open-source homebrew on VitaDB) on your own Vita to extract it from your console, or copy your legitimately obtained copy there. **USB/card drives expose `ux0:`, not `ur0:`:** if copying from a PC, stage the file in `ux0:VPK/`, end the transfer, then use VitaShell's **Triangle > Copy**, open `ur0:data/`, and **Triangle > Paste**. Do not replace an existing working copy.
 5. End the transfer. In VitaShell, open `ux0:VPK/Strikers-Charged-Vita.vpk`, press the confirm button (usually Cross) and confirm installation. Launch the Mario Strikers Charged bubble. See [Controls](CONTROLS.md) for the layout.
 
 Game data and the shader compiler module are not included.
@@ -100,12 +100,15 @@ Keep `np-player.txt`; an old lab `env.txt` is not this player's settings file.
 
 Check the application ID, game revision and folder nesting first. In
 particular, `game/sys/fst.bin` must not be under `game/game/` or `game/DATA/`.
-For a missing shader-compiler error, check the `ur0:data/` requirement above.
+If a setting prevents startup, hold **L + R** while launching for **SAFE START**
+to reset settings. For a missing shader-compiler error, check `ur0:data/libshacccg.suprx`
+(or `ur0:data/external/libshacccg.suprx`) and extract it with **ShaRKBR33D** if needed.
 No kernel-plugin change is part of this install.
 Do not replace the app's shader cache with one from a different build.
-Keep any log private until filenames, addresses and save details have been
-reviewed. Never attach the original disc or save to an issue by default.
-See [Known Issues](KNOWN-ISSUES.md) for build-specific notes.
+Never attach the original disc or save to an issue by default.
+Release builds do not write a continuous `log.txt`; if the game crashes or will
+not start, see [If The Game Crashes / Reporting A Problem](KNOWN-ISSUES.md#if-the-game-crashes--reporting-a-problem)
+in [Known Issues](KNOWN-ISSUES.md).
 
 ## Optional Automated Setup
 

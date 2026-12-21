@@ -1,0 +1,22 @@
+title = "Mario Strikers Charged PS Vita gitleaks configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic test fixtures, checksum manifests, and verified third-party/game false positives (SEC-11)"
+paths = [
+  '''^SHA256SUMS$''',
+  '''^docs/SOURCE-MANIFEST\.json$''',
+  '''^native/platform/sdk/tests/test_mpbeta\.cpp$''',
+  '''^native/platform/sdk/tests/test_mpdiag\.cpp$''',
+  '''^server/test/core/gxnet14-scrub\.test\.js$''',
+  '''^server/test/core/reports\.test\.js$''',
+  '''^server/test/core/turn-caps\.test\.js$''',
+  '''^server/test/core/turn-usage\.test\.js$''',
+  '''^renderer/third_party/xxhash\.h$''',
+  '''^native/src/Game/AI/Formation\.cpp$''',
+]
+regexes = [
+  '''q8Zk3mFv0pLw7xYtR2uN5oJcH1dGb4aE9sIeKfMh6Vc''',
+]

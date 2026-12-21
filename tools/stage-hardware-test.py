@@ -172,10 +172,10 @@ def transform(name, raw, disc=DISC, logging=False):
     if Path(name).suffix not in TEXT_SUFFIXES and name != VPK_MAKE:
         return raw
     text = raw.decode("utf-8")
-    text = re.sub(r"(?:ux0:/data|ux0:data|/data)/mscharged(?=/|[\"\s\\),;]|$)",
+    text = re.sub(r"(?:ux0:/data|ux0:data|/data)/mscharged(?=/|[\"\s\\),;\.]|$)",
                   lambda match: match.group(0).replace("mscharged", "mscharged-perf-test"), text)
     # The sole shared read-only exception is the extracted disc, never save/cache state.
-    text = re.sub(r"(?:ux0:/data|ux0:data|/data)/mscharged-perf-test/game(?=/|[\"\s\\),;]|$)", disc, text)
+    text = re.sub(r"(?:ux0:/data|ux0:data|/data)/mscharged-perf-test/game(?=/|[\"\s\\),;\.]|$)", disc, text)
     if name.startswith("dependencies/vitaGL/"):
         text = text.replace("ux0:data/shader_cache", PRIVATE + "/ffp-cache")
         text = text.replace("ux0:data/vgl_cache", PRIVATE + "/vgl-cache")
@@ -509,7 +509,7 @@ def verify_build(package_path, eboot_sha256, velf_path, stage_manifest):
     # Compiler-pooled format strings may mention an allowed disc path followed
     # by repair prose. Bound the path token, but check the whole literal for
     # traversal so whitespace cannot hide a later /../ continuation.
-    roots = re.compile(rb"(?:ux0:/data|ux0:data|/data)/mscharged(?=/|[\x00\s]|$)[^\x00\s]*")
+    roots = re.compile(rb"(?:ux0:/data|ux0:data|/data)/mscharged(?=/|[\x00\s\.]|$)[^\x00\s]*")
     for match in roots.finditer(load_data):
         value = match.group().decode("utf-8", errors="replace")
         literal_end = load_data.find(b"\0", match.start())

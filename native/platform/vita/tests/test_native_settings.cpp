@@ -84,6 +84,19 @@ int main() {
     if (!mkdtemp(dir)) return 2;
     g_path = std::string(dir) + "/np-player.txt";
     setenv("MSC_SETTINGS_FILE", g_path.c_str(), 1);
+    // UI-4: HD CHARACTERS is shown only while the HD pack is installed; the layout checks below run with a pack present
+    const std::string hdPack = std::string(dir) + "/hdtex.pack";
+    if (FILE* f = std::fopen(hdPack.c_str(), "wb")) { std::fputs("pack", f); std::fclose(f); }
+    setenv("MSC_HDTEX_PATH", (std::string(dir) + "/missing-hdtex.pack").c_str(), 1);
+    WriteRaw("");
+    CHECK(NN::Open(NpText::kEnglish) && NN::Rows(1) == 3 && NN::Option(1, 3) == -1 && !NN::Press(1, 3, 1));
+    CHECK(NpSettings::OptionIndex("HD CHARACTERS") >= 0);   // the key stays valid (np-player.txt MSC_HDTEX keeps working)
+    {
+        char hdName[64];
+        for (int r = 0; r < NN::Rows(1); ++r) CHECK(NN::Name(1, r, hdName, sizeof hdName) > 0 && std::strcmp(hdName, "HD CHARACTERS") != 0);
+    }
+    NN::Close();
+    setenv("MSC_HDTEX_PATH", hdPack.c_str(), 1);
     const bool smoothDefault = VitaPlanDefaults::kLock60;   // the FRAME RATE row follows the plan's switch (np_settings.cpp kFrameRateAuto / kFrameRateSmooth)
     const char* const frameDefault = smoothDefault ? "FRAME RATE: SMOOTH 60" : "FRAME RATE: AUTO";
 

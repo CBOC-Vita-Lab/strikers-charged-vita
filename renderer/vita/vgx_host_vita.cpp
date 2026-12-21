@@ -141,6 +141,9 @@
 #include "vgx_shot_png.h"
 #include "vgx_gpuscene20.h"   // gpuscene20 (MSC_VITA_RT_SCENES: the [gpu scenes] line)
 #include "vgx_worker_alloc.h"  // wave 14 (MSC_VGX_ASYNC_HEAPONLY): the shader worker's allocation rule
+#include "vgx_swizzle_layout.h" // v2.2: Morton swizzle layout + NEON SwizzleU8
+#include "vgx_texup_scratch.h"  // v2.2: LinPool reusable linear scratch for swizzled uploads
+#include "vgx_vita_fpu.h"       // v2.2: off-Core-0 VFP FZ+DN (MSC_VITA_RENDER_FZ)
 
 #define XXH_INLINE_ALL
 #include <xxhash.h>
@@ -151,7 +154,9 @@
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdlib>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <pthread.h>
 #include <string>
 #include <utility>
@@ -187,8 +192,11 @@ void NpFps45Shown(uint64_t tag, uint32_t shown) __attribute__((weak));
 }
 
 #ifdef VITAGL_GLB
-// kubridge.skprx (taiHEN plug-in), optional: the port links its WEAK stubs, so the address is null without the plug-in.
+// kubridge.skprx (taiHEN plug-in), optional: the port links its WEAK stubs (libkubridge_stub_weak.a).
+// Weak stub archives resolve to non-null fallback stubs returning < 0 when kubridge.skprx is absent, so we
+// always probe kuPowerGetSysClockFrequency() > 0 (requiring kubridge >= 0.3.1) before using kuKernelFlushCaches.
 extern "C" void kuKernelFlushCaches(const void* ptr, SceSize len) __attribute__((weak));
+extern "C" int kuPowerGetSysClockFrequency(void) __attribute__((weak));
 // W5 SEED: the read-through patch of vitaGL (np tools/seed/vitagl/0002-seed-readthrough.patch). A vitaGL without it does not have this function (weak: null).
 extern "C" void vglSetShaderSeedPath(const char* path) __attribute__((weak));
 extern "C" void vglSetWriteCopyFallback(int on) __attribute__((weak));       // nxgl25: vitaGL 0061 (MSC_VITA_WRCOPY_FB); null in an older library
@@ -200,6 +208,14 @@ extern "C" void vglSetLazyClear(GLboolean on) __attribute__((weak)); // 1.2: vit
 extern "C" uint32_t vglSetStateCache(uint32_t mask) __attribute__((weak)); // 1.2: vitaGL 0013 (GXM state cache); null in an older library
 extern "C" int vglRtWaitScenesDone(uint32_t target, uint32_t timeout_us) __attribute__((weak)); // 1.3: vitaGL 0022 (MSC_VITA_QUEUE_WAIT=event); null in an older library
 #endif
+// v2.2 Wave 1/2 vitaGL exports (weak so older libvitaGL.a stays safe & linkable)
+extern "C" void vglPrecompDirectDraws(int enable, uint32_t max_records) __attribute__((weak));
+extern "C" void vglSetNextSceneDepthModes(GLboolean force_load, GLboolean force_store) __attribute__((weak));
+extern "C" void vglGetPrecompDirectStats(uint32_t* out) __attribute__((weak));
+extern "C" void vglSetLazyShaderCompiler(GLboolean enable) __attribute__((weak));
+extern "C" void vglReserveCompressedMips(GLboolean enable) __attribute__((weak));
+extern "C" void vglSetDirectStreamFast(int enable) __attribute__((weak));
+extern "C" uint32_t vglGetDirectStreamHits(void) __attribute__((weak));
 // W5 BOOT: the in-memory shader pack (np platform/vita/vitagl/0004-boot-shader-pack.patch). Weak: null without the patch (any vitaGL build).
 extern "C" void vglSetShaderPackLookup(const void* (*fn)(int fragment, uint64_t hash, uint32_t* size)) __attribute__((weak));
 extern "C" unsigned vglStrikersShaderCacheCaps(void) __attribute__((weak));
@@ -265,9 +281,9 @@ constexpr const char* kShaderCacheDir = "ux0:data/mscharged/shadercache";
 #define MSC_VGL_ID "unidentified vitaGL, host built " __DATE__ " " __TIME__
 #endif
 constexpr const char* kHostShaderAbi = "tex0-7 on TEXCOORD0-7, col0/1 on TEXCOORD8/9, uv on TEXCOORD0; mode GLOBAL; 1";
-// vitaGL's collector thread at its default priority, but on the audio core: the game
-// thread's core is the one that has no time to spare.
-constexpr int kGcPriority = 0x10000100;
+// vitaGL's collector thread on the audio/FE core, matched to Core 2 FE (148) so FE cannot starve
+// a lock-holding GC mid-sceClibMspaceFree and stall Core 1 BE (empty frames already skip waking GC).
+constexpr int kGcPriority = 0x10000100 - 12;
 // Every shader key the renderer has needed so far; a run that finds the file
 // generates, compiles and links all of them in its first frame instead of in
 // the middle of play. Derived from playing, so it lives next to vitaGL's
@@ -1894,11 +1910,61 @@ bool StartGl() {
     // of the first console builds) the call does nothing. The pool is vitaGL's 32 MiB split in
     // three slices, one per display buffer; MSC_VITA_VGL_CIRC_MIB changes its size (an
     // overrun falls back to the general pool, [vitaGL] "Circular pool overrun" in log.txt).
+    // Decide cached-stream availability before sizing vitaGL's circular pool (v2.2, Galaxy 3.1.3 safety rule):
+    // weak stub archives resolve kuKernel* to a non-null fallback stub returning < 0 when kubridge.skprx is absent.
+    // Probe kuPowerGetSysClockFrequency() > 0 ONLY when cached stream is requested so Safe Mode (MSC_VITA_STREAM_CACHED=0)
+    // never invokes any kubridge import. When cached stream is active (kubridge >= 0.3.1), shrink circular_data_pool
+    // from 32 MiB to 6 MiB unless MSC_VITA_VGL_CIRC_MIB overrides (freeing 26 MiB of main RAM).
+    // v2.2 (RND-8 / Carbon #4b HIGH #5): the explicit MSC_VITA_KUBRIDGE_FLUSH decides; Safe Mode sets it to 0 itself (np_launch_guard.h kRisky,
+    // vita_plan.cpp kSafe), so Safe Mode no longer rests on MSC_ENV_CACHE (an env.txt with MSC_ENV_CACHE=1 kept kubridge probing on).
+    const bool kubridgeFlushAllowed = [] {
+        if (const char* e = std::getenv("MSC_VITA_KUBRIDGE_FLUSH"); e && *e)
+            return std::atoi(e) != 0;
+        // (older plans only: MSC_ENV_CACHE=0 meant Safe Mode when the key was unset)
+        if (const char* ec = std::getenv("MSC_ENV_CACHE"); ec && std::strcmp(ec, "0") == 0)
+            return false;
+        return true;
+    }();
+    if (!kubridgeFlushAllowed) {
+        vglSetAllowKubridgeFlush(GL_FALSE);
+        std::fprintf(stderr, "[vgx-vita] kubridge D-cache flush disabled (MSC_VITA_KUBRIDGE_FLUSH=0 or Safe Mode)\n");
+    }
+#ifdef VITAGL_GLB
+    int vbufCached = 0;
+    if (const char* e = std::getenv("MSC_VITA_VBUF_CACHED"); e && *e) vbufCached = std::atoi(e) != 0;
+    int streamCached = 0;
+    if (const char* e = std::getenv("MSC_VITA_STREAM_CACHED"); e && *e) streamCached = std::atoi(e) != 0;
+    if (streamCached) vbufCached = 1;
+    int streamKib = vbufCached ? 2048 : 0;
+    if (const char* e = std::getenv("MSC_VITA_VGL_STREAM_KIB"); e && *e) streamKib = std::atoi(e);
+    if (streamKib < 0) streamKib = 0;
+    if (streamKib > 16384) streamKib = 16384;
+    int memKind = vbufCached ? VGL_STREAM_CACHED : VGL_STREAM_CDRAM;
+    const char* memName = vbufCached ? "cached" : "cdram";
+    if (const char* e = std::getenv("MSC_VITA_VGL_STREAM_MEM"); e && *e) {
+        if (std::strcmp(e, "cached") == 0) { memKind = VGL_STREAM_CACHED; memName = "cached"; }
+        else if (std::strcmp(e, "uncached") == 0) { memKind = VGL_STREAM_UNCACHED; memName = "uncached"; }
+    }
+    const char* flushEnv = std::getenv("MSC_VITA_VGL_FLUSH");
+    const bool explicitFlush = flushEnv && *flushEnv;
+    const bool explicitKubridge = explicitFlush && std::strcmp(flushEnv, "kubridge") == 0;
+    const bool wantCachedArena = (memKind == VGL_STREAM_CACHED && streamKib > 0);
+    const bool kubridgeReady = kubridgeFlushAllowed && wantCachedArena &&
+                               (kuKernelFlushCaches != nullptr) &&
+                               (kuPowerGetSysClockFrequency != nullptr) &&
+                               (kuPowerGetSysClockFrequency() > 0);
+    const bool useCachedStream = wantCachedArena && (kubridgeReady || (explicitFlush && !explicitKubridge));
+#else
+    const int streamCached = 0;
+    const bool useCachedStream = false;
+#endif
     {
         int scratch = 1;
         if (const char* e = std::getenv("MSC_VITA_VGL_SCRATCH"); e && *e) scratch = std::atoi(e) != 0;
         int circMib = 0;
-        if (const char* e = std::getenv("MSC_VITA_VGL_CIRC_MIB"); e && *e) circMib = std::atoi(e);
+        bool circExplicit = false;
+        if (const char* e = std::getenv("MSC_VITA_VGL_CIRC_MIB"); e && *e) { circMib = std::atoi(e); circExplicit = true; }
+        if (!circExplicit && useCachedStream && streamCached) circMib = 12;
         if (circMib > 0) {
             if (circMib < 6) circMib = 6;
             if (circMib > 64) circMib = 64;
@@ -1907,7 +1973,7 @@ bool StartGl() {
         vglSetupScratchMemory(GL_FALSE, scratch ? GL_TRUE : GL_FALSE);
         std::fprintf(stderr, "[vgx-vita] vitaGL scratch memory for stream buffers: %s (MSC_VITA_VGL_SCRATCH=0 turns it off; effective only in a vitaGL built with HAVE_SCRATCH_MEMORY), "
                      "circular pool %s (MSC_VITA_VGL_CIRC_MIB changes it)\n", scratch ? "on" : "off",
-                     circMib > 0 ? (std::to_string(circMib) + " MiB").c_str() : "vitaGL default 32 MiB");
+                     circMib > 0 ? (std::to_string(circMib) + " MiB" + (!circExplicit ? " (cached stream active)" : "")).c_str() : "vitaGL default 32 MiB");
     }
 
 #ifdef VITAGL_GLB
@@ -1928,44 +1994,21 @@ bool StartGl() {
     //   MSC_VITA_VGL_SKIP=1           do not forward sceGxm calls that set what the context already has (vertex/fragment program, stream, texture)
     //   MSC_VGX_GXMCACHE=1|<mask>     the same for the state setters (depth, stencil, cull/polygon, viewport/clip, vertex textures, uniform buffers); needs a GXM_STATE_CACHE library
     {
-        // MSC_VITA_VBUF_CACHED=0|1 (vbuf15, after the Azahar Vita port's cached vertex pages; default 0 = no change): 1 is the two keys below set to a cached arena of 2048 KiB per display
-        // buffer, written back once per run of writes before the draw (vitaGL 0054 covers every draw entry and the map calls). A key that is set itself (STREAM_KIB, STREAM_MEM) wins. The
-        // choice is made at allocation, so it is a separate run, not an in-run A/B. The uniform ring stays in the uncached pool (MSC_VITA_WRCOPY serves it).
-        int vbufCached = 0;
-        if (const char* e = std::getenv("MSC_VITA_VBUF_CACHED"); e && *e) vbufCached = std::atoi(e) != 0;
-        // MSC_VITA_STREAM_CACHED=0|1 (cache25, vitaGL 0060; default 0 = no change): the same cached arena as MSC_VITA_VBUF_CACHED=1 (2048 KiB a display buffer, written by the CPU at cache speed instead of
-        // 0.34 to 1 GB/s into uncached RAM) but written back ONCE per scene submit (before sceGxmEndScene, vitaGL scene_end) instead of before every draw (VBUF_CACHED measured 13.6 -> 17.4 ms back end on
-        // 23 Nov, ~330 write-back calls a picture is the suspect). It wins over MSC_VITA_VBUF_CACHED. Chosen at allocation: a separate run. A wrong picture (shards) = the GPU read before the scene submit: stop.
-        int streamCached = 0;
-        if (const char* e = std::getenv("MSC_VITA_STREAM_CACHED"); e && *e) streamCached = std::atoi(e) != 0;
-        if (streamCached) vbufCached = 1;
-        int streamKib = vbufCached ? 2048 : 0;
-        if (const char* e = std::getenv("MSC_VITA_VGL_STREAM_KIB"); e && *e) streamKib = std::atoi(e);
-        if (streamKib < 0) streamKib = 0;
-        if (streamKib > 16384) streamKib = 16384;
-        int memKind = vbufCached ? VGL_STREAM_CACHED : VGL_STREAM_CDRAM;
-        const char* memName = vbufCached ? "cached" : "cdram";
-        if (const char* e = std::getenv("MSC_VITA_VGL_STREAM_MEM"); e && *e) {
-            if (std::strcmp(e, "cached") == 0) { memKind = VGL_STREAM_CACHED; memName = "cached"; }
-            else if (std::strcmp(e, "uncached") == 0) { memKind = VGL_STREAM_UNCACHED; memName = "uncached"; }
-        }
-        const char* flushEnv = std::getenv("MSC_VITA_VGL_FLUSH");
-        const bool explicitFlush = flushEnv && *flushEnv;
-        const char* mode = kuKernelFlushCaches ? "kubridge" : "syncvm";
+        const char* mode = kubridgeReady ? "kubridge" : "syncvm";
         if (explicitFlush) mode = flushEnv;
-        // int31 (Carbon B1): plain USER_RW cached RAM requires kubridge.skprx (kuKernelFlushCaches) to write back ARM L1/L2 D-cache;
-        // sceKernelSyncVMDomain does not flush plain USER_RW blocks, so without kubridge SGX would read stale vertices/indices (shards).
-        // Fall back safely to the uncached circular pool + wrcopy unless the user explicitly overrides MSC_VITA_VGL_FLUSH.
+        // int31 (Carbon B1) + v2.2 (Galaxy 3.1.3): plain USER_RW cached RAM requires kubridge.skprx >= 0.3.1 (kuKernelFlushCaches, probed via
+        // kuPowerGetSysClockFrequency() > 0) to write back ARM L1/L2 D-cache; sceKernelSyncVMDomain does not flush plain USER_RW blocks, so
+        // without kubridge SGX would read stale vertices/indices (shards). Fall back safely to uncached circular pool + wrcopy unless overridden.
         bool noKubridgeFallback = false;
-        if (memKind == VGL_STREAM_CACHED && streamKib > 0 && !kuKernelFlushCaches && !explicitFlush) {
-            std::fprintf(stderr, "[streamc] kubridge.skprx not loaded (kuKernelFlushCaches unavailable): disabling cached stream arena (falling back to uncached circular pool + wrcopy)\n");
+        if (wantCachedArena && !kubridgeReady && (!explicitFlush || explicitKubridge)) {
+            std::fprintf(stderr, "[streamc] kubridge.skprx >= 0.3.1 not loaded (kuPowerGetSysClockFrequency <= 0): disabling cached stream arena (falling back to uncached circular pool + wrcopy)\n");
             streamKib = 0;
             memName = "uncached-fallback";
             noKubridgeFallback = true;
         }
         vglCacheFlushFn fn = nullptr; // vitaGL's own: sceKernelSyncVMDomain on the arena
         if (std::strcmp(mode, "none") == 0) fn = [](void*, uint32_t) {};
-        else if (std::strcmp(mode, "kubridge") == 0 && kuKernelFlushCaches) fn = [](void* a, uint32_t n) { kuKernelFlushCaches(a, n); };
+        else if (std::strcmp(mode, "kubridge") == 0 && kubridgeReady) fn = [](void* a, uint32_t n) { kuKernelFlushCaches(a, n); };
         else mode = "syncvm";
         vglSetupStreamArena(static_cast<uint32_t>(streamKib) * 1024u, memKind, fn);
         g_streamSceneFlush = streamCached && memKind == VGL_STREAM_CACHED && streamKib > 0;
@@ -2164,6 +2207,15 @@ bool StartGl() {
         g_dispDepthNoMem = true;
         std::fprintf(stderr, "[vgx-vita] MSC_VGX_DISPDEPTH=nomem: the display depth/stencil surface has no memory except while a system dialog is up\n");
     }
+    // v2.2: enable lazy shader compiler BEFORE vglInitWithCustomSizes/vglInitExtended so seeded boots skip eager shark_init.
+    {
+        int lazyShark = 1;
+        if (const char* e = std::getenv("MSC_VITA_LAZY_SHARK"); e && *e) lazyShark = std::atoi(e) != 0;
+        if (vglSetLazyShaderCompiler) vglSetLazyShaderCompiler(lazyShark ? GL_TRUE : GL_FALSE);
+        std::fprintf(stderr, "[vgx-vita] lazy shader compiler: %s (MSC_VITA_LAZY_SHARK=%d, pack=%u, symbol=%s)\n",
+                     (lazyShark && vglSetLazyShaderCompiler) ? "on" : "off", lazyShark, static_cast<unsigned>(g_packCount),
+                     vglSetLazyShaderCompiler ? "present" : "absent");
+    }
     const GLboolean fellBack = vglInitWithCustomSizes(0, kScreenW, kScreenH, static_cast<int>(ram), static_cast<int>(cdram),
                                                       static_cast<int>(phycont), 0, msaaMode);
     if (fellBack)
@@ -2173,6 +2225,21 @@ bool StartGl() {
         g_startCause = 2;
         std::snprintf(g_startError, sizeof(g_startError), "vitaGL started without any memory pool (see the [vitaGL] lines in log.txt).");
         return false;
+    }
+    {
+        int precomp = 1;
+        if (const char* e = std::getenv("MSC_VITA_VGL_PRECOMP"); e && *e) precomp = std::atoi(e) != 0;
+        if (vglPrecompDirectDraws) vglPrecompDirectDraws(precomp, 4096u);
+        int compMips = 1;
+        if (const char* e = std::getenv("MSC_VITA_COMP_MIPS"); e && *e) compMips = std::atoi(e) != 0;
+        if (vglReserveCompressedMips) vglReserveCompressedMips(compMips ? GL_TRUE : GL_FALSE);
+        int directStreamFast = 1;
+        if (const char* e = std::getenv("MSC_VITA_DIRECT_STREAM_FAST"); e && *e) directStreamFast = std::atoi(e) != 0;
+        if (vglSetDirectStreamFast) vglSetDirectStreamFast(directStreamFast);
+        std::fprintf(stderr, "[vgx-vita] v2.2 vitaGL: precomp=%d/4096(%s) compMips=%d(%s) directStreamFast=%d(%s)\n",
+                     precomp, vglPrecompDirectDraws ? "on" : "absent",
+                     compMips, vglReserveCompressedMips ? "on" : "absent",
+                     directStreamFast, vglSetDirectStreamFast ? "on" : "absent");
     }
     if (pbLpddr) {
         int rc = 0; uint32_t shrink = 0;
@@ -2271,7 +2338,11 @@ bool StartGl() {
     std::fprintf(stderr, "[vgx-vita] display cleared and swapped three times (%s)\n", prime ? "with one scissored clear after the first" : "MSC_VITA_PRIME=0: no scissored clear");
     if (const char* e = std::getenv("MSC_VITA_MASK_GUARD"); e && std::atoi(e) != 0) {
         vgxvita_maskGuardOn = 1;
-        std::fprintf(stderr, "[vgx-vita] MSC_VITA_MASK_GUARD=1: every draw and clear is preceded by a mask update under depth function NEVER "
+        if (vglSetStateCache) vglSetStateCache(0);
+        if (vglSetLazyClear) vglSetLazyClear(GL_FALSE);
+        if (vglPrecompDirectDraws) vglPrecompDirectDraws(0, 0);
+        std::fprintf(stderr, "[vgx-vita] MSC_VITA_MASK_GUARD=1: every draw and clear is preceded by a mask update under depth function NEVER; "
+                             "state cache, lazy clear and precomp direct draws disabled "
                              "(for Vita3K's Vulkan renderer, which draws mask updates into the picture; never needed on a console)\n");
     }
 
@@ -2481,12 +2552,19 @@ void StartRt() {
     if (autoNoLoad > 0) flags |= VGL_RT_AUTO_NOLOAD;
     if (timers & 1) flags |= VGL_RT_CPU_TIMERS;
     if (timers & 2) flags |= VGL_RT_GPU_TIMERS;
+    // v2.2 (Retail Vita A/B): keep vgl_rt_gpu on Core 2 (default) at prio 0x100000EC (abs 140: above np_jobs/np_framesend/fepar 144
+    // & BE 148, below SceGxmDisplayQueue 132 & vi-retrace 112). Real-Vita A/B proved running vgl_rt_gpu on Core 1 at prio 140
+    // preempted Core 1 BE (148) by +3.6 ms, whereas Core 2 at prio 140 gives exact GPU timestamps with zero Core 1 preemption.
     const int core = static_cast<int>(EnvL("MSC_VITA_RT_CORE", 2));
     const int affinity = (core >= 0 && core <= 2) ? (SCE_KERNEL_CPU_MASK_USER_0 << core) : 0;
     // MSC_VITA_RT_SPLIT=1 (1.3, diagnostic, default 0): a vertex notification per scene as well, and a `[gpu split]` line: the GPU time after tiling ended (what the picture size acts on) and the rest.
     if (EnvL("MSC_VITA_RT_SPLIT", 0) > 0) vglRtSetSplit(1);
     if (EnvL("MSC_VITA_RT_SCENES", 0) > 0) { vglRtSetSplit(1); flags |= VGL_RT_GPU_TIMERS; g_rtScenes = true; }   // gpuscene20 (vitaGL 0043): GPU time per kind of scene, `[gpu scenes]`; implies the split and the GPU timers
-    vglRtSetup(flags, static_cast<int>(EnvL("MSC_VITA_RT_PRIO", 0x10000100 - 16)), affinity);
+    const int rtPrio = [] {
+        if (const char* e = std::getenv("MSC_VITA_RT_PRIO"); e && *e) return static_cast<int>(std::strtoul(e, nullptr, 0));
+        return 0x100000EC;
+    }();
+    vglRtSetup(flags, rtPrio, affinity);
     g_rtDisplayHint = hints > 0;
     if (hints > 0) vgx::backend::SetSceneHintHook([](unsigned fb, unsigned h) { vglRtSceneHint(fb, h); });
     vgx::backend::SetMicroClock([]() -> uint32_t { return sceKernelGetProcessTimeLow(); });
@@ -2868,6 +2946,7 @@ void PresentDisplayCopy(unsigned efb, int x, int y, int w, int h) {
     if (g_scissorOn) { glDisable(GL_SCISSOR_TEST); ParkScissor(); }
     glBindFramebuffer(GL_READ_FRAMEBUFFER, efb);
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    if (vglSetNextSceneDepthModes) vglSetNextSceneDepthModes(GL_FALSE, GL_FALSE);
 #ifdef VITAGL_RT
     if (g_rtDisplayHint) vglRtSceneHint(0, VGL_RT_NOLOAD | VGL_RT_NOSTORE);   // (W5 RT: the present never uses the display's depth)
 #endif
@@ -2965,6 +3044,11 @@ void PresentSplitFinish() {
 void PinPlayerThread() {
     std::fprintf(stderr, "[vgx-vita] record player on a thread of its own (MSC_VGX_BACKEND_THREAD)\n");
     VitaThreads::PinCurrentThread(VitaThreads::kPlayer);
+    // v2.2: run Core 2 Record Player FE at prio 148 (0x100000F4): below audio (128), np_lane (140), and
+    // np_jobs/np_framesend (144), but strictly ahead of background/GC/timer/HTTPS/log threads (160+).
+    int prio = 0x10000100 - 12;
+    if (const char* e = std::getenv("MSC_VITA_PRIO_PLAYER"); e && *e) prio = static_cast<int>(std::strtoul(e, nullptr, 0));
+    sceKernelChangeThreadPriority(sceKernelGetThreadId(), prio);
 }
 
 // MSC_VGX_FEPAR (vgx_fepar.inc): the decode worker. Core 1 beside the back end by default (core 0 is the game's, core 2 the record player's and the audio's);
@@ -3024,6 +3108,7 @@ void PinFeparThread() {
 }
 
 void* RenderThread(void*) {
+    vgx::VitaRenderFpuInit(); // Core 1 BE render thread only (never Core 0)
     // The core plan is the platform layer's (vita/src/vita_threads.cpp): core 1 while the game
     // thread is the only heavy thread beside this one, core 2 (with audio) when the two-core
     // split's worker has core 1 (MSC_SPLIT=thread); MSC_VITA_CORE_RENDER in env.txt overrides.
@@ -3397,6 +3482,219 @@ extern "C" uint32_t vgx_vita_upload_dxt_tail(const vgx::TexUpload& up) {
 extern "C" void vgxvita_glGenerateMipmap(GLenum target) {
     glGenerateMipmap(target);
     if (UploadSync()) sceGxmTransferFinish();
+}
+
+// v2.2: direct swizzled texture upload with reusable LinPool scratch and NEON SwizzleU8 for TF_I8
+// (v2.2 Vita texture-copy helper).
+namespace {
+vgx::texupx::LinPool g_linPool;
+vgx::texupx::Census g_texupCensus;
+uint64_t g_texupVerifyFails = 0, g_texupVerified = 0;
+uint64_t g_swzMade = 0, g_swzBytes = 0, g_swzFallbacks = 0;
+
+void XferWait() {
+    sceGxmTransferFinish();
+    g_linPool.Flush();
+}
+const vgx::texupx::Config& TexupCfg() {
+    static const vgx::texupx::Config cfg = [] {
+        vgx::texupx::Config c;
+        if (const char* e = std::getenv("MSC_VGX_TEXUP_CENSUS"); e && *e) c.census = std::atoi(e) != 0 ? 1 : 0;
+        if (const char* e = std::getenv("MSC_VGX_TEXUP_SCRATCH"); e && *e) c.scratch = std::atoi(e) != 0 ? 1 : 0;
+        else c.scratch = 1;
+        if (const char* e = std::getenv("MSC_VGX_TEXUP_VERIFY"); e && *e) c.verify = std::atoi(e) != 0 ? 1 : 0;
+        if (const char* e = std::getenv("MSC_VGX_TEXUP_POOL_KIB"); e && *e) {
+            const long kib = std::atol(e);
+            if (kib >= 64 && kib <= 8192) c.poolBytes = static_cast<uint32_t>(kib) << 10;
+        }
+        if (c.census || c.verify)
+            std::fprintf(stderr, "[vgx-vita] texup: census=%d scratch-pool=%d (%u KiB) verify=%d\n",
+                         c.census, c.scratch, c.poolBytes >> 10, c.verify);
+        return c;
+    }();
+    return cfg;
+}
+extern "C" int vgl_mem_get_type_by_addr(void* addr) __attribute__((weak));
+bool TexupIsUncachedGpu(void* p) {
+    if (!p) return false;
+    if (!vgl_mem_get_type_by_addr) return true;
+    const int t = vgl_mem_get_type_by_addr(p);
+    return t >= 0 && t < VGL_MEM_EXTERNAL;
+}
+void* TexupAlloc(uint32_t size) {
+    void* p = vglForceAllocAligned(16, size, GL_FALSE); // uncached LPDDR staging (do not pin CDRAM)
+    if (p && !TexupIsUncachedGpu(p)) { vglFree(p); return nullptr; }
+    return p;
+}
+void* TexupAllocSwz(uint32_t size) {
+    void* p = vglForceAllocAligned(16, size, GL_TRUE);
+    if (p && !TexupIsUncachedGpu(p)) { vglFree(p); return nullptr; }
+    return p;
+}
+void TexupFree(void* p) { vglFree(p); }
+void TexupWaitAll() { XferWait(); }
+void TexupVerifyBlock(const vgx::texupx::LinPool::Block& b, const void* lin) {
+    uint32_t level = 0, texel = 0;
+    ++g_texupVerified;
+    if (!vgx::texupx::VerifyChain(b.meta.plan, b.meta.bpp, static_cast<const uint8_t*>(lin), b.meta.swz, &level, &texel)) {
+        ++g_texupVerifyFails;
+        static bool told = false;
+        if (!told) {
+            told = true;
+            std::fprintf(stderr, "[vgx-vita] MSC_VGX_TEXUP_VERIFY: swizzled chain differs from linear (level %u texel %u, %u levels, bpp %u; logged once)\n",
+                         level, texel, b.meta.plan.levels, b.meta.bpp);
+        }
+    }
+}
+void TexupInit() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    const vgx::texupx::Config& c = TexupCfg();
+    vgx::texupx::Hooks h;
+    h.alloc = &TexupAlloc;
+    h.free = &TexupFree;
+    h.waitAll = &TexupWaitAll;
+    g_linPool.Setup(h, c);
+    if (c.verify) g_linPool.SetVerify(&TexupVerifyBlock);
+}
+} // namespace
+
+extern "C" unsigned vgxvita_texupCensusLine(char* out, unsigned cap) {
+    if (!out || !cap || !TexupCfg().census) return 0;
+    vgx::texupx::Stats st = g_linPool.St();
+    st.verified = g_texupVerified;
+    st.verifyFails = g_texupVerifyFails;
+    const int n = vgx::texupx::Line(out, cap, g_texupCensus, &st);
+    return n < 0 ? 0u : (static_cast<unsigned>(n) >= cap ? cap - 1 : static_cast<unsigned>(n));
+}
+
+extern "C" unsigned vgxvita_uploadSwizzled(int kind, unsigned width, unsigned height, const void* level0, int genMips, int logEach) {
+    if (!level0 || kind < 0 || kind > 5) return 0;
+    TexupInit();
+    const vgx::texupx::Config& cfg = TexupCfg();
+    uint64_t ph[vgx::texupx::kPhases] = {};
+    uint64_t tc = cfg.census ? NowUs() : 0;
+#define TEXUP_LAP(i) do { if (cfg.census) { const uint64_t tn_ = NowUs(); ph[i] += tn_ - tc; tc = tn_; } } while (0)
+    if (kind == 5) {
+        // 1-byte TF_I8 (U8_RRRR): CPU Morton swizzle (NEON 4x4) into SCE_GXM_TEXTURE_SWIZZLED.
+        if (genMips) return 0;
+        const vgx::swz::Plan p = vgx::swz::MakePlan(width, height, 1u, false);
+        if (!p.levels) return 0;
+        uint8_t* swz = static_cast<uint8_t*>(TexupAllocSwz(p.swzBytes));
+        if (!swz) { ++g_swzFallbacks; return 0; }
+        TEXUP_LAP(vgx::texupx::kAlloc);
+        alignas(16) uint8_t stackBuf[4096];
+        std::unique_ptr<uint8_t[]> heapBuf;
+        uint8_t* tmp = stackBuf;
+        if (p.swzBytes > sizeof(stackBuf)) {
+            heapBuf.reset(new (std::nothrow) uint8_t[p.swzBytes]);
+            if (!heapBuf) { vglFree(swz); ++g_swzFallbacks; return 0; }
+            tmp = heapBuf.get();
+        }
+        vgx::swz::SwizzleU8(static_cast<const uint8_t*>(level0), tmp, width, height);
+        std::memcpy(swz, tmp, p.swzBytes);
+        TEXUP_LAP(vgx::texupx::kCopy);
+        if (cfg.verify) {
+            uint32_t badL = 0, badT = 0;
+            ++g_texupVerified;
+            if (!vgx::texupx::VerifyChain(p, 1u, static_cast<const uint8_t*>(level0), swz, &badL, &badT)) {
+                ++g_texupVerifyFails;
+                std::fprintf(stderr, "[vgx-vita] MSC_VGX_TEXUP_VERIFY: I8 %ux%u mismatch at level %u texel %u\n", width, height, badL, badT);
+            }
+            if (cfg.census) tc = NowUs();
+        }
+        SceGxmTexture probe;
+        if (sceGxmTextureInitSwizzled(&probe, swz, SCE_GXM_TEXTURE_FORMAT_U8_RRRR, width, height, 1) < 0) {
+            vglFree(swz);
+            ++g_swzFallbacks;
+            static bool toldI8 = false;
+            if (!toldI8) { toldI8 = true; std::fprintf(stderr, "[vgx-vita] MSC_VGX_TEXSWIZZLE: sceGxmTextureInitSwizzled refused U8_RRRR %ux%u (logged once)\n", width, height); }
+            return 0;
+        }
+        vglSetupTexture(GL_TEXTURE_2D, swz, SCE_GXM_TEXTURE_FORMAT_U8_RRRR, SCE_GXM_TEXTURE_SWIZZLED, static_cast<GLsizei>(width), static_cast<GLsizei>(height), 1);
+        ++g_swzMade;
+        g_swzBytes += p.swzBytes;
+        TEXUP_LAP(vgx::texupx::kSetup);
+        if (cfg.census) {
+            g_texupCensus.Note(kind, p.swzBytes, false, ph);
+            if (g_texupCensus.n % 100 == 0) {
+                char line[900];
+                if (vgxvita_texupCensusLine(line, sizeof line)) std::fprintf(stderr, "[vgx-vita] %s\n", line);
+            }
+        }
+        if (logEach) std::fprintf(stderr, "[vgx-vita] MSC_VGX_TEXSWIZZLE: %ux%u kind 5 (I8), 1 level, %u bytes CPU-swizzled\n", width, height, p.swzBytes);
+#undef TEXUP_LAP
+        return 1u;
+    }
+    static const SceGxmTextureFormat kFmt[5] = {SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR, SCE_GXM_TEXTURE_FORMAT_U5U6U5_RGB,
+                                                SCE_GXM_TEXTURE_FORMAT_U5U5U5U1_RGBA, SCE_GXM_TEXTURE_FORMAT_U4U4U4U4_RGBA, SCE_GXM_TEXTURE_FORMAT_A8L8};
+    // TF_RGBA5551 is U5U5U5U1_RGBA (alpha in bit 0), whereas GXM transfer downscale only provides U1U5U5U5_ABGR (alpha in bit 15).
+    if (kind == 2 && genMips != 0) return 0;
+    const SceGxmTextureFormat fmt = kFmt[kind];
+    const uint32_t bpp = kind == 0 ? 4u : 2u;
+    SceGxmTransferFormat down = static_cast<SceGxmTransferFormat>(0xFFFFFFFFu);
+    switch (static_cast<uint32_t>(fmt) & 0x9F000000u) {
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U1U5U5U5: down = SCE_GXM_TRANSFER_FORMAT_U1U5U5U5_ABGR; break;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U5U6U5: down = SCE_GXM_TRANSFER_FORMAT_U5U6U5_BGR; break;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U4U4U4U4: down = SCE_GXM_TRANSFER_FORMAT_U4U4U4U4_ABGR; break;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8: down = SCE_GXM_TRANSFER_FORMAT_U8U8_GR; break;
+    case SCE_GXM_TEXTURE_BASE_FORMAT_U8U8U8U8: down = SCE_GXM_TRANSFER_FORMAT_U8U8U8U8_ABGR; break;
+    default: break;
+    }
+    if (genMips && down == static_cast<SceGxmTransferFormat>(0xFFFFFFFFu)) return 0;
+    const vgx::swz::Plan p = vgx::swz::MakePlan(width, height, bpp, genMips != 0);
+    if (!p.levels) return 0;
+    const SceGxmTransferFormat raw = bpp == 4 ? SCE_GXM_TRANSFER_FORMAT_RAW32 : SCE_GXM_TRANSFER_FORMAT_RAW16;
+    const bool pooled = cfg.scratch || cfg.verify;
+    uint8_t* lin = pooled ? static_cast<uint8_t*>(g_linPool.Acquire(p.linBytes)) : static_cast<uint8_t*>(TexupAlloc(p.linBytes));
+    if (!lin) { ++g_swzFallbacks; return 0; }
+    uint8_t* swz = static_cast<uint8_t*>(TexupAllocSwz(p.swzBytes));
+    if (!swz) { if (pooled) g_linPool.Release(lin, false); else vglFree(lin); ++g_swzFallbacks; return 0; }
+    if (cfg.census) { const uint64_t tn_ = NowUs(); ph[vgx::texupx::kAlloc] += tn_ - tc; tc = tn_; }
+    std::memcpy(lin, level0, static_cast<size_t>(width) * height * bpp);
+    if (cfg.census) { const uint64_t tn_ = NowUs(); ph[vgx::texupx::kCopy] += tn_ - tc; tc = tn_; }
+    bool ok = true;
+    for (unsigned j = 0; ok && j + 1 < p.levels; ++j)
+        ok = sceGxmTransferDownscale(down, lin + p.linOff[j], 0, 0, p.w[j], p.h[j], static_cast<int>(p.linStride[j]), down, lin + p.linOff[j + 1], 0, 0,
+                                     static_cast<int>(p.linStride[j + 1]), nullptr, 0, nullptr) >= 0;
+    for (unsigned l = 0; ok && l < p.levels; ++l)
+        ok = sceGxmTransferCopy(p.w[l], p.h[l], 0, 0, SCE_GXM_TRANSFER_COLORKEY_NONE, raw, SCE_GXM_TRANSFER_LINEAR, lin + p.linOff[l], 0, 0,
+                                static_cast<int32_t>(p.linStride[l]), raw, SCE_GXM_TRANSFER_SWIZZLED, swz + p.swzOff[l], 0, 0,
+                                static_cast<int32_t>(p.w[l] * bpp), nullptr, 0, nullptr) >= 0;
+    if (cfg.census) { const uint64_t tn_ = NowUs(); ph[vgx::texupx::kXfer] += tn_ - tc; tc = tn_; }
+    vgx::texupx::VerifyMeta meta;
+    if (cfg.verify && ok) { meta.set = true; meta.plan = p; meta.bpp = bpp; meta.swz = swz; }
+    XferWait();
+    if (pooled) g_linPool.Release(lin, false, &meta);
+    else vglFree(lin);
+    if (cfg.census) { const uint64_t tn_ = NowUs(); ph[vgx::texupx::kWait] += tn_ - tc; tc = tn_; }
+    if (ok) {
+        SceGxmTexture probe;
+        ok = sceGxmTextureInitSwizzled(&probe, swz, fmt, width, height, p.levels) >= 0;
+    }
+    if (!ok) {
+        vglFree(swz);
+        ++g_swzFallbacks;
+        static bool told = false;
+        if (!told) { told = true; std::fprintf(stderr, "[vgx-vita] MSC_VGX_TEXSWIZZLE: transfer or sceGxmTextureInitSwizzled refused %ux%u kind %d: linear upload instead (logged once)\n", width, height, kind); }
+        return 0;
+    }
+    vglSetupTexture(GL_TEXTURE_2D, swz, fmt, SCE_GXM_TEXTURE_SWIZZLED, static_cast<GLsizei>(width), static_cast<GLsizei>(height),
+                    static_cast<GLsizei>(p.levels));
+    ++g_swzMade;
+    g_swzBytes += p.swzBytes;
+    if (cfg.census) {
+        const uint64_t tn_ = NowUs();
+        ph[vgx::texupx::kSetup] += tn_ - tc;
+        g_texupCensus.Note(kind, static_cast<uint32_t>(width) * height * bpp, p.levels > 1, ph);
+        if (g_texupCensus.n % 100 == 0) {
+            char line[900];
+            if (vgxvita_texupCensusLine(line, sizeof line)) std::fprintf(stderr, "[vgx-vita] %s\n", line);
+        }
+    }
+    if (logEach) std::fprintf(stderr, "[vgx-vita] MSC_VGX_TEXSWIZZLE: %ux%u kind %d, %u level(s), %u bytes swizzled\n", width, height, kind, p.levels, p.swzBytes);
+    return p.levels;
 }
 
 // vitaGL's own diagnostics (the library is built with LOG_ERRORS and with its
@@ -3837,30 +4135,18 @@ int VgxHostAsyncHeapRoom(void) {
     return total > used && (total - used) >= static_cast<unsigned long>(needMib) * 1048576ul ? 1 : 0;
 }
 // 1.3 wave 14 MSC_VGX_MIDFLUSH (vgx_midflush.h): sceGxmMidSceneFlush on vitaGL's context. The default uniform buffers are kept; what vitaGL's GXM state caches believe the context
-// holds (programs, vertex streams, fragment textures, the GL state cache of the draw path) is forgotten, so the next draw gives it again. A texture upload's transfer is waited for first
-// (the flushed part of the scene may sample a texture just uploaded). Layouts copied from vitaGL utils/gxm_cache.h (same SCE_GXM_ limits). A library without the symbols fails the call
-// (-1) and the back end switches the feature off.
+// holds (programs, vertex streams, fragment textures, the GL state cache of the draw path) is forgotten via vglResetGxmStateCache(), so the next draw gives it again. A texture upload's
+// transfer is waited for first (the flushed part of the scene may sample a texture just uploaded).
 extern "C" SceGxmContext* gxm_context __attribute__((weak));
 extern "C" {
-struct VgxGxcMirror {
-    const SceGxmVertexProgram* vprog;
-    const SceGxmFragmentProgram* fprog;
-    const void* vstream[SCE_GXM_MAX_VERTEX_STREAMS];
-    const SceGxmVertexProgram* vstream_prog[SCE_GXM_MAX_VERTEX_STREAMS];
-    uint32_t ftex[SCE_GXM_MAX_TEXTURE_UNITS][4];
-    uint32_t ftex_valid;
-};
-extern VgxGxcMirror vgl_gxc __attribute__((weak));
-extern uint32_t vgl_gxs_valid __attribute__((weak));   // (only a library built with GXM_STATE_CACHE)
 extern void vglFlushStreamArena(void) __attribute__((weak));
 int VgxHostMidSceneFlush(void) {
-    if (&gxm_context == nullptr || gxm_context == nullptr || &vgl_gxc == nullptr) return -1;
+    if (&gxm_context == nullptr || gxm_context == nullptr) return -1;
     if (UploadSync()) sceGxmTransferFinish();
     if (&vglFlushStreamArena != nullptr) vglFlushStreamArena();   // 0060/int29: flush cached stream arena before kicking TA mid-scene
     const int rc = sceGxmMidSceneFlush(gxm_context, SCE_GXM_MIDSCENE_PRESERVE_DEFAULT_UNIFORM_BUFFERS, nullptr, nullptr);
     if (rc < 0) return rc;
-    std::memset(&vgl_gxc, 0, sizeof vgl_gxc);
-    if (&vgl_gxs_valid != nullptr) vgl_gxs_valid = 0;
+    vglResetGxmStateCache();
     return 0;
 }
 }

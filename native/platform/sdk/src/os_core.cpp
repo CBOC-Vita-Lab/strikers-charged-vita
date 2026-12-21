@@ -59,11 +59,16 @@ static const char* absolute_dir(const char* path, char* buf, size_t size) {
     return path;
 }
 
+#if defined(__vita__)
+extern "C" const char* NpGameRootPath(void) __attribute__((weak));
+#endif
+
 void NpSdk_ConfigDefaults(NpSdkConfig* c) {
     static char disc_buf[1100], data_buf[1100];
     memset(c, 0, sizeof(*c));
 #if defined(__vita__)
     c->disc_dir = env_str("NP_DISC_DIR", "ux0:data/mscharged/game");
+    if (!getenv("NP_DISC_DIR") && NpGameRootPath) c->disc_dir = NpGameRootPath();
     c->data_dir = env_str("NP_DATA_DIR", "ux0:data/mscharged");
 #else
     c->disc_dir = absolute_dir(env_str("NP_DISC_DIR", "game"), disc_buf, sizeof(disc_buf));

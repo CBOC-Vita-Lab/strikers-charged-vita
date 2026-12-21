@@ -14,7 +14,7 @@ import { edgeCheck } from './core/edge.js';
 import { ApiError, errorResponse } from './core/util.js';
 import { pageResponse } from './core/leaderboard_page.js';
 import { parseQuery, queryKey, MEMO_MS } from './core/publicboard.js';
-import { LIVE_CACHE_MS } from './core/live.js';
+import { LIVE_CACHE_MS, normalizeQueueBuild } from './core/live.js';
 import { classify } from './core/budget.js';
 import { createMemoGuard } from './core/memo_guard.js';
 import { createEdgeLimiter } from './core/edge_bucket.js';
@@ -90,7 +90,7 @@ const infoMemo = new Map();
 
 function infoKey(request) {
   const b = (request.headers.get('x-msc-build') || '').trim();
-  return BUILD_RE.test(b) ? b.toLowerCase() : '';
+  return BUILD_RE.test(b) ? normalizeQueueBuild(b) : '';
 }
 
 /** Canonical key (board, limit and archived season only, so extra query noise cannot dodge the memo), or null when the query is invalid (the object answers 400). */
@@ -100,6 +100,13 @@ function boardKey(url) {
   } catch {
     return null;
   }
+}
+
+function memoHeaders(resp) {
+  return [...resp.headers].filter(([k]) => {
+    const low = k.toLowerCase();
+    return low !== 'x-msc-budget' && low !== 'x-msc-block';
+  });
 }
 
 function fromMemo(m) {
@@ -150,7 +157,7 @@ async function publicBoard(request, env) {
     const body = await resp.clone().text();
     guard.routeOn(now); // the object just served this route, so it is not switched off
     if (boardMemo.size >= 300) boardMemo.clear();
-    boardMemo.set(key, { at: now, status: 200, body, headers: [...resp.headers] });
+    boardMemo.set(key, { at: now, status: 200, body, headers: memoHeaders(resp) });
   }
   return resp;
 }
@@ -171,10 +178,7 @@ async function publicInfo(request, env) {
   const resp = await toObject(request, env);
   if (resp.status === 200) {
     const body = await resp.clone().text();
-    const headers = [...resp.headers].filter(([k]) => {
-      const low = k.toLowerCase();
-      return low !== 'x-msc-budget' && low !== 'x-msc-block';
-    });
+    const headers = memoHeaders(resp);
     for (const [k, v] of [...infoMemo]) {
       if (now < v.at || now - v.at >= LIVE_CACHE_MS) infoMemo.delete(k);
     }

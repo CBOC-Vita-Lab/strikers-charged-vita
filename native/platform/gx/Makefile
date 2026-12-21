@@ -173,7 +173,7 @@ VTARGET := --target=armv7a-none-eabihf -mcpu=cortex-a9 -mfpu=neon -mfloat-abi=ha
 VCXXSYS := -isystem $(VSYS)/include/c++/$(GXXV) -isystem $(VSYS)/include/c++/$(GXXV)/arm-vita-eabi -isystem $(VSYS)/include/c++/$(GXXV)/backward -isystem $(VSYS)/include
 # (VEXTRA / VARCH: from gx.mk VGX_OPT / VGX_LTO: extra flags appended last, llvm-ar for bitcode objects)
 VARCH   ?= $(VITASDK)/bin/arm-vita-eabi-gcc-ar
-VFLAGS  := -std=gnu++17 -O2 -fno-math-errno -w -pipe $(VTARGET) $(VCXXSYS) -I$(ROOT)/src -I$(VGX)/native $(VEXTRA)
+VFLAGS  := -std=gnu++17 -O2 -ffunction-sections -fdata-sections -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-math-errno -fno-trapping-math -DNDEBUG -w -pipe $(VTARGET) $(VCXXSYS) -I$(ROOT)/src -I$(VGX)/native $(VEXTRA)
 # (the two units without SDK headers carry the C++ library's default ABI; as bitcode in the game's LTO link their module flags must equal the game's:
 #  only then (VEXTRA given) they are built with the game's char / enum / wchar flags. They use none of the three.)
 VSTDABI := $(if $(strip $(VEXTRA)),-fno-short-enums -funsigned-char -fshort-wchar)

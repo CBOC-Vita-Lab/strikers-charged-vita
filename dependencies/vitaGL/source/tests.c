@@ -404,21 +404,13 @@ inline __attribute__((always_inline)) void update_alpha_test_settings() {
 void update_scissor_test() {
 	const float scissor_depth = 1.0f;
 
-	// Setting current vertex program to clear screen one and fragment program to scissor test one
-	sceGxmSetVertexProgram(gxm_context, clear_vertex_program_patched);
-	sceGxmSetFragmentProgram(gxm_context, scissor_test_fragment_program);
-
-	// Invalidating viewport and culling
-	invalidate_viewport();
-	sceGxmSetCullMode(gxm_context, SCE_GXM_CULL_NONE);
-	
 	uint32_t active_w, active_h;
 	if (is_rendering_display) {
 		active_w = DISPLAY_WIDTH;
 		active_h = DISPLAY_HEIGHT;
 	} else {
 		active_w = in_use_framebuffer->width;
-		active_h = in_use_framebuffer->height;		
+		active_h = in_use_framebuffer->height;
 	}
 	
 	// Converting openGL scissor test region to sceGxm one
@@ -435,12 +427,8 @@ void update_scissor_test() {
 	if (region.y + region.h > active_h)
 		region.h = active_h - region.y;
 
-#ifndef DISABLE_TILE_CLIPPER
-	// Invalidating internal tile based region clip
-	sceGxmSetRegionClip(gxm_context, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, active_w - 1, active_h - 1);
-#endif
-
-	// MASK_KEEP (patch 0026): the surface holds this very mask already: neither quad is drawn (every state set and restore around them stays as it was)
+	// MASK_KEEP (patch 0026): the surface holds this very mask already: neither quad is drawn.
+	// Hoisted before VP/FP/viewport/cull/stencil mutations so early exits do not clobber draw state.
 	const GLboolean mk_same = vgl_mk_cur && vgl_mk_cur->valid && vgl_mk_cur->on == (scissor_test_state ? 1 : 0) && vgl_mk_cur->disp == (is_rendering_display ? 1 : 0) &&
 		vgl_mk_cur->w == active_w && vgl_mk_cur->h == active_h &&
 		(!scissor_test_state || (vgl_mk_cur->x == region.x && vgl_mk_cur->y == region.y && vgl_mk_cur->rw == region.w && vgl_mk_cur->rh == region.h));
@@ -448,9 +436,49 @@ void update_scissor_test() {
 		vgl_mk_stat[1]++;
 		if (scissor_test_state)
 			vector4f_convert_to_local_space(scissor_test_vertices, region.x, region.y, region.w, region.h);
-		goto mask_done;
+		goto mask_early_done;
 	}
 	vgl_mk_stat[0]++;
+#ifdef STORE_DEPTH_STENCIL
+	// MASK_BG (patch 0029): hoisted early exit when the scene began with the background mask set
+	// (vgl_mb_scene_begin: scissor test off, nothing loaded), so neither quad is drawn and no draw state is clobbered.
+	if (vgl_rt_skip_invalidation) {
+		if (scissor_test_state) {
+			// handled below after VP/FP/viewport/cull setup
+		} else if (vgl_mb_ds) {
+			if (vgl_mk_cur) {
+				vgl_mk_cur->on = 0;
+				vgl_mk_cur->disp = is_rendering_display ? 1 : 0;
+				vgl_mk_cur->w = active_w;
+				vgl_mk_cur->h = active_h;
+				vgl_mk_cur->x = region.x;
+				vgl_mk_cur->y = region.y;
+				vgl_mk_cur->rw = region.w;
+				vgl_mk_cur->rh = region.h;
+				vgl_mk_cur->gly = (region.gl_y >= 0 && region.gl_y + region.h <= (int)active_h) ? region.gl_y : -1;
+				vgl_mk_cur->valid = 1;
+			}
+			vgl_rt_skip_invalidation = GL_FALSE;
+			vgl_rt_invalidations_skipped++;
+			vgl_mb_ds = NULL;
+			vgl_mb_stat[1]++;
+			goto mask_early_done;
+		}
+	}
+#endif
+
+	// Setting current vertex program to clear screen one and fragment program to scissor test one
+	sceGxmSetVertexProgram(gxm_context, clear_vertex_program_patched);
+	sceGxmSetFragmentProgram(gxm_context, scissor_test_fragment_program);
+
+	// Invalidating viewport and culling
+	invalidate_viewport();
+	sceGxmSetCullMode(gxm_context, SCE_GXM_CULL_NONE);
+
+#ifndef DISABLE_TILE_CLIPPER
+	// Invalidating internal tile based region clip
+	sceGxmSetRegionClip(gxm_context, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, active_w - 1, active_h - 1);
+#endif
 	// MASK_CLIP (patch 0055): the region the surface's mask holds now, if the record says so (read before the record is replaced below)
 	GLboolean mc_have = GL_FALSE;
 	int mc_x = 0, mc_y = 0, mc_w = 0, mc_h = 0;
@@ -488,15 +516,11 @@ void update_scissor_test() {
 #ifdef STORE_DEPTH_STENCIL
 	if (vgl_rt_skip_invalidation) {
 		// RT (rt.c): the scene did not load its depth/stencil surface: the mask is the background's (0) everywhere, nothing to invalidate
+		// (MASK_BG early exit for !scissor_test_state && vgl_mb_ds was already handled before state setup above)
 		vgl_rt_skip_invalidation = GL_FALSE;
 		vgl_rt_invalidations_skipped++;
 		if (scissor_test_state) {
 			vector4f_convert_to_local_space(scissor_test_vertices, region.x, region.y, region.w, region.h);
-		} else if (vgl_mb_ds) {
-			// MASK_BG (patch 0029): the scene began with the background mask set (vgl_mb_scene_begin: scissor test off, nothing loaded), which is what the quad below would make
-			vgl_mb_ds = NULL;
-			vgl_mb_stat[1]++;
-			goto mask_done;
 		}
 	} else if (scissor_test_state) {
 #else
@@ -564,13 +588,20 @@ void update_scissor_test() {
 
 	sceGxmDrawPrecomputed(gxm_context, &clear_draw_state);
 
-mask_done:
 	// Restoring viewport and culling
 	validate_viewport();
 	change_cull_mode();
 
+	// Restoring original stencil test settings
+	refresh_stencil_settings();
+
+	vglRestoreVertexUniformBuffer();
+
+mask_early_done:
 #ifndef DISABLE_TILE_CLIPPER
-	// Reducing GPU workload by performing tile granularity clipping
+	// Reducing GPU workload by performing tile granularity clipping.
+	// Always reset full-target clip when scissor is off so MASK_KEEP / MASK_BG early exits
+	// never inherit a smaller region clip from a previous pass or smaller target.
 	if (scissor_test_state) {
 #ifndef HAVE_UNFLIPPED_FBOS
 		if (!is_rendering_display) {
@@ -579,13 +610,10 @@ mask_done:
 		} else
 #endif
 			sceGxmSetRegionClip(gxm_context, SCE_GXM_REGION_CLIP_OUTSIDE, region.x, region.y, region.x + region.w - 1, region.y + region.h - 1);
+	} else {
+		sceGxmSetRegionClip(gxm_context, SCE_GXM_REGION_CLIP_OUTSIDE, 0, 0, active_w - 1, active_h - 1);
 	}
 #endif
-
-	// Restoring original stencil test settings
-	refresh_stencil_settings();
-
-	vglRestoreVertexUniformBuffer();
 	dirty_scissor_state = GL_FALSE;
 }
 

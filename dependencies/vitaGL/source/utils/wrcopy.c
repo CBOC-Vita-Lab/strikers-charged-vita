@@ -10,6 +10,7 @@
  * vglWriteCopyVariant(mode, dst, src, n): one copy by that variant (the start-up benchmark and its verification, in the game's platform layer).
  * Copies under VGL_WRCOPY_MIN bytes keep sceClibMemcpy (the call is cheaper than the set-up). The destination's head is copied to a 64 byte boundary by sceClibMemcpy.
  */
+#include "../shared.h"
 #include <stdint.h>
 #include <string.h>
 #include <psp2/kernel/clib.h>
@@ -157,6 +158,12 @@ void vglTextureCopyStats(uint32_t *out6) {
 		out6[i] = vgl_tex_stat[i];
 }
 void vgl_tex_copy(void *dst, const void *src, uint32_t n) {
+	if (__builtin_expect(vgl_addr_needs_dcache_flush(dst), 0)) {
+		vgl_tex_stat[3]++;
+		vgl_fast_memcpy(dst, src, n);
+		vgl_dcache_flush(dst, n);
+		return;
+	}
 	const int m = vgl_tex_mode;
 	if (m == 0) {
 		vgl_fast_memcpy(dst, src, n);
@@ -177,6 +184,34 @@ void vgl_tex_copy(void *dst, const void *src, uint32_t n) {
 		vgl_tex_stat[5]++;
 	}
 	vgl_tex_stat[3]++;
+	// v2.2: when DMA is ineligible (e.g. C heap src >= 0x81000000 or < 8 KiB) and dst is in GPU WC/uncached RAM (< 0x81000000),
+	// use 64-byte NEON bursts instead of word-wise sceClibMemcpy (doubles write-combining throughput on CDRAM/uncached GPU pools).
+	if (n >= VGL_WRCOPY_MIN && VGL_WR_ADDR(dst) < 0x81000000u && n <= 0x81000000u - VGL_WR_ADDR(dst)) {
+		uint8_t *d = (uint8_t *)dst;
+		const uint8_t *s = (const uint8_t *)src;
+		uint32_t rem = n;
+		uint32_t head = (uint32_t)(-(intptr_t)d) & 63u;
+		if (rem >= head + 64u) {
+			if (head) {
+				sceClibMemcpy(d, s, head);
+				d += head;
+				s += head;
+				rem -= head;
+			}
+			const uint32_t blocks = rem >> 6;
+			wr_neon64(d, s, blocks);
+			d += blocks * 64u;
+			s += blocks * 64u;
+			rem -= blocks * 64u;
+			if (rem)
+				sceClibMemcpy(d, s, rem);
+			if (m == 2 && memcmp(dst, src, n) != 0) {
+				vgl_tex_stat[4]++;
+				sceClibMemcpy(dst, src, n);
+			}
+			return;
+		}
+	}
 	vgl_fast_memcpy(dst, src, n);
 }
 

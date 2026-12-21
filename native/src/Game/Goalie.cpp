@@ -1763,7 +1763,8 @@ bool Goalie::ShouldReposition()
         }
         float fGoalGapDist = cField::GetGoalLineX(1U) - 0.2f;
         float fBoxGapDist = 0.5f + cField::GetPenaltyBoxX(1U);
-        float fTargetX;
+        // GAME-1: initialize to pre-branch mv3NavTarget.x (matches s22 across all shipped 2.0..2.2 builds without UB).
+        float fTargetX = mv3NavTarget.x;
         bool bCalcIntersect = false;
         float navAbsX = (float)fabs(mv3NavTarget.x);
         if (navAbsX > fGoalGapDist)

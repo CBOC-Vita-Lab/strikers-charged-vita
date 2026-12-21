@@ -88,6 +88,8 @@ namespace VitaBootScreen { void Notice(const char*) {} }
 
 namespace NpSettingsScreen {
 enum class Result { kExit, kStart, kRestart };
+static bool g_safeNoKubridge = false;
+static bool SafeNoKubridge() { return g_safeNoKubridge; }
 static const char* SavedFilePath() { return "np-player.txt"; }
 static bool Requested(int, char**) { return true; }
 static Result Run() {
@@ -317,7 +319,8 @@ int main(int argc, char** argv) {
         Start("");
         CHECK(Is("MSC_AMORT_60", "1") && Is("MSC_FX_GOV", "1") && Is("MSC_FX_GOV_MEGA", "1") && Is("MSC_MEGA_WARM_KIB", "28672") && Is("MSC_VGX_HUDNATIVE", "1") && Is("MSC_LOCK60_HOLD", "1"));
         CHECK(Is("MSC_VGX_UNIDUP", "2") && Is("MSC_VITA_RT_TIMERS", "2"));   // (the speed list of 17 Oct is still there)
-        CHECK(Is("MSC_VGX_GXMCACHE", nullptr) && Is("MSC_VGX_FBO_SAMPLES", nullptr) && Is("MSC_REDUCED_MOTION", nullptr) && Is("MSC_LAN_INPUT_DELAY", nullptr));   // (kept off)
+        CHECK(Is("MSC_VGX_GXMCACHE", "0x3F") && Is("MSC_VITA_STREAM_CACHED", "0") && Is("MSC_VGX_STATIC_ARENA", "0") && Is("MSC_VGX_OPA_SORT", "0") && Is("MSC_STADIUM_CUT", "21337"));
+        CHECK(Is("MSC_VGX_FBO_SAMPLES", nullptr) && Is("MSC_REDUCED_MOTION", nullptr) && Is("MSC_LAN_INPUT_DELAY", nullptr));   // (kept off)
         std::string off;
         for (const Item& i : items) off += std::string(i.key) + "=" + i.off + "\n";
         settingsFile = off;

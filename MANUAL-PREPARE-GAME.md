@@ -6,22 +6,25 @@
 It can be done on Windows, macOS (Intel or Apple Silicon), or Linux. The game
 runs on Vita, not in Dolphin. No computer is needed after installation.
 
-Use your own **Wii USA Rev 1 (`R4QE01`)** dump. If you already have its
-complete `sys/` and `files/` folders, skip extraction and [copy them to the
-Vita](MANUAL-INSTALL.md#installation). Do not copy the ISO or RVZ itself.
+Use your own **Wii USA Rev 1 (`R4QE01`)** dump — ISO, RVZ, or WBFS (or any
+format Dolphin opens). If you already have its complete `sys/` and `files/`
+folders, skip extraction and [copy them to the Vita](MANUAL-INSTALL.md#installation).
+Do not copy the ISO, RVZ, or WBFS file itself.
 
 ## Dolphin: No Python Needed
 
 1. Install [Dolphin](https://dolphin-emu.org/download/) on your computer and
-   add the folder containing your own ISO or RVZ to its game list. Choose
-   the Windows or macOS download, or the official Linux Flatpak on that page.
+   add the folder containing your own ISO, RVZ, or WBFS (or any format Dolphin
+   opens) to its game list. Choose the Windows or macOS download, or the
+   official Linux Flatpak on that page.
 2. Right-click the game and open **Properties**. Under **Info**, check
    **Game ID: R4QE01** and **Revision 1** in the game name.
 3. Open **Filesystem**. Right-click **Data Partition (0) - R4QE01** and
    choose **Extract Entire Partition...**. Select a new, empty folder;
    allow about 3 GB extra space and wait for extraction to finish.
 4. Copy the resulting `sys/` and `files/` folders into
-   **`ux0:data/mscharged/game/`** using [USB, FTP or your configured memory card](MANUAL-INSTALL.md#choose-a-transfer-method).
+   **`ux0:data/mscharged/game/`** (or `uma0:data/mscharged/game/` if storing
+   game files on `uma0:`) using [USB, FTP or your configured memory card](MANUAL-INSTALL.md#choose-a-transfer-method).
 
 Choose the entire **data partition**, not the update partition or just
 **Extract Files...**, which leaves out the system files. Keep your original
@@ -45,9 +48,9 @@ desktop installer for an extra movie or image conversion step.
 ## Optional: Automatic Extraction And Checks
 
 Prefer an automatic revision/file check? The included helper uses
-[Python 3](https://www.python.org/downloads/) on your computer, not the Vita.
-Extract the whole install ZIP, open Terminal or PowerShell in that folder,
-and run:
+[Python 3.8 or newer](https://www.python.org/downloads/) on your computer, not
+the Vita. Extract the whole install ZIP, open Terminal or PowerShell in that
+folder, and run:
 
 ```powershell
 # Windows
@@ -59,17 +62,21 @@ py -3 PREPARE-GAME.py "C:\Games\game.rvz"
 python3 PREPARE-GAME.py "/path/to/game.rvz"
 ```
 
-ISO works too. The helper downloads checksum-pinned
+ISO, RVZ, and WBFS all work. The helper downloads checksum-pinned
 [nodtool 2.0.0-alpha.12](https://github.com/encounter/nod/releases/tag/v2.0.0-alpha.12),
-validates the data while extracting, and checks the disc revision and
-`main.dol`. No Python packages are needed; internet is needed only for the
-first extractor download.
+checks for at least 3 GiB of free disk space, validates the data while
+extracting, and checks the disc revision and `main.dol`. No Python packages are
+needed; internet is needed only for the first extractor download. *(On Windows,
+SmartScreen or antivirus may warn about the unsigned `nodtool-windows-x86_64.exe`
+binary downloaded into `.setup-tools/`; the script verifies its SHA-256 before
+running it, or you can use Dolphin above instead.)*
 
 When it says **READY**, copy `prepared-game/sys/` and `prepared-game/files/`
-into **`ux0:data/mscharged/game/`**, then return to [Install](MANUAL-INSTALL.md).
-It never connects to your Vita, uploads game data or replaces existing
-folders. To retry after an interruption, choose a new folder with
-`--output "prepared-game-2"`. Keep your original dump.
+into **`ux0:data/mscharged/game/`** (or `uma0:data/mscharged/game/`), then
+return to [Install](MANUAL-INSTALL.md). It never connects to your Vita, uploads
+game data, or replaces existing folders; if extraction fails partway through,
+the unfinished output folder is deleted automatically so you can fix the issue
+and retry. Keep your original dump.
 
 ### Your own game's art on the home screen (optional, on by default)
 

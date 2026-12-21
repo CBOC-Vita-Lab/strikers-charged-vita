@@ -80,8 +80,18 @@ inline float MegaPointerGain() {
     return gain;
 }
 inline bool PhysicalMegaControlsAllowed() {
+#if defined(__vita__)
+    // CPU-9: MSC_INPUT_SCRIPT is fixed at boot on Vita; cache once to avoid repeated getenv() scans per frame.
+    static int allowed = -1;
+    if (allowed < 0) {
+        const char* script = getenv("MSC_INPUT_SCRIPT");
+        allowed = (!script || !*script) ? 1 : 0;
+    }
+    return allowed != 0;
+#else
     const char* script = getenv("MSC_INPUT_SCRIPT");
     return !script || !*script;
+#endif
 }
 const char* LayoutName(Layout layout);
 

@@ -32,7 +32,7 @@
 #
 # Variables: OUT (default ./out-r17, a NEW folder for each sitting: logs, shots, session-times.csv), VERSIONS (default $OUT/versions, from prepare-versions.py),
 # FTP_PORT 1337, CMD_PORT 1338, POLL_S 10 (seconds between log polls once the route should be over), STALL_S 90 (no new log bytes for this long = stalled), FORCE=1 (redo a finished run), (the clock line of each run is only checked and warned about, never a stop: clock_check).
-set -u
+set -u +B
 KIT=$(cd "$(dirname "$0")" && pwd)
 H=${VITA_IP:-${VITA_HOST:-}}
 H2=${VITA_IP2:-${VITA_HOST2:-}}
@@ -714,8 +714,8 @@ cmd_report() {
 
 # The shared Vita lock (VITA-SHARED-LOCK.md): every command that touches the console holds it for the whole session (vitacompanion has only "quit all", two
 # tools at once kill each other's app). LOCK_SH overrides the script, LOCK_OWNER the name, VITA_LOCK=0 skips it (check and report are read-only / local).
-LOCK_SH=${LOCK_SH:-$KIT/../../../../gtavcs-work/tools/hw/vita_lock.sh}
-LOCK_OWNER=${LOCK_OWNER:-claude-strikers}
+LOCK_SH=${LOCK_SH:-}
+LOCK_OWNER=${LOCK_OWNER:-strikers}
 case "${1:-}" in
   stage|swap|eswap|restore|run|lan|all|core|full|night|addon|list)
     if [ "${VITA_LOCK:-1}" = 1 ] && [ "${DRY_RUN:-}" != 1 ]; then

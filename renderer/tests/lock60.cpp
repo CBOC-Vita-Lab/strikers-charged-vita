@@ -655,13 +655,25 @@ void Nxr6a() {
         const int f2 = g.Frame(11.0f, kBudget, pix4, rdy4, false, false);
         const int f3 = g.Frame(11.0f, kBudget, pix4, rdy4, false, false);
         Check(f1 == -1 && f2 == -1 && f3 == -1, "startGrace: isolated frame-1 kickoff spike does not trip askLate", "");
-        // Sustained overload below lateAt (17.0 ms > 0.95*16.683, < 1.25*16.683) still steps down immediately via askMean on frame 2.
+        // Sustained overload below lateAt (17.0 ms > 0.95*16.683, < 1.25*16.683): PACE-3 requires hot >= 3 so 2-frame bursts hold native and frame 3 steps down via askMean.
         Gov g2 = MakeGov();
         g2.downAt = 0.95f; g2.lateAt = 1.25f;
         g2.Start(1, 1, 3);
         const int m1 = g2.Frame(17.0f, kBudget, pix4, rdy4, false, false);
         const int m2 = g2.Frame(17.0f, kBudget, pix4, rdy4, false, false);
-        Check(m1 == -1 && m2 > 1, "startGrace: sustained overload below lateAt still steps down on frame 2 via askMean", "");
+        const int m3 = g2.Frame(17.0f, kBudget, pix4, rdy4, false, false);
+        Check(m1 == -1 && m2 == -1 && m3 > 1, "startGrace + PACE-3: 2-frame burst holds native; 3-frame sustained overload below lateAt steps down via askMean", "");
+        // PACE-3 Vice 960<->800 flap reduction: brief 2-frame bursts at 19.5 ms (under lateAt=1.45, over downAt=0.95) do not drop 960 -> 800, while a real lateAt spike still drops immediately.
+        Gov g3 = MakeGov();
+        g3.downAt = 0.95f; g3.lateAt = 1.45f;
+        g3.Start(1, 1, 3);
+        for (int i = 0; i < 30; ++i) (void)g3.Frame(11.0f, kBudget, pix4, rdy4, false, false);
+        const int b1 = g3.Frame(19.5f, kBudget, pix4, rdy4, false, false);
+        const int b2 = g3.Frame(19.5f, kBudget, pix4, rdy4, false, false);
+        const int b3 = g3.Frame(11.0f, kBudget, pix4, rdy4, false, false);
+        Check(b1 == -1 && b2 == -1 && b3 == -1, "PACE-3: 2-frame 19.5 ms burst under lateAt=1.45 keeps native 960x544 without flapping", "");
+        const int lateDrop = g3.Frame(25.0f, kBudget, pix4, rdy4, false, false);
+        Check(lateDrop > 1, "PACE-3: real spike over lateAt=1.45 still steps down immediately", "");
     }
 }
 } // namespace

@@ -21,6 +21,8 @@
 //                           MSC_VGX_ARENA_KIB=<small floor>: the soft path on a machine with plenty of memory)
 #pragma once
 #include "vgx_cmd.h"
+#include "vgx_common.h"
+#include <atomic>
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
@@ -54,7 +56,19 @@ inline Floors MakeFloors(long vtxKiB) {
     return f;
 }
 inline const Floors& Get() {
-    static const Floors f = MakeFloors(EnvInt("MSC_VGX_ARENA_KIB", kVtxKiB)); // read once
+    // v2.2 (Carbon #1 H7): atomic-guarded one-shot init so cross-thread callers are safe under -fno-threadsafe-statics.
+    static std::atomic<int> state{0};
+    static Floors f;
+    if (__builtin_expect(state.load(std::memory_order_acquire) != 2, 0)) {
+        int expected = 0;
+        if (state.compare_exchange_strong(expected, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+            f = MakeFloors(EnvInt("MSC_VGX_ARENA_KIB", kVtxKiB));
+            state.store(2, std::memory_order_release);
+        } else {
+            while (state.load(std::memory_order_acquire) != 2) {
+            }
+        }
+    }
     return f;
 }
 
@@ -92,11 +106,11 @@ extern "C" void NpPlatformNote(const char*) __attribute__((weak));
 struct SoftStats { unsigned long fails = 0, dropsThisFrame = 0, dropsTotal = 0; size_t lastNeed = 0, lastCap = 0; bool noted = false; };
 inline SoftStats& Soft() { static SoftStats s; return s; }
 inline bool SoftOn() {
-    static const bool on = EnvInt("MSC_VGX_ARENA_SOFT", 1) != 0;
+    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_ARENA_SOFT", 1) != 0));
     return on;
 }
 inline size_t SimLimit() {
-    static const size_t kib = static_cast<size_t>(EnvInt("MSC_VGX_ARENA_SIM", 0));
+    const size_t kib = static_cast<size_t>(VGX_KNOB(EnvInt("MSC_VGX_ARENA_SIM", 0)));
     return kib << 10;
 }
 inline void* TryAlloc(size_t bytes) {

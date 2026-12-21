@@ -144,7 +144,7 @@ int main(int argc, char** argv) {
         ShaderSource src{};
         src.fragment = true;
         GenerateFragmentShader(live, src);
-        if (src.zfVec || (live.prec & FSP_HALF)) continue;
+        if (src.zfVec) continue;
         tevcompact::Layout layout{};
         std::string compact;
         if (!tevcompact::Rewrite(src.text, src.nTev, layout, compact, src.tevInitMask)) continue;

@@ -198,6 +198,37 @@ describe("the game's own status string", () => {
     expect(h2.res.data.changed).toBe(false);
     expect(h2.res.data.heldMs).toBeGreaterThanOrEqual(44_900);
   });
+
+  it('NET-3: GET /v1/friends carries live activity counts on immediate, woken, and timed-out responses', async () => {
+    const srv = makeVirtual();
+    const a = await signUp(srv, 'LiveF1');
+    const b = await signUp(srv, 'LiveF2');
+    const c = await signUp(srv, 'LiveF3');
+    await srv.call('POST', '/v1/friends/add', { pid: b.pid }, a.token);
+    await srv.call('POST', '/v1/friends/add', { pid: a.pid }, b.token);
+    await srv.call('POST', '/v1/ranked/queue', { mode: 'quick' }, c.token, { 'x-msc-build': '435ab3e9' });
+
+    // Immediate answer carries build-filtered live counts
+    const imm = (await srv.call('GET', '/v1/friends', undefined, b.token, { 'x-msc-build': '435ab3e9' })).data;
+    expect(imm.live).toMatchObject({ online: 3, searchingRanked: 0, searchingQuick: 1, otherBuild: 0, inMatch: 0 });
+
+    // Held poll woken by friend status change carries live counts
+    const hWake = srv.start('GET', `/v1/friends?v=${imm.rev}&wait=30`, undefined, b.token, { 'x-msc-build': '435ab3e9' });
+    await srv.advance(2000);
+    await srv.call('POST', '/v1/friends/status', { status: 'U0MyAQ==' }, a.token);
+    await srv.advance(0);
+    expect(hWake.settled).toBe(true);
+    expect(hWake.res.data.changed).toBe(true);
+    expect(hWake.res.data.live).toMatchObject({ online: 3, searchingQuick: 1, otherBuild: 0 });
+
+    // Held poll timeout (changed: false) also carries live counts
+    const rev2 = hWake.res.data.rev;
+    const hTimeout = srv.start('GET', `/v1/friends?v=${rev2}&wait=10`, undefined, b.token, { 'x-msc-build': '435ab3e9' });
+    await srv.advance(11000);
+    expect(hTimeout.settled).toBe(true);
+    expect(hTimeout.res.data.changed).toBe(false);
+    expect(hTimeout.res.data.live).toMatchObject({ online: 3, searchingQuick: 1, otherBuild: 0 });
+  });
 });
 
 describe('unranked quick match', () => {

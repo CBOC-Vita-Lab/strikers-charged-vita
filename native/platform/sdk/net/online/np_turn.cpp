@@ -633,6 +633,10 @@ void TurnClient::OnError(Txn* t, const Parsed& p) {
         char s[96];
         snprintf(s, sizeof s, "The relay server refused to set up the connection (error %d).", code);
         Fail(s);
+    } else if (k == TK_REFRESH) {
+        // NET-6: an unhandled error on Refresh (or 438 past authRetries) must retry soon or reallocate before the allocation expires.
+        if (++refreshFails_ >= 2) LostAllocation("refresh refused");
+        else refreshAt_ = Now() + 2000;
     } else if (k == TK_PERM || k == TK_BIND) {
         Slot& s = slots_[t->arg];
         s.permBusy = s.bindBusy = false;

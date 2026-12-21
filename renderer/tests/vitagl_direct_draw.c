@@ -20,7 +20,14 @@ typedef void GLvoid;
 #define GL_UNSIGNED_SHORT 0x1403
 #define DRAW_SPEEDHACK
 #define VERTEX_ATTRIBS_NUM 16
+#define VGL_DIRECT_MRU 4
 #define VGL_DIRECT_VPROGS 8
+#define THREAD_SAFE()
+#define VGL_STREAM_FLUSH_IF_NEEDED()
+#define MODEL_CREATION 1
+#define SCE_GXM_POLYGON_MODE_TRIANGLE_FILL 0
+#define SCE_GXM_PRIMITIVE_TRIANGLES 0
+#define SCE_GXM_INDEX_FORMAT_U16 0
 typedef uint32_t SceGxmIndexSource, SceGxmShaderPatcherId;
 #define SCE_GXM_INDEX_SOURCE_INDEX_16BIT 0
 enum { SCE_GXM_ATTRIBUTE_FORMAT_U8, SCE_GXM_ATTRIBUTE_FORMAT_U8N, SCE_GXM_ATTRIBUTE_FORMAT_F32 };
@@ -28,28 +35,42 @@ typedef struct { uint16_t streamIndex, offset; uint8_t format, componentCount; u
 typedef struct { uint16_t stride, indexSource; } SceGxmVertexStream;
 typedef struct { int id; } SceGxmVertexProgram;
 typedef struct { int unused; } SceGxmContext;
+typedef struct { int unused; } SceGxmPrecomputedDraw;
 enum { VGL_DIRECT_F32 = 0, VGL_DIRECT_U8N = 1, VGL_DIRECT_U8 = 2 };
 typedef struct { uint32_t key, enabled; uint16_t stride; uint8_t size[16], type[16]; uint16_t offset[16]; } vglDirectLayout;
-typedef struct { void *ptr; uint32_t last_frame; } vbo;
+typedef struct { void *ptr; int32_t size; uint32_t last_frame; GLboolean used_in_precomp; } vbo;
 typedef struct {
     uint32_t vertex_attrib_state;
     uint32_t vertex_attrib_vbo[VERTEX_ATTRIBS_NUM];
     uint32_t vertex_attrib_offsets[VERTEX_ATTRIBS_NUM];
     uint8_t vertex_attrib_size[VERTEX_ATTRIBS_NUM];
     float *vertex_attrib_value[VERTEX_ATTRIBS_NUM];
+    uint32_t index_array_unit;
 } vao;
 typedef struct { int id; } shader_model;
 typedef struct {
+    struct { uint32_t key; SceGxmVertexProgram *vprog; } direct_mru[VGL_DIRECT_MRU];
+    uint64_t direct_mru_extra[VGL_DIRECT_MRU];
     shader_model *vshader;
     SceGxmVertexAttribute attr[VERTEX_ATTRIBS_NUM];
     uint8_t attr_map[VERTEX_ATTRIBS_NUM];
     SceGxmVertexProgram *vprog;
     unsigned attr_num;
+    uint32_t attr_mask;
     uint32_t direct_key[VGL_DIRECT_VPROGS];
+    uint64_t direct_extra[VGL_DIRECT_VPROGS];
     SceGxmVertexProgram *direct_vprog[VGL_DIRECT_VPROGS];
     uint8_t direct_next;
     uint8_t fresh_draw;   // 0040: the first draw since the link
 } program;
+typedef struct {
+    const SceGxmVertexProgram *vprog;
+    const void *stream;
+    const void *idx;
+    uint32_t count;
+    uint32_t last_use;
+    SceGxmPrecomputedDraw draw;
+} vgl_pc_rec;
 
 static SceGxmContext ctx;
 #define gxm_context (&ctx)
@@ -74,11 +95,36 @@ static int patch_vertex_program(SceGxmShaderPatcherId id, const SceGxmVertexAttr
 }
 static const SceGxmVertexProgram *set_vprog;
 static const void *set_stream[16];
+static const void *last_draw_idx;
+static uint32_t last_draw_count;
 static void sceGxmSetVertexProgram(SceGxmContext *c, const SceGxmVertexProgram *p) { set_vprog = p; }
 static void sceGxmSetVertexStream(SceGxmContext *c, unsigned i, const void *p) { assert(i < 16); set_stream[i] = p; }
+static void sceGxmDraw(SceGxmContext *c, int prim, int fmt, const void *idx, uint32_t cnt) { (void)c; (void)prim; (void)fmt; last_draw_idx = idx; last_draw_count = cnt; ++model_gxm_draws; }
+static int sceGxmDrawPrecomputed(SceGxmContext *c, const SceGxmPrecomputedDraw *d) { (void)c; (void)d; ++model_gxm_draws; return 0; }
 #define upload_uniforms() (++model_uploads)
+static uint64_t model_bt_notes;
+static GLboolean scene_ready_ok = GL_TRUE;
 #define sceKernelGetProcessTimeWide() 0ull   // (0040 first-draw timing: not modelled)
-#define vgl_bt_note(k, t) ((void)(k), (void)(t))
+#define vgl_bt_note(k, t) (++model_bt_notes, (void)(k), (void)(t))
+static int phase = 0, no_polygons_mode = 0, polygon_mode_front = 0, polygon_mode_back = 0;
+static int vgl_precomp_direct = 0, vgl_direct_stream_fast = 1, sync_state_fail = 0;
+static uint32_t vgl_direct_stream_hits = 0, vgl_pc_sets = 1, vgl_pc_stats[8];
+static vgl_pc_rec vgl_pc_tab_dummy[2];
+static vgl_pc_rec *vgl_pc_tab = vgl_pc_tab_dummy;
+static GLboolean vgl_stream_is_cached_addr_fast(const void *p) { (void)p; return GL_FALSE; }
+static GLboolean vgl_scene_ready(void) { return scene_ready_ok; }
+static GLboolean vgl_uniform_draw_ready(program *p) { (void)p; return GL_TRUE; }
+static GLboolean direct_sync_state(program *p, SceGxmVertexProgram *vp) {
+    if (sync_state_fail) return GL_FALSE;
+    p->vprog = vp;
+    sceGxmSetVertexProgram(gxm_context, vp);
+    upload_uniforms();
+    return GL_TRUE;
+}
+static GLboolean vgl_precomp_direct_miss(vgl_pc_rec *b, uint32_t set, const SceGxmVertexProgram *vp, const void *stream, const void *idx, uint32_t count, uint32_t ft) {
+    (void)b; (void)set; (void)vp; (void)stream; (void)idx; (void)count; (void)ft; ++model_gxm_draws;
+    return GL_TRUE;
+}
 
 static program prog0;
 static GLuint cur_program = 1;
@@ -88,8 +134,8 @@ static vbo *direct_vbo;
 static uint32_t direct_base;
 static GLboolean direct_failed;
 static void glDrawElements(GLenum mode, GLsizei count, GLenum type, const GLvoid *idx);
-static vbo buf;
-#define model_vbo(name) ((name) ? &buf : NULL)
+static vbo buf, ibuf;
+static vbo *model_vbo(GLuint name) { return name == 1 ? &buf : (name == 2 ? &ibuf : NULL); }
 #include "direct_fixture.inc"
 // The test the real _glDrawElements_CustomShadersIMPL makes, as extracted, and what glDrawElements does with its result.
 static GLboolean impl(program *p) {
@@ -108,10 +154,17 @@ static void use_program(const uint8_t *locs, unsigned n) {
     static shader_model vs = {42};
     prog0.vshader = &vs;
     prog0.attr_num = n;
-    for (unsigned i = 0; i < n; ++i) { prog0.attr_map[i] = locs[i]; prog0.attr[locs[i]].regIndex = (uint16_t)(0x10 + 4 * locs[i]); }
+    for (unsigned i = 0; i < n; ++i) {
+        prog0.attr_map[i] = locs[i];
+        prog0.attr[locs[i]].regIndex = (uint16_t)(0x10 + 4 * locs[i]);
+        prog0.attr_mask |= (1u << locs[i]);
+    }
 }
 static void direct_links_again(void) {
+    memset(prog0.direct_mru, 0, sizeof prog0.direct_mru);
+    memset(prog0.direct_mru_extra, 0, sizeof prog0.direct_mru_extra);
     memset(prog0.direct_key, 0, sizeof prog0.direct_key);
+    memset(prog0.direct_extra, 0, sizeof prog0.direct_extra);
     memset(prog0.direct_vprog, 0, sizeof prog0.direct_vprog);
     prog0.direct_next = 0;
 }
@@ -214,6 +267,71 @@ int main(void) {
     assert(!vglDrawElementsDirect(GL_TRIANGLES, 3, 0, name, 0, &L));
     cur_program = 1;
     assert(model_impl == i0);
-    puts("PASS: vglDrawElementsDirect: program shape, stream pointers, per-key patching, failure paths");
+
+    // v2.2 fast bypass (IBO bound): exercises vgl_direct_stream_slow + direct_mru[4] + robust direct_sync_state failure
+    {
+        static uint16_t ibmem[64];
+        buf.size = sizeof mem;
+        ibuf.ptr = ibmem;
+        ibuf.size = sizeof ibmem;
+        vao0.index_array_unit = 2;
+        const uint8_t locs_all[3] = {0, 2, 4};
+        use_program(locs_all, 3);
+        const uint64_t impl_before = model_impl;
+        const uint64_t draws_before = model_gxm_draws;
+        const unsigned p_before = patches;
+        assert(vglDrawElementsDirect(GL_TRIANGLES, 6, 4, name, 64, &L) == GL_TRUE);
+        assert(model_impl == impl_before); // bypassed glDrawElements!
+        assert(model_gxm_draws == draws_before + 1 && vgl_direct_stream_hits == 1);
+        assert(patches == p_before + 1 && prog0.direct_mru[0].key == L.key && prog0.direct_mru[0].vprog == set_vprog);
+        assert(set_stream[0] == mem + 64 && last_draw_idx == (uint8_t *)ibmem + 4 && last_draw_count == 6);
+        // second call hits direct_mru[0] with zero patches
+        assert(vglDrawElementsDirect(GL_TRIANGLES, 6, 8, name, 128, &L) == GL_TRUE);
+        assert(patches == p_before + 1 && vgl_direct_stream_hits == 2 && set_stream[0] == mem + 128);
+        // robust fragment program patch failure skips sceGxmDraw and returns GL_FALSE
+        prog0.fresh_draw = 1;
+        sync_state_fail = 1;
+        const uint64_t d_fail = model_gxm_draws, bt_fail = model_bt_notes;
+        assert(vglDrawElementsDirect(GL_TRIANGLES, 6, 8, name, 128, &L) == GL_FALSE);
+        assert(model_gxm_draws == d_fail && prog0.fresh_draw == 1 && model_bt_notes == bt_fail);
+        sync_state_fail = 0;
+
+        // Carbon #2 item 5 & 9: OOB base / idx_offset / tri_count skips cleanly without fallback AND preserves fresh_draw
+        for (int pc = 0; pc <= 1; ++pc) {
+            vgl_precomp_direct = pc;
+            const uint64_t d_oob = model_gxm_draws, impl_oob = model_impl, bt_oob = model_bt_notes;
+            prog0.fresh_draw = 1;
+            // base >= v->size
+            assert(vglDrawElementsDirect(GL_TRIANGLES, 6, 0, name, (uint32_t)buf.size, &L) == GL_TRUE);
+            assert(vglDrawElementsDirect(GL_TRIANGLES, 6, 0, name, (uint32_t)buf.size + 64u, &L) == GL_TRUE);
+            // idx_offset >= ib->size
+            assert(vglDrawElementsDirect(GL_TRIANGLES, 6, (uint32_t)ibuf.size, name, 0, &L) == GL_TRUE);
+            // idx_offset + tri_count * 2 > ib->size
+            assert(vglDrawElementsDirect(GL_TRIANGLES, 6, (uint32_t)ibuf.size - 10u, name, 0, &L) == GL_TRUE);
+            assert(model_gxm_draws == d_oob && model_impl == impl_oob && prog0.fresh_draw == 1 && model_bt_notes == bt_oob);
+            // count < 3, no_polygons_mode, !vgl_scene_ready(): skipped cleanly, fresh_draw preserved
+            assert(vglDrawElementsDirect(GL_TRIANGLES, 2, 0, name, 0, &L) == GL_TRUE);
+            no_polygons_mode = 1;
+            assert(vglDrawElementsDirect(GL_TRIANGLES, 6, 0, name, 0, &L) == GL_TRUE);
+            no_polygons_mode = 0;
+            scene_ready_ok = GL_FALSE;
+            assert(vglDrawElementsDirect(GL_TRIANGLES, 6, 0, name, 0, &L) == GL_TRUE);
+            scene_ready_ok = GL_TRUE;
+            assert(model_gxm_draws == d_oob && model_impl == impl_oob && prog0.fresh_draw == 1 && model_bt_notes == bt_oob);
+            // exact in-bounds boundary (idx_offset + tri_count * 2 == ib->size): draws and clears fresh_draw!
+            assert(vglDrawElementsDirect(GL_TRIANGLES, 6, (uint32_t)ibuf.size - 12u, name, 0, &L) == GL_TRUE);
+            assert(model_gxm_draws == d_oob + 1 && model_impl == impl_oob && prog0.fresh_draw == 0 && model_bt_notes == bt_oob + 1);
+        }
+        vgl_precomp_direct = 0;
+        vao0.index_array_unit = 0;
+        // OOB base >= v->size with no IBO also skips cleanly without fallback
+        {
+            const uint64_t d_oob = model_gxm_draws, impl_oob = model_impl, bt_oob = model_bt_notes;
+            prog0.fresh_draw = 1;
+            assert(vglDrawElementsDirect(GL_TRIANGLES, 6, 0, name, (uint32_t)buf.size, &L) == GL_TRUE);
+            assert(model_gxm_draws == d_oob && model_impl == impl_oob && prog0.fresh_draw == 1 && model_bt_notes == bt_oob);
+        }
+    }
+    puts("PASS: vglDrawElementsDirect: program shape, stream pointers, per-key patching, direct_mru fast bypass, OOB skip, fresh_draw gating, failure paths");
     return 0;
 }

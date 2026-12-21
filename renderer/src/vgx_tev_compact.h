@@ -38,16 +38,37 @@ inline bool Rewrite(const std::string& source, unsigned originalRows, Layout& la
     if (originalRows < 2 || originalRows > kRows) return false;
     std::string reduced;
     if (initMask != 15) {
-        constexpr char initial[] = "  vec4 prev = u_tev[0], c0 = u_tev[1], c1 = u_tev[2], c2 = u_tev[3];";
-        const size_t first = source.find(initial);
+        constexpr char initialFloat[] = "  vec4 prev = u_tev[0], c0 = u_tev[1], c1 = u_tev[2], c2 = u_tev[3];";
+        constexpr char initialHalf[] = "  HV4 prev = HV4(u_tev[0]), c0 = HV4(u_tev[1]), c1 = HV4(u_tev[2]), c2 = HV4(u_tev[3]);";
+        size_t first = source.find(initialFloat);
+        bool isHalf = false;
+        if (first == std::string::npos) {
+            first = source.find(initialHalf);
+            isHalf = first != std::string::npos;
+        }
         if (first == std::string::npos) return false;
         reduced = source;
         size_t from = first;
         for (unsigned i = 0; i < 4; ++i) {
-            from = reduced.find("u_tev[", from);
-            if (from == std::string::npos) return false;
-            if (!(initMask & (1u << i))) reduced.replace(from, 8, "vec4(0.0)");
-            from += 8;
+            if (isHalf) {
+                from = reduced.find("HV4(u_tev[", from);
+                if (from == std::string::npos) return false;
+                if (!(initMask & (1u << i))) {
+                    reduced.replace(from, 13, "HV4(0.0)");
+                    from += 8;
+                } else {
+                    from += 13;
+                }
+            } else {
+                from = reduced.find("u_tev[", from);
+                if (from == std::string::npos) return false;
+                if (!(initMask & (1u << i))) {
+                    reduced.replace(from, 8, "vec4(0.0)");
+                    from += 9;
+                } else {
+                    from += 8;
+                }
+            }
         }
     }
     const auto& input = reduced.empty() ? source : reduced;

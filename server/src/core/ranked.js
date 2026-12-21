@@ -4,9 +4,24 @@
 
 import { ApiError, b64url, randomBytes, sha256hex, strict } from './util.js';
 import { blockedPids } from './friends.js';
-import { createPairedRoom, roomView, loadRoom, touch } from './rooms.js';
+import { activeRankedRoom, createPairedRoom, roomView, loadRoom, touch } from './rooms.js';
 import { atDailyCap, dailyCapError, getDaily, pairRatedToday } from './limits.js';
-import { liveStats } from './live.js';
+import { liveStats, normalizeQueueBuild } from './live.js';
+
+function queuedCounts(c) {
+  const rows = c.db.all(`SELECT mode, COUNT(*) AS n FROM queue WHERE status = 'queued' GROUP BY mode`);
+  let ranked = 0;
+  let quick = 0;
+  for (const r of rows) {
+    if (r.mode === 'quick') quick = r.n;
+    else ranked += r.n;
+  }
+  return { ranked, quick };
+}
+
+function crossedEmpty(before, after) {
+  return (before.ranked === 0) !== (after.ranked === 0) || (before.quick === 0) !== (after.quick === 0);
+}
 
 /** Allowed rating difference after waiting `waitMs`. */
 export function windowFor(cfg, waitMs) {
@@ -15,9 +30,9 @@ export function windowFor(cfg, waitMs) {
   return Math.min(q.maxWindow, q.baseWindow + q.step * steps);
 }
 
-function queueView(c, row, extra = {}) {
+function queueView(c, row, extra = {}, polled = false) {
   const wait = c.now - row.enqueued_ms;
-  const silent = c.holdingQueue && c.holdingQueue.has(row.pid) ? 0 : c.now - row.last_poll_ms; // a held poll is open: present
+  const silent = polled || (c.holdingQueue && c.holdingQueue.has(row.pid)) ? 0 : c.now - row.last_poll_ms; // a held poll is open or caller just polled: present
   const v = {
     status: row.status, // queued | matched
     waitedMs: wait,
@@ -29,7 +44,7 @@ function queueView(c, row, extra = {}) {
     link: silent >= c.cfg.rooms.lostMs ? 'lost' : silent >= c.cfg.rooms.quietMs ? 'quiet' : 'ok',
     ticketId: row.ticket_id,
     roomCode: row.room_code || null,
-    ...(c.skipLive && row.status === 'queued' ? {} : { live: liveStats(c, { build: row.build || '', includeOtherBuild: true }) }),
+    ...(c.skipLive && row.status === 'queued' ? {} : { live: liveStats(c, { build: normalizeQueueBuild(row.build || ''), includeOtherBuild: true }) }),
     ...extra,
   };
   return v;
@@ -60,10 +75,10 @@ function tryPair(c, me) {
   const myWin = windowFor(c.cfg, myWait);
   const quick = me.mode === 'quick';
   // (mpbeta27) the same build only: a ticket with a build pairs with that build or with a ticket that has none (an older client); one without pairs with anyone
-  const myBuild = c.cfg.queue.sameBuild ? (me.build || '') : '';
+  const myBuild = c.cfg.queue.sameBuild ? normalizeQueueBuild(me.build || '') : '';
   const cands = myBuild
     ? c.db.all(
-      `SELECT * FROM queue WHERE status = 'queued' AND pid <> ? AND mode = ? AND (build = ? OR build = '') ORDER BY enqueued_ms LIMIT 200`,
+      `SELECT * FROM queue WHERE status = 'queued' AND pid <> ? AND mode = ? AND (LOWER(build) = ? OR build = '') ORDER BY enqueued_ms LIMIT 200`,
       me.pid, quick ? 'quick' : 'ranked', myBuild,
     )
     : c.db.all(
@@ -109,16 +124,14 @@ export async function joinQueue(c, p, body, buildHeader = '') {
   const ticketToken = b64url(randomBytes(16));
   const ticketHash = await sha256hex(ticketToken);
   return c.tx(() => {
+    const before = queuedCounts(c);
     dropStale(c);
     if (!quick && p.cooldown_until_ms > c.now) {
       throw new ApiError(429, 'queue_cooldown', 'you left a ranked match; wait before queuing again', {
         retryAfterSec: Math.ceil((p.cooldown_until_ms - c.now) / 1000),
       });
     }
-    const live = c.db.get(
-      `SELECT code FROM rooms WHERE (host_pid = ? OR join_pid = ?) AND (kind = 'ranked' OR quick = 1) AND state IN ('joined','ready','started')`,
-      p.pid, p.pid,
-    );
+    const live = activeRankedRoom(c, p.pid);
     if (live) throw new ApiError(409, 'in_ranked_match', 'you already have a ranked match', { roomCode: live.code });
     // tell a player who is over today's cap instead of letting them wait for a pairing that cannot happen
     const today = getDaily(c, p.pid);
@@ -128,13 +141,16 @@ export async function joinQueue(c, p, body, buildHeader = '') {
     }
     c.db.run(`DELETE FROM queue WHERE pid = ?`, p.pid);
     // (mpbeta27) the build the ticket pairs with (edge.js already checked it is 8-64 hex digits); '' = none sent
-    const build = typeof buildHeader === 'string' && /^[0-9a-fA-F]{8,64}$/.test(buildHeader) ? buildHeader.toLowerCase() : '';
+    const build = normalizeQueueBuild(buildHeader);
     c.db.run(
       `INSERT INTO queue (pid, region, rating, enqueued_ms, last_poll_ms, status, ticket_id, ticket_hash, mode, build) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)`,
       p.pid, p.region, p.rating, c.now, c.now, ticketId, ticketHash, mode, build,
     );
     // the ticket secret is shown once, here; it lets the same player resume this exact queue entry after a dropped link
-    return { ...pollQueue(c, p, true), ticket: { id: ticketId, token: ticketToken } };
+    const out = pollQueue(c, p, true);
+    // SRV-5: only wake waiting queue polls when a mode's queued count crosses 0 <-> 1 (changes Triangle switch prompts)
+    if (c.wakeQueue && crossedEmpty(before, queuedCounts(c))) c.wakeQueue();
+    return { ...out, ticket: { id: ticketId, token: ticketToken } };
   });
 }
 
@@ -159,23 +175,26 @@ export function pollQueue(c, p, inner = false) {
     const row = c.db.get(`SELECT * FROM queue WHERE pid = ?`, p.pid);
     if (!row) return { status: 'none' };
     if (row.status === 'queued') {
+      const before = !inner ? queuedCounts(c) : null;
       if (c.now - row.enqueued_ms > c.cfg.queue.maxWaitMs) {
         c.db.run(`DELETE FROM queue WHERE pid = ?`, p.pid);
+        if (before && c.wakeQueue && crossedEmpty(before, queuedCounts(c))) c.wakeQueue();
         return { status: 'timeout' };
       }
-      if (!c.skipQueueTouch) c.db.run(`UPDATE queue SET last_poll_ms = ? WHERE pid = ?`, c.now, p.pid); // a held poll's ticks write only now and then
+      if (!c.skipQueueTouch && c.now - row.last_poll_ms >= 8000) c.db.run(`UPDATE queue SET last_poll_ms = ? WHERE pid = ?`, c.now, p.pid); // guard against rapid re-poll write amplification
       tryPair(c, { ...row, last_poll_ms: c.now });
+      if (before && c.wakeQueue && crossedEmpty(before, queuedCounts(c))) c.wakeQueue();
     }
     const cur = c.db.get(`SELECT * FROM queue WHERE pid = ?`, p.pid);
     if (cur.status === 'matched') {
       const room = loadRoom(c, cur.room_code); // may discover that the pairing was not confirmed in time
       const after = c.db.get(`SELECT * FROM queue WHERE pid = ?`, p.pid);
       if (!after) return { status: 'none', reason: 'ack_timeout' };
-      if (after.status === 'queued') return queueView(c, after, { requeued: true });
+      if (after.status === 'queued') return queueView(c, after, { requeued: true }, true);
       touch(c, room, p.pid); // receiving the pairing is the join acknowledgement
-      return queueView(c, after, { room: roomView(c, c.db.get(`SELECT * FROM rooms WHERE code = ?`, room.code), p.pid) });
+      return queueView(c, after, { room: roomView(c, c.db.get(`SELECT * FROM rooms WHERE code = ?`, room.code), p.pid) }, true);
     }
-    return queueView(c, cur);
+    return queueView(c, cur, {}, true);
   };
   return inner ? run() : c.tx(run);
 }
@@ -193,7 +212,10 @@ export function leaveQueue(c, p, opts = {}) {
         }
       }
     }
+    const before = queuedCounts(c);
     c.db.run(`DELETE FROM queue WHERE pid = ?`, p.pid);
+    // SRV-5: only wake waiting queue polls when a mode's queued count crosses 0 <-> 1 (changes Triangle switch prompts)
+    if (c.wakeQueue && crossedEmpty(before, queuedCounts(c))) c.wakeQueue();
     return { ok: true };
   });
 }

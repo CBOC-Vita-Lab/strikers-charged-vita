@@ -119,6 +119,8 @@ static void vgl_dd_collect(void) {
 // v2.1 (Galaxy 0028): one-shot SceGxmValidRegion (0,0)-(xMax,yMax) for the next FBO scene begin
 static framebuffer *vgl_vr_fb = NULL;
 static SceGxmValidRegion vgl_vr;
+static GLboolean vgl_vr_active = GL_FALSE;
+static SceGxmValidRegion vgl_vr_cur;
 static GLboolean vgl_vr_broken = GL_FALSE;
 static uint32_t vgl_vr_scenes = 0, vgl_vr_refusals = 0;
 uint32_t vglGetValidRegionScenes(void) { return vgl_vr_scenes; }
@@ -178,7 +180,7 @@ framebuffer *old_framebuffer = NULL; // Framebuffer used in last scene
 GLboolean dirty_framebuffer = GL_FALSE; // Flag whether current in use framebuffer is invalidated
 GLboolean dirty_query = GL_FALSE; // Flag whether occlusion queries needs results
 static GLboolean needs_end_scene = GL_FALSE; // Flag for gxm end scene requirement at scene reset
-static GLboolean needs_scene_reset = GL_TRUE; // Flag for when a scene reset is required
+GLboolean needs_scene_reset = GL_TRUE; // Flag for when a scene reset is required
 static GLboolean scene_not_flushed = GL_FALSE; // Flag for when a scene had been forcibly flushed as last operation
 // 1.2 robust scene entry (vglSetRobustScenes, default on): see scene_reset
 GLboolean vgl_robust_scenes = GL_TRUE;
@@ -186,6 +188,7 @@ static GLboolean scene_fail_valid = GL_FALSE; // the last scene entry that faile
 static framebuffer *scene_fail_fb = NULL;
 static uint32_t scene_fail_frame = 0;
 static uint32_t vgl_scene_failures = 0;
+static volatile uint32_t vgl_display_flip_failures = 0;
 uint32_t vgl_shader_patch_failures = 0; // shared.h patch_vertex_program / patch_fragment_program
 uint32_t vgl_patch_calls[3] = {0, 0, 0};
 uint64_t vgl_patch_us[3] = {0, 0, 0};
@@ -217,6 +220,7 @@ void vglBackendTimingTake(uint32_t *calls, uint64_t *us, uint32_t *max_us) {
 }
 void vglSetRobustScenes(uint32_t enabled) { vgl_robust_scenes = enabled ? GL_TRUE : GL_FALSE; }
 uint32_t vglGetSceneBeginFailures(void) { return vgl_scene_failures; }
+uint32_t vglGetDisplayFlipFailures(void) { return __atomic_load_n(&vgl_display_flip_failures, __ATOMIC_RELAXED); }
 uint32_t vglRobustFailures(uint32_t *scene_begins, uint32_t *shader_patches) {
 	if (scene_begins)
 		*scene_begins = vgl_scene_failures;
@@ -874,6 +878,8 @@ static void display_queue_callback(const void *callbackData) {
 	// Setting sceDisplay framebuffer
 	display_trace(1, trace_token, cb_data->addr, 0, 0);
 	const int display_result = sceDisplaySetFrameBuf(&display_fb, SCE_DISPLAY_SETBUF_NEXTFRAME);
+	if (display_result < 0)
+		__atomic_fetch_add(&vgl_display_flip_failures, 1u, __ATOMIC_RELAXED);
 	display_trace(2, trace_token, cb_data->addr, 0, display_result);
 
 	// Performing VSync if enabled
@@ -930,20 +936,61 @@ int garbage_collector(unsigned int args, void *arg) {
 #endif
 }
 
+GLboolean vgl_lazy_shader_compiler = GL_FALSE;
+static GLboolean vgl_compiler_init_failed = GL_FALSE;
+
+void vglSetLazyShaderCompiler(GLboolean enable) {
+	vgl_lazy_shader_compiler = enable ? GL_TRUE : GL_FALSE;
+}
+
+GLboolean vglHasShaderCompiler(void) {
+	return __atomic_load_n(&is_shark_online, __ATOMIC_ACQUIRE);
+}
+
 GLboolean start_shader_compiler(void) {
+	if (__atomic_load_n(&is_shark_online, __ATOMIC_ACQUIRE))
+		return GL_TRUE;
 	shark_set_allocators(vglMalloc, vglFree);
-	is_shark_online = shark_init(NULL) >= 0;
+	GLboolean online = shark_init(NULL) >= 0;
 
 	// If standard path failed to init we try to init it with ScePiglet path
-	if (!is_shark_online) {
-		is_shark_online = shark_init("ur0:data/external/libshacccg.suprx") >= 0;
+	if (!online) {
+		online = shark_init("ur0:data/external/libshacccg.suprx") >= 0;
 #ifdef LOG_ERRORS
-		if (!is_shark_online)
+		if (!online)
 			vgl_log("%s:%d Fatal error: SceShaccCg not found.\n", __FILE__, __LINE__);
 #endif
 	}
+	if (online) {
+#if defined(HAVE_SHARK_LOG) || defined(LOG_ERRORS)
+		shark_install_log_cb(shark_log_cb);
+		shark_set_warnings_level(SHARK_WARN_HIGH);
+#endif
+		__atomic_store_n(&vgl_compiler_init_failed, GL_FALSE, __ATOMIC_RELEASE);
+		__atomic_store_n(&is_shark_online, GL_TRUE, __ATOMIC_RELEASE);
+	} else {
+		__atomic_store_n(&vgl_compiler_init_failed, GL_TRUE, __ATOMIC_RELEASE);
+	}
 
-	return is_shark_online;
+	return online;
+}
+
+GLboolean vgl_ensure_shader_compiler(void) {
+	if (__atomic_load_n(&is_shark_online, __ATOMIC_ACQUIRE))
+		return GL_TRUE;
+	if (__atomic_load_n(&vgl_compiler_init_failed, __ATOMIC_ACQUIRE))
+		return GL_FALSE;
+	vgl_compiler_enter();
+	GLboolean ok = GL_TRUE;
+	if (__atomic_load_n(&is_shark_online, __ATOMIC_ACQUIRE)) {
+		ok = GL_TRUE;
+	} else if (__atomic_load_n(&vgl_compiler_init_failed, __ATOMIC_ACQUIRE)) {
+		ok = GL_FALSE;
+	} else {
+		ok = start_shader_compiler();
+	}
+	vgl_compiler_leave();
+	return ok;
 }
 
 void init_gxm(void) {
@@ -967,12 +1014,12 @@ void init_gxm(void) {
 	sceRazorGpuCaptureEnableSalvage("ux0:data/vitagl_gpucrash.sgx");
 #endif
 
-	// Initializing runtime shader compiler
-	if (start_shader_compiler()) {
-#if defined(HAVE_SHARK_LOG) || defined(LOG_ERRORS)
-		shark_install_log_cb(shark_log_cb);
-		shark_set_warnings_level(SHARK_WARN_HIGH);
-#endif
+	// Ensure shader compiler lock exists before any thread can invoke vgl_ensure_shader_compiler()
+	vglShaderCompilerLockInit();
+
+	// Initializing runtime shader compiler (unless deferred until first uncached compile)
+	if (!vgl_lazy_shader_compiler) {
+		start_shader_compiler();
 	}
 
 #ifndef HAVE_SINGLE_THREADED_GC
@@ -1309,6 +1356,8 @@ void start_shader_patcher(void) {
 #endif
 }
 
+static void vgl_ds_restore_if_needed(void);
+
 static inline __attribute__((always_inline)) void scene_end(void) {
 	VGL_LC_SYNC(); // (LAZY_CLEAR: the state of the clear is restored inside the scene it belongs to)
 	// Ends current gxm scene
@@ -1318,7 +1367,17 @@ static inline __attribute__((always_inline)) void scene_end(void) {
 		vgl_rt_end_scene(gxm_context);
 	else
 		sceGxmEndScene(gxm_context, NULL, &query_fence);
-	vgl_unif_gen++; // (vglSetDrawCaches: a program's copy of its uniforms is named only in the scene it was made for)
+#ifdef VP26_VALID_REGION
+	vgl_vr_active = GL_FALSE;
+#endif
+	vgl_def_vert_buf = NULL;
+	vgl_def_vert_buf_size = 0;
+	vgl_def_frag_buf = NULL;
+	vgl_def_frag_buf_size = 0;
+	if (++vgl_unif_gen == 0)
+		vgl_unif_gen = 1; // (vglSetDrawCaches: a program's copy of its uniforms is named only in the scene it was made for)
+	vgl_ds_restore_if_needed();
+	vglMaybeRolloverUniformPoolAtSceneBoundary();
 	if (system_app_mode && vsync_interval)
 		sceDisplayWaitVblankStartMulti(vsync_interval);
 }
@@ -1332,7 +1391,247 @@ void vglFlushStreamArena(void) {
 	VGL_STREAM_SCENE_SUBMIT()
 }
 
+static GLboolean scene_reset_failed(void);
+
+static const SceGxmVertexProgram *vgl_unif_saved_vprog = NULL;
+static const SceGxmFragmentProgram *vgl_unif_saved_fprog = NULL;
+static uint32_t vgl_unif_saved_ftex_valid = 0;
+static uint32_t vgl_unif_saved_ftex[SCE_GXM_MAX_TEXTURE_UNITS][4];
+static uint8_t vgl_unif_saved_vtex_valid = 0;
+static uint32_t vgl_unif_saved_vtex[4][4];
+
+GLboolean vgl_scene_is_open(void) {
+	return needs_end_scene;
+}
+
+int vglFinishUniformPoolScene(void) {
+	int status = needs_end_scene ? 1 : 0;
+	if (status) {
+		VGL_LC_SYNC();
+		VGL_STREAM_SCENE_SUBMIT()
+		SceGxmDepthStencilSurface *ds = in_use_framebuffer ? in_use_framebuffer->depthbuffer_ptr : &gxm_depth_stencil_surface;
+		if (ds && ds->depthData && sceGxmDepthStencilSurfaceGetForceStoreMode(ds) == SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED) {
+			static GLboolean warned_nostore = GL_FALSE;
+			if (!warned_nostore) {
+				warned_nostore = GL_TRUE;
+				sceClibPrintf("[VGL_UNIFORM_LIFETIME] warning: mid-scene uniform rollover on depth-bearing VGL_RT_NOSTORE scene (fb=%p)\n", (void *)in_use_framebuffer);
+			}
+		}
+		vgl_unif_saved_vprog = vgl_gxc.vprog;
+		vgl_unif_saved_fprog = vgl_gxc.fprog;
+		vgl_unif_saved_ftex_valid = vgl_gxc.ftex_valid | vgl_gxc.ftex_ptr_valid;
+		for (int i = 0; i < SCE_GXM_MAX_TEXTURE_UNITS; i++) {
+			if (vgl_unif_saved_ftex_valid & (1u << i)) {
+				vgl_unif_saved_ftex[i][0] = vgl_gxc.ftex[i][0];
+				vgl_unif_saved_ftex[i][1] = vgl_gxc.ftex[i][1];
+				vgl_unif_saved_ftex[i][2] = vgl_gxc.ftex[i][2];
+				vgl_unif_saved_ftex[i][3] = vgl_gxc.ftex[i][3];
+			}
+		}
+		vgl_unif_saved_vtex_valid = vgl_gxc.vtex_valid;
+		for (int i = 0; i < 4; i++) {
+			if (vgl_unif_saved_vtex_valid & (1u << i)) {
+				vgl_unif_saved_vtex[i][0] = vgl_gxc.vtex[i][0];
+				vgl_unif_saved_vtex[i][1] = vgl_gxc.vtex[i][1];
+				vgl_unif_saved_vtex[i][2] = vgl_gxc.vtex[i][2];
+				vgl_unif_saved_vtex[i][3] = vgl_gxc.vtex[i][3];
+			}
+		}
+		// End the split scene directly without pushing an unmatched rt_ring entry; sceGxmFinish() retires it below.
+		int r = sceGxmEndScene(gxm_context, NULL, NULL);
+		needs_end_scene = GL_FALSE;
+		if (r) {
+			sceClibPrintf("[VGL_UNIFORM_LIFETIME] error: sceGxmEndScene=%d\n", r);
+			if (!vgl_robust_scenes)
+				abort();
+			vgl_unif_saved_vprog = NULL;
+			vgl_unif_saved_fprog = NULL;
+			vgl_unif_saved_ftex_valid = 0;
+			vgl_unif_saved_vtex_valid = 0;
+#ifdef VP26_VALID_REGION
+			vgl_vr_active = GL_FALSE;
+#endif
+			needs_scene_reset = GL_TRUE;
+			vgl_scene_failures++;
+			sceGxmFinish(gxm_context);
+			return -1;
+		}
+	}
+	sceGxmFinish(gxm_context);
+	return status;
+}
+
+GLboolean vglResumeUniformPoolScene(GLboolean resume) {
+	if (!resume)
+		return GL_FALSE;
+	int r;
+	SceGxmDepthStencilSurface *ds = in_use_framebuffer ? in_use_framebuffer->depthbuffer_ptr : &gxm_depth_stencil_surface;
+#ifdef STORE_DEPTH_STENCIL
+	if (ds && ds->depthData && sceGxmDepthStencilSurfaceGetForceStoreMode(ds) == SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED) {
+		sceGxmDepthStencilSurfaceSetForceLoadMode(ds, SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED);
+	}
+#endif
+	if (ds)
+		vglDepthStencilSurfaceSetBackgroundMask(ds, 0);
+	vgl_mb_scene_begin(ds, 0);
+	if (!in_use_framebuffer) {
+		r = sceGxmBeginScene(gxm_context, 0, gxm_render_target, NULL, NULL,
+			gxm_sync_objects[gxm_back_buffer_index], &gxm_color_surfaces[gxm_back_buffer_index],
+			ds);
+	} else {
+#ifdef HAVE_SHARED_RENDERTARGETS
+		render_target *fbo_rt = (render_target *)in_use_framebuffer->target;
+		SceGxmRenderTarget *begin_rt = fbo_rt->rt;
+#else
+		SceGxmRenderTarget *begin_rt = (in_use_framebuffer->dual_rt && (vgl_framecount & 1) && in_use_framebuffer->target2) ? in_use_framebuffer->target2 : in_use_framebuffer->target;
+#endif
+#ifdef VP26_VALID_REGION
+		const SceGxmValidRegion *scene_vr = (!vgl_vr_broken && vgl_vr_active) ? &vgl_vr_cur : NULL;
+#else
+		const SceGxmValidRegion *scene_vr = NULL;
+#endif
+		SceGxmSyncObject *scene_sync = VGL_FBO_SYNC(in_use_framebuffer);
+		r = sceGxmBeginScene(gxm_context, 0, begin_rt,
+			scene_vr, NULL, scene_sync, &in_use_framebuffer->colorbuffer, ds);
+#ifdef VP26_VALID_REGION
+		if (r && scene_vr) {
+			r = sceGxmBeginScene(gxm_context, 0, begin_rt,
+				NULL, NULL, scene_sync, &in_use_framebuffer->colorbuffer, ds);
+			if (!r) {
+				vgl_vr_broken = GL_TRUE;
+				vgl_vr_active = GL_FALSE;
+				vgl_vr_refusals++;
+			}
+		}
+#endif
+#ifdef VP28_DIRECT_DISPLAY
+		if (!r && scene_sync && in_use_framebuffer->tex)
+			vgl_dd_mark_rendered(in_use_framebuffer->tex);
+#endif
+	}
+	if (r) {
+		sceClibPrintf("[VGL_UNIFORM_LIFETIME] error: sceGxmBeginScene=%d\n", r);
+		if (!vgl_robust_scenes)
+			abort();
+		vgl_unif_saved_vprog = NULL;
+		vgl_unif_saved_fprog = NULL;
+		vgl_unif_saved_ftex_valid = 0;
+		vgl_unif_saved_vtex_valid = 0;
+		scene_reset_failed();
+		return GL_FALSE;
+	}
+	needs_end_scene = GL_TRUE;
+	scene_not_flushed = GL_TRUE;
+	vgl_mk_scene_begin(ds);
+	if (!ds || !ds->depthData || sceGxmDepthStencilSurfaceGetForceLoadMode(ds) == SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED) {
+		vgl_rt_skip_invalidation = GL_TRUE;
+	}
+	// Restore scissor mask + region clip + raster/depth/stencil/cull/polygon/two-sided/line-width/query state on the fresh scene.
+	update_scissor_test();
+	vglSetViewport(gxm_context, x_port, x_scale, y_port, y_scale, z_port, z_scale);
+#ifndef DISABLE_TILE_CLIPPER
+	if (scissor_test_state && region.w > 0 && region.h > 0) {
+		uint32_t y = region.y;
+#ifndef HAVE_UNFLIPPED_FBOS
+		if (!is_rendering_display)
+			y = region.gl_y > 0 ? region.gl_y : 0;
+#endif
+		sceGxmSetRegionClip(gxm_context, SCE_GXM_REGION_CLIP_OUTSIDE, region.x, y,
+			region.x + region.w - 1, y + region.h - 1);
+	}
+#endif
+	sceGxmSetTwoSidedEnable(gxm_context, SCE_GXM_TWO_SIDED_ENABLED);
+	{
+		uint32_t int_width = (uint32_t)line_width;
+		if (int_width > 16)
+			int_width = 16;
+		else if (int_width < 1)
+			int_width = 1;
+		sceGxmSetFrontPointLineWidth(gxm_context, int_width);
+		sceGxmSetBackPointLineWidth(gxm_context, int_width);
+	}
+	change_depth_func();
+	change_depth_write((depth_mask_state && depth_test_state) ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
+	refresh_stencil_settings();
+	sceGxmSetFrontPolygonMode(gxm_context, polygon_mode_front);
+	sceGxmSetBackPolygonMode(gxm_context, polygon_mode_back);
+	sceGxmSetFrontFragmentProgramEnable(gxm_context, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+	sceGxmSetBackFragmentProgramEnable(gxm_context, SCE_GXM_FRAGMENT_PROGRAM_ENABLED);
+	update_polygon_offset();
+	change_cull_mode();
+	if (active_query) {
+		const SceGxmVisibilityTestOp op = (active_query->mode == GL_SAMPLES_PASSED)
+			? SCE_GXM_VISIBILITY_TEST_OP_INCREMENT
+			: SCE_GXM_VISIBILITY_TEST_OP_SET;
+		sceGxmSetFrontVisibilityTestOp(gxm_context, op);
+		sceGxmSetBackVisibilityTestOp(gxm_context, op);
+		sceGxmSetFrontVisibilityTestIndex(gxm_context, active_query->id);
+		sceGxmSetBackVisibilityTestIndex(gxm_context, active_query->id);
+		sceGxmSetFrontVisibilityTestEnable(gxm_context, SCE_GXM_VISIBILITY_TEST_ENABLED);
+		sceGxmSetBackVisibilityTestEnable(gxm_context, SCE_GXM_VISIBILITY_TEST_ENABLED);
+	}
+	// update_scissor_test() bound clear/scissor shaders; restore the in-progress draw's shaders & snapshotted textures.
+	if (vgl_unif_saved_fprog) {
+		sceGxmSetFragmentProgram(gxm_context, vgl_unif_saved_fprog);
+		vgl_unif_saved_fprog = NULL;
+	}
+	if (vgl_unif_saved_vprog) {
+		sceGxmSetVertexProgram(gxm_context, vgl_unif_saved_vprog);
+		vgl_unif_saved_vprog = NULL;
+	}
+	for (int i = 0; i < SCE_GXM_MAX_TEXTURE_UNITS; i++) {
+		if (vgl_unif_saved_ftex_valid & (1u << i)) {
+			sceGxmSetFragmentTexture(gxm_context, i, (const SceGxmTexture *)vgl_unif_saved_ftex[i]);
+		}
+	}
+	for (int i = 0; i < 4; i++) {
+		if (vgl_unif_saved_vtex_valid & (1u << i)) {
+			sceGxmSetVertexTexture(gxm_context, i, (const SceGxmTexture *)vgl_unif_saved_vtex[i]);
+		}
+	}
+	vgl_unif_saved_ftex_valid = 0;
+	vgl_unif_saved_vtex_valid = 0;
+	return GL_TRUE;
+}
+
+static GLboolean vgl_next_ds_override = GL_FALSE;
+static GLboolean vgl_next_ds_load = GL_TRUE;
+static GLboolean vgl_next_ds_store = GL_TRUE;
+static SceGxmDepthStencilSurface *vgl_ds_restore_surf = NULL;
+static SceGxmDepthStencilForceLoadMode vgl_ds_restore_load = SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED;
+static SceGxmDepthStencilForceStoreMode vgl_ds_restore_store = SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED;
+
+void vglSetNextSceneDepthModes(GLboolean force_load, GLboolean force_store) {
+	vgl_next_ds_load = force_load ? GL_TRUE : GL_FALSE;
+	vgl_next_ds_store = force_store ? GL_TRUE : GL_FALSE;
+	vgl_next_ds_override = GL_TRUE;
+}
+
+static void vgl_ds_restore_if_needed(void) {
+	if (vgl_ds_restore_surf) {
+		sceGxmDepthStencilSurfaceSetForceLoadMode(vgl_ds_restore_surf, vgl_ds_restore_load);
+		sceGxmDepthStencilSurfaceSetForceStoreMode(vgl_ds_restore_surf, vgl_ds_restore_store);
+		vgl_ds_restore_surf = NULL;
+	}
+}
+
+static uint32_t vgl_apply_next_ds_override(SceGxmDepthStencilSurface *ds, uint32_t rt_applied) {
+	if (!vgl_next_ds_override)
+		return rt_applied;
+	vgl_next_ds_override = GL_FALSE;
+	if (!ds || !ds->depthData)
+		return rt_applied;
+	vgl_ds_restore_surf = ds;
+	vgl_ds_restore_load = sceGxmDepthStencilSurfaceGetForceLoadMode(ds);
+	vgl_ds_restore_store = sceGxmDepthStencilSurfaceGetForceStoreMode(ds);
+	sceGxmDepthStencilSurfaceSetForceLoadMode(ds, vgl_next_ds_load ? SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_ENABLED : SCE_GXM_DEPTH_STENCIL_FORCE_LOAD_DISABLED);
+	sceGxmDepthStencilSurfaceSetForceStoreMode(ds, vgl_next_ds_store ? SCE_GXM_DEPTH_STENCIL_FORCE_STORE_ENABLED : SCE_GXM_DEPTH_STENCIL_FORCE_STORE_DISABLED);
+	return vgl_next_ds_load ? (rt_applied & ~VGL_RT_NOLOAD) : (rt_applied | VGL_RT_NOLOAD);
+}
+
 static GLboolean scene_reset_failed(void) {
+	vgl_ds_restore_if_needed();
+	vgl_next_ds_override = GL_FALSE;
 	scene_fail_valid = GL_TRUE;
 	scene_fail_fb = active_write_fb;
 	scene_fail_frame = vgl_framecount;
@@ -1355,6 +1654,7 @@ GLboolean scene_reset(void) {
 		(in_use_framebuffer != active_write_fb || needs_scene_reset || dirty_framebuffer || dirty_query)) {
 		vgl_rt_hint_valid = GL_FALSE;
 		vgl_rt_clear_full = GL_FALSE;
+		vgl_next_ds_override = GL_FALSE;
 		return GL_FALSE;
 	}
 	if (in_use_framebuffer != active_write_fb || needs_scene_reset || dirty_framebuffer || dirty_query) {
@@ -1407,6 +1707,7 @@ GLboolean scene_reset(void) {
 				gxm_back_buffer_index = (shared_fb_info.index + 1) % 2;
 			}
 			rt_applied = vgl_rt_scene_begin(&gxm_depth_stencil_surface, DISPLAY_WIDTH, DISPLAY_HEIGHT);
+			rt_applied = vgl_apply_next_ds_override(&gxm_depth_stencil_surface, rt_applied);
 			scn_begin(gxm_render_target, 1);
 			vgl_mb_scene_begin(&gxm_depth_stencil_surface, rt_applied); // 1.3 MASK_BG (tests.c)
 			const uint32_t rt_bd0 = rt_time ? vgl_rt_now() : 0; // 0065: only the sceGxmBeginScene call below
@@ -1415,6 +1716,9 @@ GLboolean scene_reset(void) {
 				gxm_sync_objects[gxm_back_buffer_index],
 				&gxm_color_surfaces[gxm_back_buffer_index],
 				&gxm_depth_stencil_surface);
+#ifdef VP26_VALID_REGION
+			vgl_vr_active = GL_FALSE;
+#endif
 			if (rt_time)
 				vgl_rt_begin_split(0, vgl_rt_now() - rt_bd0);
 #ifdef LOG_ERRORS
@@ -1497,6 +1801,7 @@ GLboolean scene_reset(void) {
 			if (active_write_fb->depth_share_w && active_write_fb->depthbuffer_ptr && active_write_fb->depthbuffer_ptr->depthData)
 				vgl_depth_share_scene(active_write_fb->depthbuffer_ptr->depthData, active_write_fb); // 0044
 			rt_applied = vgl_rt_scene_begin(active_write_fb->depthbuffer_ptr, active_write_fb->width, active_write_fb->height);
+			rt_applied = vgl_apply_next_ds_override(active_write_fb->depthbuffer_ptr, rt_applied);
 			SceGxmRenderTarget *scene_rt = vgl_dual_pick(active_write_fb, vgl_framecount); // 0063 (the target of this picture's parity; ->target unless dual_rt)
 			scn_begin(scene_rt, 0);
 #ifndef TEXTURES_SPEEDHACK
@@ -1535,12 +1840,18 @@ GLboolean scene_reset(void) {
 						active_write_fb->depthbuffer_ptr);
 				if (!r) {
 					vgl_vr_broken = GL_TRUE;
+					vgl_vr_active = GL_FALSE;
 					vgl_vr_refusals++;
 					vgl_log("%s:%d sceGxmBeginScene refused valid region 0,0-%u,%u (%s): whole targets from now on.\n", __FILE__, __LINE__,
 						(unsigned)scene_vr->xMax, (unsigned)scene_vr->yMax, get_gxm_error_literal(r0));
 				}
-			} else if (scene_vr && !r)
+			} else if (scene_vr && !r) {
 				vgl_vr_scenes++;
+				vgl_vr_active = GL_TRUE;
+				vgl_vr_cur = *scene_vr;
+			} else {
+				vgl_vr_active = GL_FALSE;
+			}
 #endif
 #ifdef VP28_DIRECT_DISPLAY
 			if (!r && scene_sync && active_write_fb->tex)
@@ -1555,6 +1866,8 @@ GLboolean scene_reset(void) {
 			if (r && vgl_robust_scenes)
 				return scene_reset_failed();
 		}
+		dirty_shader_frag_unifs = GL_TRUE;
+		dirty_shader_vert_unifs = GL_TRUE;
 
 		if (rt_time)
 			rt_t2 = vgl_rt_now();
@@ -1601,6 +1914,7 @@ GLboolean scene_reset(void) {
 	}
 	vgl_rt_hint_valid = GL_FALSE; // RT: a hint is for the operation that follows it, whether or not that began a scene
 	vgl_rt_clear_full = GL_FALSE;
+	vgl_next_ds_override = GL_FALSE;
 	
 	if (dirty_scissor_state) {
 		update_scissor_test();
@@ -1753,6 +2067,9 @@ void vglSwapBuffers(GLboolean has_commondialog) {
 
 	if (!needs_scene_reset)
 		scene_end();
+	else
+		vglMaybeRolloverUniformPoolAtSceneBoundary();
+	vgl_next_ds_override = GL_FALSE;
 	vgl_rt_frame_end(); // RT: per-frame scene counters and timers (rt.c)
 
 	display_depth_for_dialog(vgl_has_cdlg_support && has_commondialog ? GL_TRUE : GL_FALSE); // 0042
@@ -1959,7 +2276,7 @@ void vglSwapBuffers(GLboolean has_commondialog) {
 #ifdef HAVE_SINGLE_THREADED_GC
 	garbage_collector(0, NULL);
 #else
-	gc_enqueue(NULL);
+	gc_enqueue_if_needed();
 #endif
 }
 
@@ -1994,10 +2311,13 @@ void glFinish(void) {
 void glReleaseShaderCompiler(void) {
 	THREAD_SAFE()
 
-	if (is_shark_online) {
+	vgl_compiler_enter();
+	if (__atomic_load_n(&is_shark_online, __ATOMIC_ACQUIRE)) {
 		shark_end();
-		is_shark_online = GL_FALSE;
+		__atomic_store_n(&is_shark_online, GL_FALSE, __ATOMIC_RELEASE);
 	}
+	__atomic_store_n(&vgl_compiler_init_failed, GL_FALSE, __ATOMIC_RELEASE);
+	vgl_compiler_leave();
 }
 
 void glFlush(void) {
@@ -2054,6 +2374,10 @@ int vglMakeDisplayTexture(GLuint name) {
 	texture *t = &texture_slots[name];
 	if (t->status != TEX_VALID || !t->data || ((uintptr_t)t->data & 4095)) {
 		vgl_dd_note_fail(2, t, name, 0);
+		return 0;
+	}
+	if (vgl_mem_get_type_by_addr(t->data) != VGL_MEM_VRAM) {
+		vgl_dd_note_fail(9, t, name, 0);
 		return 0;
 	}
 	if (vgl_dd_sync_for(t))

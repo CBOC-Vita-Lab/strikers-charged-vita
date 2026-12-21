@@ -3108,6 +3108,149 @@ static void TestHeldPollsAndBudget() {
     ResetServiceBusy();
 }
 
+// ---- NET-4: an urgent signaling job does not wait behind a held room poll ------------------------------------------------------------
+// A stub that really holds: every connection is served on its own thread, so a held poll can sit in the "service" while another request is
+// answered (StubServer answers one connection at a time and cannot hold).
+struct HoldingStub {
+    int fd;
+    uint16_t port;
+    volatile bool stop;
+    volatile int active;     // connection threads alive
+    volatile int heldOpen;   // held polls currently sitting in the stub
+    uint32_t holdMs;
+    pthread_t thread;
+    pthread_mutex_t mu;
+    std::vector<std::string> seen;
+    HoldingStub() : fd(-1), port(0), stop(false), active(0), heldOpen(0), holdMs(6000) { pthread_mutex_init(&mu, 0); }
+    struct Conn { HoldingStub* s; int c; };
+    int Count(const char* needle) {
+        pthread_mutex_lock(&mu);
+        const int n = CountMatching(seen, needle);
+        pthread_mutex_unlock(&mu);
+        return n;
+    }
+    static void* Serve(void* arg) {
+        Conn* k = static_cast<Conn*>(arg);
+        HoldingStub* s = k->s;
+        const int c = k->c;
+        delete k;
+        std::string in;
+        char buf[2048];
+        size_t headEnd = std::string::npos;
+        long want = 0;
+        for (int guard = 0; guard < 200 && !s->stop; ++guard) {
+            pollfd pf;
+            pf.fd = c; pf.events = POLLIN; pf.revents = 0;
+            if (poll(&pf, 1, 50) <= 0) continue;
+            const ssize_t n = recv(c, buf, sizeof buf, 0);
+            if (n <= 0) break;
+            in.append(buf, size_t(n));
+            if (headEnd == std::string::npos) {
+                headEnd = in.find("\r\n\r\n");
+                if (headEnd != std::string::npos) {
+                    std::string lower = in.substr(0, headEnd);
+                    for (size_t i = 0; i < lower.size(); ++i) lower[i] = char(tolower(static_cast<unsigned char>(lower[i])));
+                    const size_t cl = lower.find("content-length:");
+                    want = cl == std::string::npos ? 0 : atol(lower.c_str() + cl + 15);
+                    headEnd += 4;
+                }
+            }
+            if (headEnd != std::string::npos && long(in.size() - headEnd) >= want) break;
+        }
+        const size_t sp1 = in.find(' '), sp2 = in.find(' ', sp1 + 1);
+        const std::string method = sp1 == std::string::npos ? "" : in.substr(0, sp1);
+        const std::string path = sp2 == std::string::npos ? "" : in.substr(sp1 + 1, sp2 - sp1 - 1);
+        pthread_mutex_lock(&s->mu);
+        s->seen.push_back(method + " " + path);
+        pthread_mutex_unlock(&s->mu);
+        std::string body;
+        if (path.find("/v1/info") == 0) body = "{\"serverMs\":1000000,\"stun\":[]}";
+        else if (path.find("wait=") != std::string::npos) {
+            __sync_fetch_and_add(&s->heldOpen, 1);
+            for (uint32_t waited = 0; waited < s->holdMs && !s->stop; waited += 20) usleep(20000);   // held: nothing changes in the room
+            __sync_fetch_and_sub(&s->heldOpen, 1);
+            body = "{\"code\":\"ABC234\",\"state\":\"open\",\"version\":3,\"changed\":false,\"heldMs\":6000}";
+        } else body = RoomJson("open", false, 0);
+        char head[160];
+        snprintf(head, sizeof head, "HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: %u\r\nConnection: close\r\n\r\n", unsigned(body.size()));
+        const std::string out = std::string(head) + body;
+        send(c, out.data(), out.size(), MSG_NOSIGNAL);
+        close(c);
+        __sync_fetch_and_sub(&s->active, 1);
+        return 0;
+    }
+    static void* Loop(void* arg) {
+        HoldingStub* s = static_cast<HoldingStub*>(arg);
+        while (!s->stop) {
+            pollfd pf;
+            pf.fd = s->fd; pf.events = POLLIN; pf.revents = 0;
+            if (poll(&pf, 1, 50) <= 0) continue;
+            const int c = accept(s->fd, 0, 0);
+            if (c < 0) continue;
+            Conn* k = new Conn;
+            k->s = s; k->c = c;
+            __sync_fetch_and_add(&s->active, 1);
+            pthread_t t;
+            if (pthread_create(&t, 0, Serve, k) == 0) pthread_detach(t);
+            else { __sync_fetch_and_sub(&s->active, 1); close(c); delete k; }
+        }
+        return 0;
+    }
+    bool Start() {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a;
+        memset(&a, 0, sizeof a);
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 || listen(fd, 8) != 0) return false;
+        socklen_t l = sizeof a;
+        getsockname(fd, reinterpret_cast<sockaddr*>(&a), &l);
+        port = ntohs(a.sin_port);
+        return pthread_create(&thread, 0, Loop, this) == 0;
+    }
+    void Stop() {
+        stop = true;
+        pthread_join(thread, 0);
+        for (int i = 0; i < 300 && active > 0; ++i) usleep(10000);   // connection threads see `stop` within 50 ms
+        close(fd);
+    }
+    std::string Url() const { return "http://127.0.0.1:" + std::to_string(port); }
+};
+
+static void TestUrgentJobPreemptsHeldPoll() {
+    printf("NET-4: an endpoint / punch report / started call ends a held room poll instead of waiting behind it\n");
+    for (int kind = 0; kind < 3; ++kind) {
+        HoldingStub srv;
+        CHECK(srv.Start());
+        Signal* sig = CreateHttpSignal(PacedConfig(srv.Url().c_str()));   // held polls: wait=12 (the stub holds 6 s)
+        sig->Host("Hosty");
+        CHECK(SignalUntil(sig, 5000, [&] { return sig->GetStatus() == Signal::IN_ROOM; }));
+        CHECK(SignalUntil(sig, 4000, [&] { return srv.heldOpen > 0; }));   // a held poll sits in the service
+        const char* needle = kind == 0 ? "/endpoint" : kind == 1 ? "/punch" : "/started";
+        if (kind == 0) {
+            SigCandidates mine;
+            mine.valid = true; mine.pub = MakeAddr(203, 0, 113, 7, 41000); mine.local = MakeAddr(192, 168, 1, 20, 41000); mine.nat = NAT_CONE; mine.gen = 1;
+            sig->PublishCandidates(mine);
+        } else if (kind == 1) {
+            PunchReport pr;
+            pr.ok = true; pr.ms = 100; pr.peerSlot = 1;
+            sig->ReportPunch(pr);
+        } else {
+            sig->Started();
+        }
+        const uint64_t t0 = RealMs();
+        const bool sent = SignalUntil(sig, 4000, [&] { return srv.Count(needle) >= 1; });
+        const uint64_t took = RealMs() - t0;
+        printf("  %s sent %llu ms after it was queued (a 6 s held poll was open)\n", needle, (unsigned long long)took);
+        CHECK(sent);
+        CHECK(took < 2500);   // without the preemption: after the held answer, about 6 s
+        CHECK(SignalUntil(sig, 4000, [&] { return srv.Count("wait=") >= 2; }));   // the room poll comes back after the urgent call
+        CHECK(sig->GetStatus() == Signal::IN_ROOM);
+        delete sig;
+        srv.Stop();
+    }
+}
+
 // Elapsed times saturate: a stamp taken from a later clock read than the tick's own `now` must read as 0 elapsed, never as 2^64 - x
 // (which restarted STUN and republished the endpoint while nobody was connected).
 static void TestSaturatingElapsed() {
@@ -3129,6 +3272,7 @@ int main(int argc, char** argv) {
     }
     if (onlyHeld) {
         TestHeldPollsAndBudget();
+        TestUrgentJobPreemptsHeldPoll();
         printf("\n%d checks, %d failed\n", g_checks, g_failed);
         return g_failed ? 1 : 0;
     }
@@ -3177,6 +3321,7 @@ int main(int argc, char** argv) {
     TestSignalingRefusals();
     TestAppVersionAndDailyCap();
     TestHeldPollsAndBudget();
+    TestUrgentJobPreemptsHeldPoll();
     RunTurnTests();
     if (const char* server = getenv("MSC_TEST_SERVER")) TestHttpSignaling(server, getenv("MSC_TEST_TOKEN0") ? getenv("MSC_TEST_TOKEN0") : "", getenv("MSC_TEST_TOKEN1") ? getenv("MSC_TEST_TOKEN1") : "");
     else printf("(signaling against the local service skipped: MSC_TEST_SERVER is not set)\n");

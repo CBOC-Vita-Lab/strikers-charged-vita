@@ -11,6 +11,7 @@
 //     console.
 #include "plat_realclock.h"
 #include "np_vita_internal.h"
+#include "np_launch_guard.h"
 #include "np_log_stdio.h"
 #include "../../../include/np/gsplit.h"   // gt27 (MSC_GSPLIT): the log phase (no native/include on this file's path)
 #include <initializer_list>
@@ -114,6 +115,7 @@ void FlushLocked() {
 
 #if defined(__vita__)
 int WriterThread(SceSize, void*) {
+    if (VitaMem::RegisterThread) VitaMem::RegisterThread("np_log_writer");
     for (;;) {
         SceUInt timeout = kFlushIntervalMs * 1000u;
         sceKernelWaitSema(g_wake, 1, &timeout);
@@ -466,7 +468,123 @@ const char* CurrentPath() { return ""; }
 void Pause() {}
 void Resume() {}
 void EmergencyLine(const char*) noexcept {}
+#if defined(__vita__)
+extern "C" void NpLogMarkNoCardWrite(void) {}
 #endif
+#endif
+
+// v2.2: preserve prior log.txt across unclean restarts (Galaxy 3.2.1 pattern).
+// Active in both NP_LOGGING=1 and NP_LOGGING=0 builds so quiet player builds keep [fatal]/[note] crash logs.
+namespace {
+int ReadGuardCount(const char* path) {
+    char buf[16] = {};
+#if defined(__vita__)
+    const SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+    if (fd < 0) return 0;
+    const int n = sceIoRead(fd, buf, sizeof(buf) - 1);
+    sceIoClose(fd);
+#else
+    const int fd = ::open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    const ssize_t n = ::read(fd, buf, sizeof(buf) - 1);
+    ::close(fd);
+#endif
+    return n > 0 ? NpLaunchGuard::ParseCount(buf, static_cast<size_t>(n)) : 0;
+}
+bool LogContainsFatalMarker(const char* logPath) {
+    char tail[8192];
+#if defined(__vita__)
+    SceIoStat st{};
+    if (sceIoGetstat(logPath, &st) < 0 || st.st_size <= 0) return false;
+    const SceUID fd = sceIoOpen(logPath, SCE_O_RDONLY, 0);
+    if (fd < 0) return false;
+    if (st.st_size > static_cast<SceOff>(sizeof(tail) - 1)) sceIoLseek(fd, st.st_size - static_cast<SceOff>(sizeof(tail) - 1), SCE_SEEK_SET);
+    const int n = sceIoRead(fd, tail, sizeof(tail) - 1);
+    sceIoClose(fd);
+#else
+    struct stat st{};
+    if (::stat(logPath, &st) != 0 || st.st_size <= 0) return false;
+    const int fd = ::open(logPath, O_RDONLY);
+    if (fd < 0) return false;
+    if (st.st_size > static_cast<off_t>(sizeof(tail) - 1)) ::lseek(fd, st.st_size - static_cast<off_t>(sizeof(tail) - 1), SEEK_SET);
+    const ssize_t n = ::read(fd, tail, sizeof(tail) - 1);
+    ::close(fd);
+#endif
+    if (n <= 0) return false;
+    tail[n] = '\0';
+    return std::strstr(tail, "[fatal +") != nullptr || std::strstr(tail, "FATAL:") != nullptr;
+}
+} // namespace
+
+void PreserveCrashLog(const char* devicePath) {
+    if (!devicePath || !*devicePath) return;
+    char launchPath[256], planPath[256], srcPath[256];
+    std::snprintf(launchPath, sizeof(launchPath), "%s/np-launch.txt", devicePath);
+    std::snprintf(planPath, sizeof(planPath), "%s/np-plan.txt", devicePath);
+    std::snprintf(srcPath, sizeof(srcPath), "%s/%s", devicePath, VitaPlatform::kLogFileName);
+    if (ReadGuardCount(launchPath) <= 0 && ReadGuardCount(planPath) <= 0 && !LogContainsFatalMarker(srcPath)) return;
+
+    char tmpPath[256], dst1[256], dst2[256], dst3[256];
+    std::snprintf(tmpPath, sizeof(tmpPath), "%s/log.crash.tmp", devicePath);
+    std::snprintf(dst1, sizeof(dst1), "%s/log.crash.1.txt", devicePath);
+    std::snprintf(dst2, sizeof(dst2), "%s/log.crash.2.txt", devicePath);
+    std::snprintf(dst3, sizeof(dst3), "%s/log.crash.3.txt", devicePath);
+
+    constexpr long long kMaxCrashCopyBytes = 2ll << 20;   // cap at 2 MiB (tail if larger)
+    static char chunk[16 * 1024];
+    long long total = 0;
+    bool ok = true;
+
+#if defined(__vita__)
+    SceIoStat st{};
+    if (sceIoGetstat(srcPath, &st) < 0 || st.st_size <= 0) return;
+    const SceUID in = sceIoOpen(srcPath, SCE_O_RDONLY, 0);
+    if (in < 0) return;
+    if (st.st_size > kMaxCrashCopyBytes) sceIoLseek(in, st.st_size - kMaxCrashCopyBytes, SCE_SEEK_SET);
+    sceIoRemove(tmpPath);
+    const SceUID out = sceIoOpen(tmpPath, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
+    if (out < 0) { sceIoClose(in); return; }
+    for (;;) {
+        const int n = sceIoRead(in, chunk, sizeof(chunk));
+        if (n < 0) { ok = false; break; }
+        if (n == 0) break;
+        if (sceIoWrite(out, chunk, static_cast<SceSize>(n)) != n) { ok = false; break; }
+        total += n;
+        if (total >= kMaxCrashCopyBytes) break;
+    }
+    sceIoClose(in);
+    if (sceIoClose(out) < 0) ok = false;
+    if (!ok || total == 0) { sceIoRemove(tmpPath); return; }
+    sceIoRemove(dst3);
+    sceIoRename(dst2, dst3);
+    sceIoRename(dst1, dst2);
+    if (sceIoRename(tmpPath, dst1) < 0) sceIoRemove(tmpPath);
+#else
+    struct stat st{};
+    if (::stat(srcPath, &st) != 0 || st.st_size <= 0) return;
+    const int in = ::open(srcPath, O_RDONLY);
+    if (in < 0) return;
+    if (st.st_size > kMaxCrashCopyBytes) ::lseek(in, static_cast<off_t>(st.st_size - kMaxCrashCopyBytes), SEEK_SET);
+    ::unlink(tmpPath);
+    const int out = ::open(tmpPath, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (out < 0) { ::close(in); return; }
+    for (;;) {
+        const ssize_t n = ::read(in, chunk, sizeof(chunk));
+        if (n < 0) { ok = false; break; }
+        if (n == 0) break;
+        if (::write(out, chunk, static_cast<size_t>(n)) != n) { ok = false; break; }
+        total += n;
+        if (total >= kMaxCrashCopyBytes) break;
+    }
+    ::close(in);
+    if (::close(out) != 0) ok = false;
+    if (!ok || total == 0) { ::unlink(tmpPath); return; }
+    ::unlink(dst3);
+    ::rename(dst2, dst3);
+    ::rename(dst1, dst2);
+    if (::rename(tmpPath, dst1) != 0) ::unlink(tmpPath);
+#endif
+}
 
 #if defined(__vita__)
 namespace {

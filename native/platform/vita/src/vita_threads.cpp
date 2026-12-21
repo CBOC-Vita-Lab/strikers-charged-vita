@@ -127,23 +127,51 @@ int Core3ProbeMain(SceSize args, void* argp) {
     g_probeDone[slot] = 1;
     return 0;
 }
+void SafeDeleteThreadAfterWait(SceUID id, int waitRc) {
+    if (waitRc >= 0) {
+        sceKernelDeleteThread(id);
+        return;
+    }
+    // Wait timed out: demote to lowest priority, move off Core 3 so it cannot starve system/user cores,
+    // allow a 50 ms grace exit, and only call sceKernelDeleteThread once confirmed dormant/dead/deleted.
+    sceKernelChangeThreadPriority(id, 191);
+    sceKernelChangeThreadCpuAffinityMask(id, SCE_KERNEL_CPU_MASK_USER_2);
+    SceUInt grace = 50000u;
+    if (sceKernelWaitThreadEnd(id, nullptr, &grace) >= 0) {
+        sceKernelDeleteThread(id);
+        return;
+    }
+    SceKernelThreadInfo info{};
+    info.size = sizeof(info);
+    if (sceKernelGetThreadInfo(id, &info) >= 0 &&
+        (info.status & (SCE_THREAD_DORMANT | SCE_THREAD_DEAD | SCE_THREAD_DELETED))) {
+        sceKernelDeleteThread(id);
+    }
+}
 struct KernelApi {
-    int Create(int mask) { return sceKernelCreateThread("np_core3_probe", Core3ProbeMain, 0x10000100, 16 * 1024, 0, mask, nullptr); }
+    bool timedOut_ = false;
+    int Create(int mask) { timedOut_ = false; return sceKernelCreateThread("np_core3_probe", Core3ProbeMain, 0x10000100, 16 * 1024, 0, mask, nullptr); }
     int Change(int id, int mask) { return sceKernelChangeThreadCpuAffinityMask(id, mask); }
     int Start(int id) {
+        timedOut_ = false;
         int slot = g_probeTry;
         return sceKernelStartThread(id, sizeof slot, &slot);
     }
     int Wait(int id, unsigned timeoutUs) {
         SceUInt timeout = timeoutUs;
         const int rc = sceKernelWaitThreadEnd(id, nullptr, &timeout);
+        timedOut_ = (rc < 0);
         return rc < 0 ? rc : 0;
     }
     bool Reported() { return g_probeDone[g_probeTry] != 0; }
     int Cpu() { return g_probeCpu[g_probeTry]; }
     int Mask() { return g_probeMask[g_probeTry]; }
-    void Delete(int id) { sceKernelDeleteThread(id); }
-    void Again() { if (g_probeTry + 1 < kProbeSlots) ++g_probeTry; }
+    void Delete(int id) {
+        const int waitRc = timedOut_ ? -1 : 0;
+        timedOut_ = false;
+        SafeDeleteThreadAfterWait(id, waitRc);
+    }
+    void Again() { timedOut_ = false; if (g_probeTry + 1 < kProbeSlots) ++g_probeTry; }
     void Pause(unsigned us) { sceKernelDelayThread(us); }
 };
 
@@ -155,13 +183,13 @@ struct KernelApi {
 // the watch after kMarkerClearS seconds of the session (the freezes Galaxy saw came at loading, in the first minutes). A launch that finds it starts with the fourth core off and removes it,
 // so the launch after that tries again. MSC_VITA_CORE3_MARKER=0 turns it off. The literal path follows the title (stage-hardware-test.py rewrites it for the test app).
 constexpr const char* kCore3Marker = "ux0:data/mscharged/core3-launch.txt";
-constexpr unsigned kMarkerClearS = 120;
+constexpr unsigned kMarkerClearS = 30;
 bool MarkerWanted() { const char* e = std::getenv("MSC_VITA_CORE3_MARKER"); return !(e && *e == '0'); }
 bool MarkerPresent() { SceIoStat st; return sceIoGetstat(kCore3Marker, &st) >= 0; }
 void MarkerWrite() {
     const SceUID fd = sceIoOpen(kCore3Marker, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0666);
     if (fd < 0) return;
-    static const char kText[] = "the fourth core was in use; this file is removed after two minutes of play. Found at a launch: that launch runs without the fourth core.\n";
+    static const char kText[] = "the fourth core was in use; this file is removed after 30 seconds of play or clean suspend. Found at a launch: that launch runs without the fourth core.\n";
     sceIoWrite(fd, kText, sizeof(kText) - 1);
     sceIoClose(fd);
 }
@@ -178,7 +206,12 @@ uint64_t SelfRunClocks() {
     info.size = sizeof(info);
     return sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) == 0 ? static_cast<uint64_t>(info.runClocks) : 0;
 }
-extern "C" int NpJobsCore3Busy(void) __attribute__((weak));   // np_jobs.cpp (lane24 FIX-09)
+extern "C" int NpJobsCore3Busy(void) __attribute__((weak));     // np_jobs.cpp (lane24 FIX-09)
+extern "C" int NpLaneCore3Busy(void) __attribute__((weak));     // np_framesend.cpp (v2.2)
+extern "C" int VgxFeparCore3Busy(void) __attribute__((weak));   // renderer/src/vgx_fepar.inc (v2.2)
+static bool AnyCore3WorkerBusy() {
+    return (NpJobsCore3Busy && NpJobsCore3Busy()) || (NpLaneCore3Busy && NpLaneCore3Busy()) || (VgxFeparCore3Busy && VgxFeparCore3Busy());
+}
 int Core3WatchMain(SceSize, void*) {
     NpVitaCore3::Watch watch;
     const char* deferEnv = std::getenv("MSC_VITA_CORE3_WATCH_DEFER");
@@ -194,9 +227,9 @@ int Core3WatchMain(SceSize, void*) {
             }
         }
         if (__atomic_load_n(&g_core3Held, __ATOMIC_ACQUIRE)) continue;   // (T8) the 3 ms spell is a spin on core 3: not while an online session is up
-        if (deferWanted && NpJobsCore3Busy) {   // (lane24 FIX-09, MSC_VITA_CORE3_WATCH_DEFER=1, default ON in v2.1) the spell runs above the job lane's priority: not while that lane is inside a job (it would delay the job by the spell's 3 ms);
+        if (deferWanted && (NpJobsCore3Busy || NpLaneCore3Busy || VgxFeparCore3Busy)) {   // defer around active core-3 jobs (np_jobs, np_lane, fepar)
             int tries = 0;                      // look again in 5 ms, up to 20 times (100 ms), then spin anyway: the check must still happen, and a lane that is always busy is the load the check is about
-            while (NpJobsCore3Busy() && tries < 20) { sceKernelDelayThread(5000); ++tries; }
+            while (AnyCore3WorkerBusy() && tries < 20) { sceKernelDelayThread(5000); ++tries; }
             if (tries) { ++deferred; if (deferred <= 3 || deferred % 100 == 0) std::fprintf(stderr, "[vita] fourth core watch: spell %u waited %d x 5 ms for the job lane on core 3 to leave its job%s\n", deferred, tries, tries >= 20 ? " (gave up waiting, spinning anyway)" : ""); }
         }
         // int26b (real-Vita 6402/6404 logs): sceKernelGetThreadInfo().runClocks is only flushed for the current

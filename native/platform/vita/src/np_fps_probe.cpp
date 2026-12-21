@@ -81,6 +81,7 @@ std::atomic<unsigned long> g_asyncCalls{0}, g_asyncWaited{0}, g_asyncReads{0}, g
 int ReadAll(NpFpsProbeOut* out);
 int AsyncMain(SceSize, void*)
 {
+    if (VitaMem::RegisterThread) VitaMem::RegisterThread("np_fpsprobe");
     // int28: move off busy Core 2 onto Core 3 when proven and not online-held; register before re-checking held/lost to avoid TOCTOU,
     // and keep low priority (0x10000100 + 20 = abs 180) so online retreat to Cores 1-2 never preempts player (160) or render (148).
     if (VitaThreads::Core3Proven && VitaThreads::Core3Proven() && !VitaThreads::g_core3HeldNow())

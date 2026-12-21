@@ -19,8 +19,10 @@
 #include <cstring>
 #include <atomic>
 
+#include <psp2/ctrl.h>
 #include <psp2/display.h>
 #include <psp2/io/stat.h>
+#include <psp2/kernel/error.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/power.h>
@@ -147,6 +149,8 @@ void SinkNoDevice(uint32_t frames) {
     }
 }
 
+extern "C" void NpAudioWaitPace(uint32_t frames, uint32_t maxMs) __attribute__((weak));
+
 void SinkWrite(const int16_t* lr, uint32_t frames) {
     // Virtual time (MSC_VIRTUAL_TIME=1: emulator and harness runs): the game's audio clock is virtual, the device's is real. Waiting for ring
     // space would pace a game that runs several times faster than real time to the device (up to 200 ms per 3 ms block), and nobody listens to a run
@@ -155,10 +159,14 @@ void SinkWrite(const int16_t* lr, uint32_t frames) {
     // (17 Oct: wait for the queue's pace level, not for room under its 320 ms limit: see vita_audio_queue.h PaceFrames)
     static const bool noDev = [] { const char* e = std::getenv("MSC_AUDIO_NODEV"); return !(e && e[0] == '0'); }();
     if (noDev && !NpAudioIsOpen()) { SinkNoDevice(frames); return; }
-    for (int waited = 0; waited < 200; ++waited) {            // at most ~200 ms: a stalled device must not hang the game
-        const int space = NpAudioPaceFrames();
-        if (space < 0 || space >= static_cast<int>(frames)) break;
-        sceKernelDelayThread(1000);
+    if (NpAudioWaitPace) {
+        NpAudioWaitPace(frames, 200u);
+    } else {
+        for (int waited = 0; waited < 200; ++waited) {            // at most ~200 ms: a stalled device must not hang the game
+            const int space = NpAudioPaceFrames();
+            if (space < 0 || space >= static_cast<int>(frames)) break;
+            sceKernelDelayThread(1000);
+        }
     }
     NpAudioPushLE16(lr, frames);
 }
@@ -337,6 +345,7 @@ static bool ShowStallNotice(int level, int quiet) {
 extern "C" void vgxvita_pin_library_threads(void) __attribute__((weak));   // vgx_host_vita.cpp
 
 int StallWatch(SceSize, void*) {
+    if (VitaMem::RegisterThread) VitaMem::RegisterThread("np_stallwatch");
     int noticeAfter = 20;
     if (const char* e = std::getenv("MSC_VITA_STALL_NOTICE"); e && *e) noticeAfter = std::atoi(e);
     // 1.3 MSC_VITA_STALL_GUARD=0|1 (default 1): vita_notice.h Quiet / NoticeDelay (a floor on the delay, no quiet time counted across a wake-up of the console)
@@ -345,8 +354,10 @@ int StallWatch(SceSize, void*) {
     VitaNotice::Quiet watch;
     int quiet = 0;
     int noticeLevel = 0;
-    // 1.2 (MSC_VITA_MEMLOG=0 turns it off): every 30 s one line about memory in the player's log, so that a heap that fills slowly shows before it is full.
-    const bool memLog = !(std::getenv("MSC_VITA_MEMLOG") && std::atoi(std::getenv("MSC_VITA_MEMLOG")) == 0);
+    // v2.2: avoid prio-190 mallinfo() + sNpHeapLock + synchronous SD writes every 30 s in quiet release builds
+    // (NP_LOGGING=0); still available via explicit MSC_VITA_MEMLOG=1 (e.g. soak telemetry) or logging builds.
+    const char* memLogEnv = std::getenv("MSC_VITA_MEMLOG");
+    const bool memLog = (memLogEnv && *memLogEnv) ? (std::atoi(memLogEnv) != 0) : (NP_LOGGING != 0);
     unsigned wakes = 0, sweepWakes = 0;
     for (;;) {
         sceKernelDelayThread(5 * 1000 * 1000);
@@ -358,7 +369,7 @@ int StallWatch(SceSize, void*) {
             if (vgxvita_pin_library_threads) vgxvita_pin_library_threads();
         }
         if (memLog && ++wakes % 6 == 0 && !g_settingsActive.load(std::memory_order_acquire)) {
-            char figures[420];
+            char figures[480];
             VitaPlatform::MemoryLine(figures, sizeof(figures));
             VitaLog::Memory(figures);
         }
@@ -399,25 +410,34 @@ int StallWatch(SceSize, void*) {
 extern "C" unsigned np_vita_wake_epoch(void) { return g_wakeEpoch.load(std::memory_order_relaxed); }   // (wave 14: the disc layer's longer retry window after a resume, dvd_native.cpp)
 extern "C" void NpVitaClockResume(void);
 // Only the PowerWatch thread runs this callback. Coalesce notices until its
-// callback-aware wait returns, keeping stdio locks out of the callback.
-static unsigned g_pendingSuspend = 0, g_pendingResume = 0;
-static bool g_clockResumeSent = false;
+// callback-aware wait returns, keeping stdio/sceIo locks out of the callback.
+static std::atomic<unsigned> g_pendingSuspend{0}, g_pendingResume{0};
+static std::atomic<bool> g_audioResumeSent{false};
+static std::atomic<SceUID> g_powerEvent{-1};
 static int PowerCallback(int, int, int powerInfo, void*) {
     if (powerInfo & (SCE_POWER_CB_APP_SUSPEND | SCE_POWER_CB_SYSTEM_SUSPEND | SCE_POWER_CB_THERMAL_SUSPEND | SCE_POWER_CB_LOW_BATTERY_SUSPEND)) {
-        NpVitaStopAllRumble();
-        g_pendingSuspend |= static_cast<unsigned>(powerInfo);
-        g_clockResumeSent = false;
+        // Stop hardware actuators directly with zero stdio/getenv/slot mutations (callback-safe).
+        SceCtrlActuator zero{};
+        for (int p = 0; p < 5; ++p) sceCtrlSetActuator(p, &zero);
+        VitaInput::NotifyPowerSuspend();   // D22-12: invalidate cached rumble state atomically
+        g_audioResumeSent.store(false, std::memory_order_release);   // D22-6: re-arm single audio resume notice for next wake
+        g_pendingSuspend.fetch_or(static_cast<unsigned>(powerInfo), std::memory_order_acq_rel);
+        const SceUID ev = g_powerEvent.load(std::memory_order_acquire);
+        if (ev >= 0) sceKernelSetEventFlag(ev, 1u);
     }
-    if (powerInfo & (SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_APP_RESUMING | SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_SYSTEM_RESUMING | SCE_POWER_CB_AFTER_SYSTEM_RESUME)) {
+    constexpr int kFinalResume = SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_AFTER_SYSTEM_RESUME;
+    if (powerInfo & (kFinalResume | SCE_POWER_CB_APP_RESUMING | SCE_POWER_CB_SYSTEM_RESUMING)) {
         g_wakeEpoch.fetch_add(1, std::memory_order_relaxed);   // (StallWatch: the quiet time of a console that slept is not a stall)
-        g_pendingResume |= static_cast<unsigned>(powerInfo);
-        if (g_audioResumeOn.load(std::memory_order_relaxed)) VitaAudio::NotifyResume();
-        // A single wake can report several application and system events.
-        // Do not spend KeepLook's bounded retries on a burst or on RESUMING.
-        if (!g_clockResumeSent && (powerInfo & (SCE_POWER_CB_APP_RESUME | SCE_POWER_CB_SYSTEM_RESUME | SCE_POWER_CB_AFTER_SYSTEM_RESUME))) {
-            g_clockResumeSent = true;
+        g_pendingResume.fetch_or(static_cast<unsigned>(powerInfo), std::memory_order_acq_rel);
+        if (powerInfo & kFinalResume) {
+            // D22-6: coalesce APP_RESUME / SYSTEM_RESUME / AFTER_SYSTEM_RESUME into one audio reopen per wake.
+            if (g_audioResumeOn.load(std::memory_order_relaxed) && !g_audioResumeSent.exchange(true, std::memory_order_acq_rel)) {
+                VitaAudio::NotifyResume();
+            }
             NpVitaClockResume();
         }
+        const SceUID ev = g_powerEvent.load(std::memory_order_acquire);
+        if (ev >= 0) sceKernelSetEventFlag(ev, 1u);
     }
     return 0;
 }
@@ -440,30 +460,65 @@ static bool MovieKeepAwakeNow() {
     // Allow brief buffering up to 5 s, then release keep-awake so a stalled movie can never burn in OLED.
     return ++quietSec <= 5;
 }
-static bool KeepAwakeNow() {
-    if (VitaConsole::FatalShown()) return false;
-    if (g_settingsActive.load(std::memory_order_acquire)) return false;
-    if (g_harnessKeepAwake.load(std::memory_order_relaxed)) return true;
-    return VitaBootScreen::Active() ||
-           VitaPlatform::FrameCount() < 2 ||
-           (VgxShaderCompiling && VgxShaderCompiling() != 0) ||
-           MovieKeepAwakeNow();
+// PLT-6: return -1 for no keep-awake, SCE_KERNEL_POWER_TICK_DEFAULT only for active movies/harness,
+// and SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND for boot / shader compiles so the OLED can still dim.
+static int KeepAwakeTickType() {
+    if (VitaConsole::FatalShown()) return -1;
+    if (g_settingsActive.load(std::memory_order_acquire)) return -1;
+    if (g_harnessKeepAwake.load(std::memory_order_relaxed) || MovieKeepAwakeNow())
+        return SCE_KERNEL_POWER_TICK_DEFAULT;
+    if (VitaBootScreen::Active() ||
+        VitaPlatform::FrameCount() < 2 ||
+        (VgxShaderCompiling && VgxShaderCompiling() != 0))
+        return SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND;
+    return -1;
 }
 static int PowerWatch(SceSize, void*) {
+    if (VitaMem::RegisterThread) VitaMem::RegisterThread("np_powerwatch");
+    const SceUID ev = sceKernelCreateEventFlag("np_power_ev", 0, 0, nullptr);
+    if (ev >= 0) g_powerEvent.store(ev, std::memory_order_release);
     const SceUID cb = sceKernelCreateCallback("np_power_cb", 0, PowerCallback, nullptr);
     const int r = cb >= 0 ? scePowerRegisterCallback(cb) : cb;
     if (r < 0) {
         if (cb >= 0) sceKernelDeleteCallback(cb);
         std::fprintf(stderr, "[vita] the power callback was not registered (0x%08X): the audio port is reopened only when it reports an error\n", static_cast<unsigned>(r));
     }
-    if (KeepAwakeNow()) sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+    if (const int tick = KeepAwakeTickType(); tick >= 0) sceKernelPowerTick(static_cast<SceKernelPowerTickType>(tick));
+    uint64_t lastPowerTickUs = sceKernelGetProcessTimeWide();
+    uint64_t audioResumeQuietAtUs = 0;
     for (;;) {
-        sceKernelDelayThreadCB(1000 * 1000);
-        if (KeepAwakeNow()) sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
-        if (g_pendingSuspend) std::fprintf(stderr, "[vita] power suspend (0x%08X)\n", g_pendingSuspend);
-        if (g_pendingResume) std::fprintf(stderr, "[vita] power resume (0x%08X)\n", g_pendingResume);
-        else g_clockResumeSent = false;   // rearm after a quiet interval even if a suspend callback was missed
-        g_pendingSuspend = g_pendingResume = 0;
+        if (ev >= 0) {
+            unsigned timeout = 1000 * 1000;
+            const int rc = sceKernelWaitEventFlagCB(ev, 1u, SCE_EVENT_WAITOR | SCE_EVENT_WAITCLEAR_PAT, nullptr, &timeout);
+            if (rc < 0 && rc != static_cast<int>(SCE_KERNEL_ERROR_WAIT_TIMEOUT)) sceKernelDelayThreadCB(1000 * 1000);
+        } else {
+            sceKernelDelayThreadCB(1000 * 1000);
+        }
+        const uint64_t nowUs = sceKernelGetProcessTimeWide();
+        if (nowUs - lastPowerTickUs >= 900000ull) {
+            lastPowerTickUs = nowUs;
+            if (const int tick = KeepAwakeTickType(); tick >= 0) sceKernelPowerTick(static_cast<SceKernelPowerTickType>(tick));
+        }
+        const unsigned susp = g_pendingSuspend.exchange(0, std::memory_order_acq_rel);
+        const unsigned res = g_pendingResume.exchange(0, std::memory_order_acq_rel);
+        if (susp) {
+            audioResumeQuietAtUs = 0;
+            std::fprintf(stderr, "[vita] power suspend (0x%08X)\n", susp);
+            // PLT-2 / PLT-3: deferred off PowerCallback onto PowerWatch; if boot is past the startup
+            // screen (frames >= 300), clear core3-launch.txt and the core-plan guard so an early
+            // LiveArea close does not disable Core 3 or step down the plan on the next launch.
+            if ((susp & SCE_POWER_CB_APP_SUSPEND) && !VitaBootScreen::Active() && VitaPlatform::FrameCount() >= 300) {
+                if (VitaThreads::ClearCore3MarkerOnExit) VitaThreads::ClearCore3MarkerOnExit();
+                VitaPlan::Heartbeat(900);
+            }
+        }
+        if (res) {
+            audioResumeQuietAtUs = nowUs + 2000000ull;   // re-arm coalescing after 2 s quiet if another wake arrives without a suspend callback
+            std::fprintf(stderr, "[vita] power resume (0x%08X)\n", res);
+        } else if (audioResumeQuietAtUs != 0 && nowUs >= audioResumeQuietAtUs) {
+            audioResumeQuietAtUs = 0;
+            g_audioResumeSent.store(false, std::memory_order_release);
+        }
     }
     return 0;
 }

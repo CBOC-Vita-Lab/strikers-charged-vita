@@ -45,6 +45,7 @@ static volatile int sNpHeapLock;
 static unsigned sNpHeapLockSlow;   // acquisitions that ran out of spins (np/lockwait.h; 0 while one thread uses the heap)
 extern "C" unsigned long long NpMemHeapLockSlow(void) { return (unsigned long long)__atomic_load_n(&sNpHeapLockSlow, __ATOMIC_RELAXED); }
 static const unsigned kNpHostMagic = 0x4E504831u; // 'NPH1'
+static const unsigned kNpHostAlignedMagic = 0x4E504832u; // 'NPH2' (over-aligned C++17 operator new)
 static inline void NpHeapLock()
 {
     int spins = 0;
@@ -53,13 +54,59 @@ static inline void NpHeapLock()
         NpLockBackoff(spins, &sNpHeapLockSlow);
     }
 }
+static inline bool NpHeapTryLock()
+{
+    for (int spins = 0; spins < 64; ++spins)
+    {
+        if (__atomic_exchange_n(&sNpHeapLock, 1, __ATOMIC_ACQUIRE) == 0)
+        {
+            return true;
+        }
+#if defined(__arm__) || defined(__aarch64__)
+        __asm__ volatile("yield" ::: "memory");
+#endif
+    }
+    return false;
+}
 static inline void NpHeapUnlock() { __atomic_store_n(&sNpHeapLock, 0, __ATOMIC_RELEASE); }
+// MEM-4: export game-heap figures (StandardAllocator / VirtualAllocator) safely under bounded NpHeapTryLock for the 30 s memory line and fatal OOM reporting.
+extern "C" int NpGameHeapFigures(unsigned* stdFree, unsigned* stdLargest, unsigned* virtFree, unsigned* virtLargest)
+{
+    unsigned sf = 0, sl = 0, vf = 0, vl = 0;
+    if (gMemoryInitialized)
+    {
+        if (!NpHeapTryLock())
+        {
+            return 0;
+        }
+        if (StandardAllocator.m_memory != 0)
+        {
+            sf = StandardAllocator.TotalFreeMemory();
+            sl = StandardAllocator.LargestFreeBlock();
+        }
+        if (VirtualAllocator.m_memory != 0)
+        {
+            vf = VirtualAllocator.TotalFreeMemory();
+            vl = VirtualAllocator.LargestFreeBlock();
+        }
+        NpHeapUnlock();
+    }
+    if (stdFree) *stdFree = sf;
+    if (stdLargest) *stdLargest = sl;
+    if (virtFree) *virtFree = vf;
+    if (virtLargest) *virtLargest = vl;
+    return 1;
+}
 void NpMemMarkGameThread() { tNpGameThread = 1; }
 // tools/dtlive: the harness runs in the game thread but must not allocate from the (full) game heaps while it forks and compares
 extern "C" void NpMemSetGameThread(int on) { tNpGameThread = on ? 1 : 0; }
 extern "C" int NpMemGetGameThread() { return tNpGameThread; }
 static inline void* NpHostNew(size_t size)
 {
+    if (size > ~(size_t)0 - 16u)
+    {
+        return 0;
+    }
     unsigned* p = (unsigned*)malloc(size + 16);
     if (p == 0)
     {
@@ -69,16 +116,52 @@ static inline void* NpHostNew(size_t size)
     p[1] = (unsigned)size;
     return (u8*)p + 16;
 }
+static inline void* NpHostNewAligned(size_t size, size_t alignment)
+{
+    if (alignment == 0u || (alignment & (alignment - 1u)) != 0u || alignment > (size_t(1) << 20))
+    {
+        return 0;
+    }
+    if (alignment <= 8u)
+    {
+        return NpHostNew(size);
+    }
+    const size_t align = alignment < 16u ? 16u : alignment;
+    const size_t extra = align + 16u;
+    if (size > ~(size_t)0 - extra)
+    {
+        return 0;
+    }
+    void* raw = malloc(size + extra);
+    if (raw == 0)
+    {
+        return 0;
+    }
+    const uintptr_t aligned = ((uintptr_t)raw + 16u + (align - 1u)) & ~(align - 1u);
+    unsigned* hdr = (unsigned*)((u8*)aligned - 16);
+    hdr[0] = kNpHostAlignedMagic;
+    hdr[1] = (unsigned)size;
+    memcpy((u8*)aligned - 8, &raw, sizeof(raw));
+    return (void*)aligned;
+}
 static inline bool NpHostDelete(void* ptr)
 {
     unsigned* p = (unsigned*)((u8*)ptr - 16);
-    if (p[0] != kNpHostMagic)
+    if (p[0] == kNpHostMagic)
     {
-        return false;
+        p[0] = 0;
+        free(p);
+        return true;
     }
-    p[0] = 0;
-    free(p);
-    return true;
+    if (p[0] == kNpHostAlignedMagic)
+    {
+        void* raw = 0;
+        memcpy(&raw, (u8*)ptr - 8, sizeof(raw));
+        p[0] = 0;
+        free(raw);
+        return true;
+    }
+    return false;
 }
 #endif
 
@@ -503,6 +586,26 @@ static inline void* NpOperatorNew(size_t size)
 #endif
     if (&gNpSimtCensus != 0 && gNpSimtCensus != 0) NpSimtNoteGameAlloc();   // block17 (MSC_SIMT=1): game-heap requests made on np_sim (a count, for the log line)
     return AllocateMemory(size, 8, false);
+}
+extern "C" void* NpMemAlignedNew(size_t size, size_t alignment, int nothrowFlag)
+{
+    if (!tNpGameThread || tNpHostScope > 0)
+    {
+        if (&gNpSimtCensus != 0 && gNpSimtCensus != 0) NpSimtNoteHostAlloc();
+        void* p = NpHostNewAligned(size, alignment);
+        if (p == 0 && !nothrowFlag)
+        {
+            NpHostAllocFailed(size);
+        }
+        return p;
+    }
+    if (&gNpSimtCensus != 0 && gNpSimtCensus != 0) NpSimtNoteGameAlloc();
+    const unsigned a = alignment < 8u ? 8u : (unsigned)alignment;
+    return AllocateMemory(size, a, false);
+}
+extern "C" void NpMemAlignedDelete(void* ptr)
+{
+    NpOperatorDelete(ptr);
 }
 void operator delete(void* ptr) { NpOperatorDelete(ptr); }
 void operator delete[](void* ptr) { NpOperatorDelete(ptr); }

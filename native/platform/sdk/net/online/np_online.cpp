@@ -78,7 +78,7 @@ bool ParseTurnUrl(const char* url, char* host, size_t cap, uint16_t* port) {
 
 OnlineNet::OnlineNet()
     : udp_(0), ownUdp_(false), signal_(0), phase_(OFF), mySlot_(-1), myVip_(0), gen_(0), host_(false), started_(false), published_(false),
-      stunStarted_(false), rebuild_(false), refreshing_(false), startedSent_(false), closedHandled_(false), signalLost_(false), keyWaitSince_(0), lastPublishAt_(0), stagePhase_(OFF), stageAt_(0), rebuildDeadline_(0), nextStats_(0), roomVersion_(0), startedAt_(0), lastTick_(0),
+      stunStarted_(false), rebuild_(false), refreshing_(false), startedSent_(false), closedHandled_(false), signalLost_(false), keyWaitSince_(0), lastPublishAt_(0), stagePhase_(OFF), stageAt_(0), rebuildDeadline_(0), nextStats_(0), reopenAt_(0), reopenDelayMs_(0), roomVersion_(0), startedAt_(0), lastTick_(0),
       nextSignalPoll_(0), resolver_(0), relayStage_(RL_OFF), relayWanted_(false), rotating_(false), relayEnabled_(false), skipDirect_(false), swapPending_(false), credRetries_(0), relayStageAt_(0),
       credsAt_(0), usageSent_(0), swapAt_(0), rotateRetryAt_(0), haveCreds_(false), turnResolve_(0), nRelayServers_(0), relayGenSeen_(0), relayWaitDeadline_(0), nStunAddrs_(0) {
     relayWhy_[0] = relayError_[0] = 0;
@@ -147,6 +147,8 @@ bool OnlineNet::Start(const OnlineConfig& config, const char* invite, const char
     stagePhase_ = OFF;
     stageAt_ = env_.Now();
     rebuildDeadline_ = 0;
+    reopenAt_ = 0;
+    reopenDelayMs_ = 0;
     nextStats_ = env_.Now() + cfg_.statsLogMs;
     CopyStr(name_, sizeof name_, playerName ? playerName : "");
     host_ = invite == 0 || *invite == 0;
@@ -563,6 +565,7 @@ void OnlineNet::Tick() {
     PumpSocket();
     stun_.Tick();
     lastTick_ = env_.Now();
+    if (rebuild_ && reopenAt_ && lastTick_ >= reopenAt_) OnLinkStart();
     if (signal_ && !signalLost_ && lastTick_ >= nextSignalPoll_) {
         nextSignalPoll_ = lastTick_ + cfg_.signalPollMs;
         signal_->Poll();
@@ -842,19 +845,31 @@ void OnlineNet::OnLinkLost(const char* why) {
         return;
     }
     rebuild_ = true;
+    rebuildDeadline_ = 0;
+    reopenAt_ = 0;
+    reopenDelayMs_ = 0;
     phase_ = LOST;
 }
 
 void OnlineNet::OnLinkStart() {
     if (!started_ || !rebuild_ || phase_ == FAILED) return;
-    rebuild_ = false;
-    refreshing_ = false;
-    rebuildDeadline_ = cfg_.rebuildLimitMs ? env_.Now() + cfg_.rebuildLimitMs : 0;
-    ++gen_;
+    // v2.2 (Galaxy): Wi-Fi may still be reconnecting when the session layer starts its link; a failed Open()
+    // stays LOST and retries with exponential backoff (500 ms -> 4000 ms) until rebuildDeadline_ expires.
+    const uint64_t now = env_.Now();
+    if (reopenAt_ && now < reopenAt_) return;
+    if (!rebuildDeadline_ && cfg_.rebuildLimitMs) rebuildDeadline_ = now + cfg_.rebuildLimitMs;
     if (!udp_->Open(cfg_.port)) {
-        Fail(udp_->Error()[0] ? udp_->Error() : "The network socket could not be reopened. Is Wi-Fi connected?");
+        reopenDelayMs_ = reopenDelayMs_ ? (reopenDelayMs_ * 2 > 4000 ? 4000 : reopenDelayMs_ * 2) : 500;
+        reopenAt_ = now + reopenDelayMs_;
+        NPN_LOG("reopening the socket failed (%s): staying LOST, retry in %u ms\n", udp_->Error()[0] ? udp_->Error() : "?", unsigned(reopenDelayMs_));
+        phase_ = LOST;
         return;
     }
+    reopenAt_ = 0;
+    reopenDelayMs_ = 0;
+    rebuild_ = false;
+    refreshing_ = false;
+    ++gen_;
     NPN_LOG("rebuilding the link (generation %u)\n", gen_);
     published_ = false;
     memset(peerBegun_, 0, sizeof peerBegun_);   // every member punches afresh once our new candidates are out

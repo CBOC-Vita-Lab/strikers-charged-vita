@@ -49,6 +49,7 @@ extern "C" void NpOnlineRequestLiveRefresh(int force) __attribute__((weak));
 extern "C" void NpOnlinePollLiveRefresh(void) __attribute__((weak));
 extern "C" void NpOnlineCancelLiveRefresh(void) __attribute__((weak));
 extern "C" uint64_t NpOnlineLiveStatsUpdatedMs(void) __attribute__((weak));
+extern "C" int NpOnlineLiveRefreshFailed(void) __attribute__((weak));
 extern "C++" void NpOnlineForgetAccount() __attribute__((weak));   // np_dwc_login.cpp: online.dat, online_name.txt and online_queue.dat with every copy (absent in the standalone tests)       // np_online_flow.cpp: Online Central is linked (absent in the standalone tests)
 
 namespace {
@@ -778,16 +779,21 @@ std::string OnlineChoicePrompt() {
                       base, sizeof base);
     char extraEn[160];
     snprintf(extraEn, sizeof extraEn, "Live now: checking...");
+    bool haveLive = false;
     if (NpOnlineGetLiveCounts) {
         int online = 0, sr = 0, sq = 0, ob = 0, inMatch = 0, today = 0;
         uint64_t ageMs = 0;
         if (NpOnlineGetLiveCounts(&online, &sr, &sq, &ob, &inMatch, 0, &today, 0, &ageMs) && ageMs < 180000) {
+            haveLive = true;
             if (online == 0 && today > 1) snprintf(extraEn, sizeof extraEn, "Live now: 0 online (%d matches today).", today);
             else if (online == 0 && today == 1) snprintf(extraEn, sizeof extraEn, "Live now: 0 online (1 match today).");
             else if (online == 0) snprintf(extraEn, sizeof extraEn, "Live now: 0 online right now.");
             else if (ob > 0 && sr == 0 && sq == 0) snprintf(extraEn, sizeof extraEn, "Live now: %d online, %d waiting on another version.", online, ob);
             else snprintf(extraEn, sizeof extraEn, "Live now: %d online (%d Quick, %d Ranked, %d in match).", online, sq, sr, inMatch);
         }
+    }
+    if (!haveLive && NpOnlineLiveRefreshFailed && NpOnlineLiveRefreshFailed()) {
+        snprintf(extraEn, sizeof extraEn, "Live now: not available.");
     }
     char extraTr[256];
     NpText::Sentences(lang, extraEn, extraTr, sizeof extraTr);

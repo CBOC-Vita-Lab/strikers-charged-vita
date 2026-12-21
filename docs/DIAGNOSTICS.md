@@ -28,7 +28,7 @@ The settings screen is not offered during a multiplayer session; it is for the o
 
 ### Sending a report (public beta)
 
-The owner has one console, so what two consoles do to each other is learned from the reports players choose to send. SETTINGS > MULTIPLAYER > SEND A REPORT shows a
+The owner has one console, so what two consoles do to each other is learned from the reports players choose to send. VITA SETTINGS > ONLINE ACCOUNT > SEND A REPORT shows a
 screen that lists what is sent and sends it only when you press SEND. After an online game that ended with an error, the Multiplayer menu offers the same report
 once (a popup with SEND A REPORT / NOT NOW; it does not come back for that game). A report holds: your online name, the last lines of the multiplayer log (about 8 KiB,
 kept in memory only), the events of the ring above, your last connection check, and anonymous numbers of your last online game (length, input delay, reconnects, packet

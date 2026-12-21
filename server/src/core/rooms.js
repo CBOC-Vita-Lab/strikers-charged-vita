@@ -109,14 +109,18 @@ function ackTimeout(c, r) {
 export function touch(c, r, pid) {
   const slot = slotOf(r, pid);
   if (slot < 0) return;
-  c.presence.set(`${r.code}:${slot}`, c.now);
+  const key = `${r.code}:${slot}`;
+  const left = slot === 0 ? !!r.host_left : !!r.join_left;
+  if (!left) c.presence.set(key, c.now);
   const col = slot === 0 ? 'host_ack' : 'join_ack';
   if (!r[col]) c.db.run(`UPDATE rooms SET ${col} = 1 WHERE code = ?`, r.code);
 }
 
 function linkState(c, r, slot) {
-  if (c.holding && c.holding.get(`${r.code}:${slot}`)) return 'ok'; // a held poll is open: that member is here
-  const seen = c.presence.get(`${r.code}:${slot}`);
+  if (slot === 0 ? r.host_left : r.join_left) return 'lost';
+  const key = `${r.code}:${slot}`;
+  if (c.holding && c.holding.get(key)) return 'ok'; // a held poll is open: that member is here
+  const seen = c.presence.get(key);
   if (seen === undefined) return 'ok';
   const silent = c.now - seen;
   return silent >= c.cfg.rooms.lostMs ? 'lost' : silent >= c.cfg.rooms.quietMs ? 'quiet' : 'ok';
@@ -260,7 +264,7 @@ function resetGuest(c, r) {
   c.db.run(
     `UPDATE rooms SET state = 'open', join_pid = NULL, key_b64 = NULL, cookie = NULL, vip_host = NULL, vip_join = NULL,
        join_public = NULL, join_local = NULL, join_nonce = NULL, join_nat = NULL, join_ep_ms = NULL, join_relay = NULL, join_cands = NULL, join_src = NULL, join_forced = 0,
-       join_ack = 0, join_punch = NULL, host_punch = NULL, punch_at_ms = NULL,
+       join_ack = 0, join_left = 0, join_punch = NULL, host_punch = NULL, punch_at_ms = NULL,
        host_started = 0, join_started = 0, expires_ms = ?, version = version + 1
      WHERE code = ?`,
     c.now + c.cfg.rooms.openTtlMs, r.code,
@@ -271,12 +275,19 @@ function resetGuest(c, r) {
   }
 }
 
+export function activeRankedRoom(c, pid) {
+  return c.db.get(
+    `SELECT code, host_pid, join_pid FROM rooms
+      WHERE (kind = 'ranked' OR quick = 1) AND state IN ('joined','ready','started')
+        AND ((host_pid = ? AND host_left = 0) OR (join_pid = ? AND join_left = 0))
+      LIMIT 1`,
+    pid, pid,
+  );
+}
+
 export function createRoom(c, p) {
   return c.tx(() => {
-    const live = c.db.get(
-      `SELECT code FROM rooms WHERE (kind = 'ranked' OR quick = 1) AND (host_pid = ? OR join_pid = ?) AND state IN ('joined','ready','started')`,
-      p.pid, p.pid,
-    );
+    const live = activeRankedRoom(c, p.pid);
     if (live) throw new ApiError(409, 'in_ranked_match', 'finish or leave your ranked match first');
     // daily caps (stored): every room and match record costs rows on the free tier
     requireDaily(c, p.pid, 'rooms', c.cfg.caps.roomsPerAccountDay, 'rooms');
@@ -324,10 +335,7 @@ export function joinRoom(c, p, body) {
     if (r.state === 'closed') throw new ApiError(410, 'room_closed', 'that room is closed');
     if (r.join_pid != null) throw new ApiError(409, 'room_full', 'that room is full');
     if (c.refuseNew && c.refuseNew()) throw c.overBudget(); // a new guest is a new session (a member rejoining their own room returned above)
-    const live = c.db.get(
-      `SELECT code FROM rooms WHERE (kind = 'ranked' OR quick = 1) AND (host_pid = ? OR join_pid = ?) AND state IN ('joined','ready','started')`,
-      p.pid, p.pid,
-    );
+    const live = activeRankedRoom(c, p.pid);
     if (live) throw new ApiError(409, 'in_ranked_match', 'finish or leave your ranked match first');
     requireDaily(c, p.pid, 'matches', c.cfg.caps.matchesPerAccountDay, 'matches');
     if (atDailyCap(c, r.host_pid, 'matches', c.cfg.caps.matchesPerAccountDay)) throw dailyCapError(c, 'host_matches');
@@ -525,6 +533,24 @@ export function leaveRoom(c, p, rawCode) {
     const r = memberRoom(c, p, rawCode);
     if (r.state === 'closed' || r.state === 'expired') return { ok: true, state: r.state };
     if (fromQueue(r)) c.db.run(`DELETE FROM queue WHERE room_code = ?`, r.code);
+    // SRV-1: in a started ranked room with an unresolved match, one player leaving must NOT close the room for the
+    // staying player (otherwise the staying player's HttpSignal stops polling and can be framed as absent/leaver).
+    if (r.kind === 'ranked' && r.state === 'started' && r.match_id) {
+      const m = c.db.get(`SELECT resolved_ms FROM matches WHERE match_id = ?`, r.match_id);
+      if (m && !m.resolved_ms) {
+        const slot = slotOf(r, p.pid);
+        const myLeftCol = slot === 0 ? 'host_left' : 'join_left';
+        const peerLeft = slot === 0 ? !!r.join_left : !!r.host_left;
+        c.presence.delete(`${r.code}:${slot}`);
+        if (peerLeft) {
+          closeRoom(c, r, r.host_pid === p.pid ? 'host_left' : 'guest_left');
+        } else if (!r[myLeftCol]) {
+          // Persist leave state and bump room version so the staying peer's held poll wakes immediately with peer.link === 'lost'.
+          bump(c, r.code, `, ${myLeftCol} = 1`);
+        }
+        return { ok: true };
+      }
+    }
     if (fromQueue(r) || r.state === 'started' || r.host_pid === p.pid) {
       // A ranked or started room ends for both; the result rules decide who gets what.
       closeRoom(c, r, r.host_pid === p.pid ? 'host_left' : 'guest_left');

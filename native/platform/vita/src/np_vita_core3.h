@@ -55,7 +55,7 @@ Result Probe(Api& api, unsigned timeoutUs = kProbeTimeoutUs) {
     }
     r.waitRc = api.Wait(id, timeoutUs);
     if (r.waitRc < 0) {
-        api.Delete(id);   // (may be refused if it is running after all; it ends by itself, and touches only static data)
+        api.Delete(id);   // (caller's Delete demotes/moves off Core 3, waits 50 ms grace, and only deletes once dormant/dead/deleted)
         r.why = "the thread did not finish in time";
         r.transient = true;
         return r;

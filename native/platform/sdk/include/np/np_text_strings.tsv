@@ -89,7 +89,7 @@ AUTO: a direct path, else the relay. RELAY ONLY: always the relay.	AUTO: conexi�
 RELAY ONLY hides your address from the other player but adds delay.	SOLO RELÉ oculta tu dirección al otro jugador, pero añade retardo.	RELAIS SEUL cache votre adresse à l'autre joueur mais ajoute du délai.
 RELAY ONLY	SOLO RELÉ	RELAIS SEUL
 MEGA STRIKES	SUPERTRALLAZOS	MÉGA FRAPPES
-OFF removes Mega Strikes: a charged captain shot is a normal shot.	NO quita los supertrallazos: un tiro cargado del capitán es un tiro normal.	NON retire les méga frappes: un tir chargé du capitaine devient normal.
+OFF: no Mega Strikes. Online, both players need the same setting.	NO: sin supertrallazos. En línea, ambos deben tener el mismo ajuste.	NON: pas de méga frappes. En ligne, les deux joueurs doivent concorder.
 Both Vitas of a match must use the same setting. Ranked online ignores it.	Las dos Vitas deben usar el mismo ajuste. Las clasificatorias lo ignoran.	Les deux Vita doivent avoir le même réglage. Le mode classé l'ignore.
 ON (STANDARD)	SÍ (ESTÁNDAR)	OUI (STANDARD)
 OFF (BOTH MUST MATCH)	NO (IGUAL EN AMBAS)	NON (LES DEUX IDEM)
@@ -105,7 +105,7 @@ Camera shake on hits and Mega Strikes is a quarter as strong.	El temblor de cám
 Applies at once when you save, also in a match.	Se aplica al guardar, también en un partido.	Appliqué dès l'enregistrement, même en match.
 ON (QUARTER SHAKE)	SÍ (UN CUARTO)	OUI (UN QUART)
 ORIGINAL GAME FIXES	ARREGLOS DEL JUEGO	CORRECTIFS DU JEU
-Fixes retail bugs: resting goal nets, electrocution picture, Boo glitch.	Corrige fallos del original: redes, imagen de electrocución, fallo de Boo.	Corrige des bogues d'origine: filets, image d'électrocution, bogue de Boo.
+ALL adds the Boo fix: no ranked play, and both players must match.	TODOS añade el arreglo de Boo: sin clasificatorias y ambos deben coincidir.	TOUS ajoute le correctif de Boo: pas de classé, les deux doivent concorder.
 ALL changes the match itself: both Vitas must use the same setting.	TODOS cambia el partido en sí: las dos Vitas deben usar el mismo ajuste.	TOUS change le match lui-même: les deux Vita doivent avoir le même réglage.
 OFF (AS RETAIL)	NO (COMO EL ORIGINAL)	NON (COMME L'ORIGINAL)
 DRAWING ONLY	SOLO GRÁFICOS	AFFICHAGE SEUL
@@ -244,6 +244,8 @@ Writes ux0:data/mscharged/mp-report.txt about this game's multiplayer.	Escribe u
 No names, addresses or codes in it. Attach it to a bug report.	Sin nombres, direcciones ni códigos. Adjúntalo a un informe de error.	Sans noms, adresses ni codes. Joignez-le à un rapport de bogue.
 Report saved: ux0:data/mscharged/mp-report.txt	Informe guardado: ux0:data/mscharged/mp-report.txt	Rapport enregistré: ux0:data/mscharged/mp-report.txt
 Could not write the report. Is the memory card full?	No se pudo escribir el informe. ¿La tarjeta está llena?	Impossible d'écrire le rapport. La carte est-elle pleine?
+Leave multiplayer before opening ONLINE ACCOUNT.	Sal del multijugador antes de abrir CUENTA EN LÍNEA.	Quittez le multijoueur avant d'ouvrir COMPTE EN LIGNE.
+Could not open ONLINE ACCOUNT right now. Try again.	No se pudo abrir CUENTA EN LÍNEA ahora. Inténtalo de nuevo.	Impossible d'ouvrir COMPTE EN LIGNE maintenant. Réessayez.
 SEND A REPORT	ENVIAR UN INFORME	ENVOYER UN RAPPORT
 DELETE MY ONLINE ACCOUNT	BORRAR MI CUENTA EN LÍNEA	SUPPRIMER MON COMPTE EN LIGNE
 Sends a problem report to the online service. You see what first.	Envía un informe de problemas al servicio en línea. Ves el contenido antes.	Envoie un rapport au service en ligne. Vous voyez le contenu avant.
@@ -636,6 +638,7 @@ The game files found are for a different game or region. Mario Strikers Charged,
 Disc id found: 	Id del disco: 	Id du disque : 
 Folder: 	Carpeta: 	Dossier : 
 The game needs the Vita's shader compiler module, which was not found. Copy libshacccg.suprx to:	El juego necesita el módulo compilador de shaders de la Vita, que no se encontró. Copia libshacccg.suprx en:	Le jeu a besoin du module compilateur de shaders de la Vita, introuvable. Copiez libshacccg.suprx dans :
+Run ShaRKBR33D on your Vita to extract libshacccg.suprx automatically.	Ejecuta ShaRKBR33D en tu Vita para extraer libshacccg.suprx automáticamente.	Lancez ShaRKBR33D sur votre Vita pour extraire libshacccg.suprx automatiquement.
 VitaShell can copy it there: put it in ux0:VPK, press Triangle, Copy, then open ur0:data and Paste.	VitaShell puede copiarlo: ponlo en ux0:VPK, pulsa Triángulo, Copiar, abre ur0:data y Pegar.	VitaShell peut le copier : mettez-le dans ux0:VPK, Triangle, Copier, ouvrez ur0:data puis Coller.
 The Vita's graphics could not be set up. Restart the Vita and try again.	No se pudieron preparar los gráficos de la Vita. Reinicia la Vita e inténtalo de nuevo.	Les graphismes de la Vita n'ont pas pu être préparés. Redémarrez la Vita et réessayez.
 If it happens again, ux0:data/mscharged/log.txt says why.	Si vuelve a ocurrir, ux0:data/mscharged/log.txt dice por qué.	Si cela se reproduit, ux0:data/mscharged/log.txt en donne la raison.
@@ -645,7 +648,7 @@ Game file short read:	Lectura incompleta del archivo del juego:	Lecture incompl�
 Read %lu of %u bytes at %u; disc expects %u bytes.	Se leyeron %lu de %u bytes en la posición %u; el disco espera %u bytes.	Lu %lu sur %u octets à la position %u; le disque attend %u octets.
 No extracted game files at:	No hay archivos del juego extraídos en:	Aucun fichier du jeu extrait dans :
 Expected sys/fst.bin and files/.	Se esperaban sys/fst.bin y files/.	Attendus : sys/fst.bin et files/.
-Re-copy the complete extracted game to ux0:data/mscharged/game using the installer, or prepare it again from your own Wii USA Rev 1 game file. Keep the sys and files folders together.	Vuelve a copiar el juego extraído completo en ux0:data/mscharged/game con el instalador, o prepáralo de nuevo desde tu propio archivo del juego Wii USA Rev 1. Mantén juntas las carpetas sys y files.	Recopiez le jeu extrait complet dans ux0:data/mscharged/game avec l'installateur, ou préparez-le de nouveau à partir de votre propre fichier du jeu Wii USA Rev 1. Gardez ensemble les dossiers sys et files.
+Re-copy the complete extracted game to %s using the installer, or prepare it again from your own Wii USA Rev 1 game file. Keep the sys and files folders together.	Vuelve a copiar el juego extraído completo en %s con el instalador, o prepáralo de nuevo desde tu propio archivo del juego Wii USA Rev 1. Mantén juntas las carpetas sys y files.	Recopiez le jeu extrait complet dans %s avec l'installateur, ou préparez-le de nouveau à partir de votre propre fichier du jeu Wii USA Rev 1. Gardez ensemble les dossiers sys et files.
 Cause: the graphics memory pool could not be created.	Causa: no se pudo crear el bloque de memoria gráfica.	Cause : le bloc de mémoire graphique n'a pas pu être créé.
 Cause: not enough video memory was free at start-up.	Causa: no había suficiente memoria de video libre al iniciar.	Cause : pas assez de mémoire vidéo libre au démarrage.
 Cause: the shader compiler test failed.	Causa: falló la prueba del compilador de shaders.	Cause : le test du compilateur de shaders a échoué.
@@ -708,7 +711,7 @@ Using the relay (%s).	Usando el relé (%s).	Utilisation du relais (%s).
 A newer version of the game is needed to play online.	Se necesita una versión más reciente del juego para jugar en línea.	Une version plus récente du jeu est nécessaire pour jouer en ligne.
 A newer version of the game is needed to play online (%s).	Se necesita una versión más reciente del juego para jugar en línea (%s).	Une version plus récente du jeu est nécessaire pour jouer en ligne (%s).
 This online profile is not allowed to play.	Este perfil en línea no tiene permiso para jugar.	Ce profil en ligne n'est pas autorisé à jouer.
-Scores are not sent while the NK-bug fix of MSC_GAME_FIXES is on.	No se envían puntuaciones mientras la corrección del error NK de MSC_GAME_FIXES esté activa.	Les scores ne sont pas envoyés tant que la correction du bogue NK de MSC_GAME_FIXES est active.
+Scores are not sent while GAME FIXES is set to ALL. Set it to DRAWING ONLY.	No se envían puntuaciones con ARREGLOS en TODOS. Cámbialo a SOLO GRÁFICOS.	Scores non envoyés quand CORRECTIFS est sur TOUS. Mettez AFFICHAGE SEUL.
 no answer	sin respuesta	pas de réponse
 status %d	estado %d	statut %d
 Waiting for the other player... (%d s)	Esperando al otro jugador... (%d s)	En attente de l'autre joueur... (%d s)
@@ -764,6 +767,7 @@ Live now: 0 online (%d matches today).	En línea ahora: 0 (%d partidos hoy).	En 
 Live now: 0 online (1 match today).	En línea ahora: 0 (1 partido hoy).	En ligne: 0 (1 match aujourd'hui).
 Live now: 0 online right now.	En línea ahora: 0 en este momento.	En ligne: 0 en ce moment.
 Live now: checking...	En línea ahora: comprobando...	En ligne: vérification...
+Live now: not available.	En línea ahora: no disponible.	En ligne: indisponible.
 Online now: %d (%d Quick, %d Ranked, %d in match)	En línea ahora: %d (%d Rápida, %d Clasif., %d en partido)	En ligne: %d (%d Rapide, %d Classé, %d en match)
 Online now: %d (%d waiting in Quick, %d in Ranked)	En línea ahora: %d (%d en Rápida, %d en Clasif.)	En ligne: %d (%d en Rapide, %d en Classé)
 Online now: %d (%d waiting on another version)	En línea ahora: %d (%d esperando en otra versión)	En ligne: %d (%d en attente sur une autre version)

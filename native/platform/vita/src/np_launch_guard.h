@@ -57,6 +57,18 @@ constexpr Risky kRisky[] = {
     {"MSC_VGX_FEPAR", "0"}, {"MSC_POSE_JOBS", "0"}, {"MSC_PHYS_POSE", "0"}, {"MSC_SNAP_PAR", "0"}, {"MSC_CROWD_POS_PAR", "0"}, {"MSC_BLEND_ASYNC", "0"},
     {"MSC_SIM26_BONES", "0"}, {"MSC_SIM26_ISLANDS", "0"}, {"MSC_SIM26_POSEORDER", "0"}, {"MSC_VITA_CORE0_ALONE", "0"}, {"MSC_PACE_VBLANK", "0"}, {"MSC_FS_PIPE", "0"},
     {"MSC_FPS_PROBE_ASYNC", "0"}, {"MSC_LANE_CORE3", "0"},
+    // v2.2 Safe Mode hardening (never touch shader-key switches so pack hits stay 100%):
+    {"MSC_VITA_STREAM_CACHED", "0"}, {"MSC_SKIN_POSE_PAR", "0"}, {"MSC_VITA_FBO_KEEP", "0"}, {"MSC_VGX_MASKFULL", "0"},
+    {"MSC_VGX_LAZYCLEAR", "0"}, {"MSC_VGX_VGL_UNIHIST_CAP", "0"}, {"MSC_VGX_LADDER_ALIAS", "0"}, {"MSC_VGX_TILED_RT", "0"},
+    {"MSC_VGX_NODEPTH_PASS", "0"}, {"MSC_VGX_GEN_RELAX", "0"}, {"MSC_VGX_BEPREFETCH", "0"}, {"MSC_VGX_HSR_PROVEN", "0"},
+    {"MSC_VITA_WRCOPY", "0"}, {"MSC_TLS_FAST", "0"},
+    {"MSC_VGX_GXMCACHE", "0"}, {"MSC_VGX_STATIC_ARENA", "0"}, {"MSC_VGX_OPA_SORT", "0"},
+    {"MSC_VGX_CULL_EARLY", "0"}, {"MSC_VGX_GREY_LA88", "0"}, {"MSC_VGX_REC_SHADOW", "0"},
+    {"MSC_VITA_TEXCOPY", "0"}, {"MSC_ALLOC_TLSF", "0"},
+    {"MSC_LOCK60_DEADLINE_RET", "0"}, {"MSC_SIM_EXACT", "0"}, {"MSC_SPIKE_ABSORB", "0"},
+    {"MSC_VITA_CORE3", "0"}, {"MSC_VITA_CORE3_WORK", "0"}, {"MSC_RENDER_NEON", "0"},
+    {"MSC_HOLD60_WALLSIM", "0"}, {"MSC_VITA_PRIO_LANE", "0"},
+    {"MSC_VGX_DIRECT_DISPLAY", "0"}, {"MSC_VGX_STENCIL_SVOL", "0"}, {"MSC_VITA_KUBRIDGE_FLUSH", "0"},
 };
 constexpr int kRiskyCount = static_cast<int>(sizeof(kRisky) / sizeof(kRisky[0]));
 

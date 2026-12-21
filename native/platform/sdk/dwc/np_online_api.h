@@ -158,6 +158,23 @@ struct GetReply {
     GetReply() : mode(0), total(0), order(0) {}
 };
 
+// Anonymous live activity snapshot piggybacked on /v1/info, /v1/friends, and /v1/ranked/queue responses (zero extra HTTP calls). Thread safe.
+struct LiveStats {
+    bool valid;
+    int online;
+    int searchingRanked;
+    int searchingQuick;
+    int otherBuild;
+    int inMatch;
+    int openRooms;
+    int matchesToday;
+    int64_t lastMatchMs;
+    uint64_t updatedMs;
+    LiveStats()
+        : valid(false), online(0), searchingRanked(0), searchingQuick(0), otherBuild(0),
+          inMatch(0), openRooms(0), matchesToday(0), lastMatchMs(0), updatedMs(0) {}
+};
+
 // ---- friends (PROTOCOL.md section 13) --------------------------------------------------------------------------------------------
 enum class FriendState : uint8_t { Friend = 0, Incoming, Outgoing };           // Friend: both added each other
 enum class Presence : uint8_t { Offline = 0, Menu, Queue, Room, Match };      // what the service derives from the polls that already exist
@@ -189,9 +206,11 @@ struct FriendsReply {
     uint32_t max;                 // the list's size (64)
     uint32_t heldMs;              // > 0: the service held this answer
     uint32_t pollScalePct;        // 100 = none; above: stretch the gaps
+    bool hasLive;                 // NET-3: true when the service included a `live` object on GET /v1/friends
+    LiveStats live;
     std::vector<FriendRow> rows;
     std::vector<FriendRow> blocked;   // pid, code, name only
-    FriendsReply() : changed(false), max(0), heldMs(0), pollScalePct(100) { rev[0] = ownCode[0] = 0; }
+    FriendsReply() : changed(false), max(0), heldMs(0), pollScalePct(100), hasLive(false) { rev[0] = ownCode[0] = 0; }
 };
 
 struct PlayedRow {
@@ -276,22 +295,6 @@ bool RulesAllowRanked();
 void SetStatusMessage(const char* text);
 void GetStatusMessage(char* out, size_t size);
 
-// Anonymous live activity snapshot piggybacked on /v1/info and /v1/ranked/queue responses (zero extra HTTP calls). Thread safe.
-struct LiveStats {
-    bool valid;
-    int online;
-    int searchingRanked;
-    int searchingQuick;
-    int otherBuild;
-    int inMatch;
-    int openRooms;
-    int matchesToday;
-    int64_t lastMatchMs;
-    uint64_t updatedMs;
-    LiveStats()
-        : valid(false), online(0), searchingRanked(0), searchingQuick(0), otherBuild(0),
-          inMatch(0), openRooms(0), matchesToday(0), lastMatchMs(0), updatedMs(0) {}
-};
 void SetLiveStats(const LiveStats& stats);
 bool GetLiveStats(LiveStats* out);
 void ClearLiveStatsForTest();

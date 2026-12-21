@@ -64,14 +64,6 @@ function ranked(rows, points) {
   });
 }
 
-function scoreRows(rows) {
-  const ranks = ranked(rows, (r) => r.score);
-  return rows.map((r, i) => {
-    const rec = recordOf(r.data);
-    return { rank: ranks[i], name: r.name, wins: rec.wins, losses: rec.losses, points: r.score, lastPlayedMs: lastPlayed(r.last_played_ms) };
-  });
-}
-
 function build(c, q) {
   const { board, limit } = q;
   const s = season(c.now);
@@ -80,13 +72,19 @@ function build(c, q) {
   body.updatedMs = c.now; // (key order kept from 1.2: board, season, day, updatedMs, rows)
   if (board === 'season' || board === 'daily') {
     const category = BOARDS[board];
-    body.rows = scoreRows(c.db.all(
-      `SELECT p.name AS name, p.last_played_ms AS last_played_ms, s.score AS score, s.data_b64 AS data
+    // SRV-6: use authoritative profile wins/losses on public season & daily boards rather than client-uploaded blob W/L.
+    // The stored rank blob (scores.data_b64) stays byte-identical for in-game /v1/rank/get consumers.
+    const rows = c.db.all(
+      `SELECT p.name AS name, p.wins AS wins, p.losses AS losses, p.last_played_ms AS last_played_ms, s.score AS score
          FROM scores s JOIN profiles p ON p.pid = s.pid
         WHERE s.category = ? AND s.updated_ms >= ? AND p.banned = 0
         ORDER BY s.score DESC, s.updated_ms ASC, s.pid ASC LIMIT ?`,
       category, windowStart(category, c.now), limit,
-    ));
+    );
+    const ranks = ranked(rows, (r) => r.score);
+    body.rows = rows.map((r, i) => ({
+      rank: ranks[i], name: r.name, wins: r.wins, losses: r.losses, points: r.score, lastPlayedMs: lastPlayed(r.last_played_ms),
+    }));
   } else if (board === 'alltime') {
     // every verified ranked match's points (matches.js settle), the rated record and the last verified ranked match; never reset
     const rows = c.db.all(
@@ -105,13 +103,18 @@ function build(c, q) {
   } else {
     const a = season(q.season);
     body.archived = { startMs: a.startMs, endMs: a.endMs, index: a.index };
-    body.rows = scoreRows(c.db.all(
-      `SELECT p.name AS name, p.last_played_ms AS last_played_ms, a.score AS score, a.data_b64 AS data
+    // SRV-6: align archive with season/daily/alltime using authoritative profile wins/losses instead of client-uploaded blob W/L.
+    const rows = c.db.all(
+      `SELECT p.name AS name, p.wins AS wins, p.losses AS losses, p.last_played_ms AS last_played_ms, a.score AS score
          FROM season_scores a JOIN profiles p ON p.pid = a.pid
         WHERE a.season_start_ms = ? AND p.banned = 0
         ORDER BY a.score DESC, a.updated_ms ASC, a.pid ASC LIMIT ?`,
       q.season, limit,
-    ));
+    );
+    const ranks = ranked(rows, (r) => r.score);
+    body.rows = rows.map((r, i) => ({
+      rank: ranks[i], name: r.name, wins: r.wins, losses: r.losses, points: r.score, lastPlayedMs: lastPlayed(r.last_played_ms),
+    }));
   }
   body.live = liveStats(c);
   return body;

@@ -523,6 +523,8 @@ void gpu_alloc_texture(uint32_t w, uint32_t h, SceGxmTextureFormat format, const
 						vgl_fast_memcpy(dst, src, line_size);
 						src += line_size;
 					}
+					if (__builtin_expect(vgl_addr_needs_dcache_flush(texture_data), 0))
+						vgl_dcache_flush(texture_data, tex_size);
 				}
 			} else { // Different internal and data formats, we need to go with slower callbacks system
 				for (int i = 0; i < h; i++) {
@@ -534,9 +536,13 @@ void gpu_alloc_texture(uint32_t w, uint32_t h, SceGxmTextureFormat format, const
 						dst += bpp;
 					}
 				}
+				if (__builtin_expect(vgl_addr_needs_dcache_flush(texture_data), 0))
+					vgl_dcache_flush(texture_data, tex_size);
 			}
 		} else {
 			vgl_memset(texture_data, 0, tex_size);
+			if (__builtin_expect(vgl_addr_needs_dcache_flush(texture_data), 0))
+				vgl_dcache_flush(texture_data, tex_size);
 		}
 
 		// Initializing texture and validating it
@@ -627,6 +633,10 @@ void gpu_alloc_paletted_texture(int32_t level, uint32_t w, uint32_t h, SceGxmTex
 		vgl_memset(palette_data, 0, num_entries * sizeof(uint32_t));
 		vgl_memset(tex->data, 0, tex_size);
 	}
+	if (__builtin_expect(vgl_addr_needs_dcache_flush(tex->palette_data), 0))
+		vgl_dcache_flush(tex->palette_data, num_entries * sizeof(uint32_t));
+	if (__builtin_expect(vgl_addr_needs_dcache_flush(tex->data), 0))
+		vgl_dcache_flush(tex->data, tex_size);
 
 	// Initializing texture and validating it
 	tex->mip_count = level + 1;
@@ -789,6 +799,8 @@ void gpu_alloc_compressed_cube_texture(uint32_t w, uint32_t h, SceGxmTextureForm
 			}
 		} else
 			vgl_memset(mip_data, 0, mip_size);
+		if (!used_transfer && __builtin_expect(vgl_addr_needs_dcache_flush(mip_data), 0))
+			vgl_dcache_flush(mip_data, mip_size);
 
 		// Initializing texture and validating it
 		tex->mip_count = 0;
@@ -803,6 +815,14 @@ void gpu_alloc_compressed_cube_texture(uint32_t w, uint32_t h, SceGxmTextureForm
 		mark_as_cacheable(tex)
 #endif
 	}
+}
+
+GLboolean vgl_reserve_compressed_mips = GL_FALSE;
+void vglReserveCompressedMips(GLboolean enable) {
+	vgl_reserve_compressed_mips = enable ? GL_TRUE : GL_FALSE;
+}
+GLboolean vglGetReserveCompressedMips(void) {
+	return vgl_reserve_compressed_mips;
 }
 
 void gpu_alloc_compressed_texture(int32_t mip_level, uint32_t w, uint32_t h, SceGxmTextureFormat format, uint32_t image_size, const void *data, texture *tex, uint8_t src_bpp, GLboolean uncompressed) {
@@ -843,26 +863,43 @@ void gpu_alloc_compressed_texture(int32_t mip_level, uint32_t w, uint32_t h, Sce
 
 		if (mip_count >= mip_level)
 			texture_data = tex->data;
-		else {
+		else if (tex->data && (unsigned)vgl_mem_get_type_by_addr(tex->data) < VGL_MEM_EXTERNAL && vgl_malloc_usable_size(tex->data) >= (size_t)tex_size) {
+			// Wave 7 (vglReserveCompressedMips): chain already fits in place without moving or fencing.
+			texture_data = tex->data;
+			mip_count = mip_level;
+		} else {
+			// Flush any in-flight sceGxmTransferCopy BEFORE vgl_realloc may relocate or free tex->data.
+			sceGxmTransferFinish();
 			texture_data = vgl_realloc(tex->data, tex_size);
 			if (!texture_data) {
 				// Reallocation in the same mspace failed, try manually.
-				// Flush any in-flight level-0 sceGxmTransferCopy before reading tex->data on CPU or freeing it.
-				sceGxmTransferFinish();
 				texture_data = gpu_alloc_mapped_for_gpu(tex_size);
-				const int old_data_size = gpu_get_compressed_mipchain_size(mip_count, aligned_max_width, aligned_max_height, format);
-				vgl_memcpy(texture_data, tex->data, old_data_size);
-				gpu_free_texture_data(tex);
+				if (texture_data) {
+					const int old_data_size = gpu_get_compressed_mipchain_size(mip_count, aligned_max_width, aligned_max_height, format);
+					vgl_memcpy(texture_data, tex->data, old_data_size);
+					gpu_free_texture_data(tex);
+				}
 			}
 
 			// Set new mip count.
-			mip_count = mip_level;
+			if (texture_data) {
+				if (mip_offset > 0 && __builtin_expect(vgl_addr_needs_dcache_flush(texture_data), 0))
+					vgl_dcache_flush(texture_data, mip_offset);
+				mip_count = mip_level;
+			}
 		}
 	} else {
 		mip_count = mip_level;
 		tex_width = w;
 		tex_height = h;
-		texture_data = gpu_alloc_mapped_for_gpu(tex_size);
+		int alloc_size = tex_size;
+		if (vgl_reserve_compressed_mips) {
+			int top = 0;
+			for (uint32_t d = MAX(aligned_max_width, aligned_max_height); d > 1; d >>= 1)
+				top++;
+			alloc_size = gpu_get_compressed_mipchain_size(top, aligned_max_width, aligned_max_height, format);
+		}
+		texture_data = gpu_alloc_mapped_for_gpu(alloc_size);
 	}
 
 	// Initializing texture data buffer
@@ -941,6 +978,8 @@ void gpu_alloc_compressed_texture(int32_t mip_level, uint32_t w, uint32_t h, Sce
 		} else {
 			vgl_memset(mip_data, 0, mip_size);
 		}
+		if (!used_transfer && __builtin_expect(vgl_addr_needs_dcache_flush(mip_data), 0))
+			vgl_dcache_flush(mip_data, mip_size);
 
 		// Initializing texture and validating it
 		tex->mip_count = mip_count + 1;
@@ -960,16 +999,19 @@ void gpu_alloc_compressed_texture(int32_t mip_level, uint32_t w, uint32_t h, Sce
 	}
 }
 
-void gpu_alloc_mipmaps(int level, texture *tex) {
+void gpu_alloc_mipmaps_ex(int level, texture *tex, GLboolean generate) {
 	MS_ENTER(4); // 0041
 	// Getting current mipmap count in passed texture
 	int count = tex->mip_count - 1;
 
 	// Checking if we need at least one more new mipmap level
 	if ((level > count) || (level < 0)) { // Note: level < 0 means we will use max possible mipmaps level
+		SceGxmTextureFormat format = vglGetTexFormat(&tex->gxm_tex);
+		if (tex->status != TEX_VALID || !tex->data || sceGxmTextureGetType(&tex->gxm_tex) != SCE_GXM_TEXTURE_LINEAR || tex->palette_data != NULL ||
+			(format & 0x9F000000U) == SCE_GXM_TEXTURE_BASE_FORMAT_P4 || (format & 0x9F000000U) == SCE_GXM_TEXTURE_BASE_FORMAT_P8)
+			return;
 
 		// Getting textures info and calculating bpp
-		SceGxmTextureFormat format = vglGetTexFormat(&tex->gxm_tex);
 		uint32_t bpp = tex_format_to_bytespp(format);
 		uint32_t orig_w, orig_h;
 		vglGetTexSizes(&tex->gxm_tex, &orig_w, &orig_h);
@@ -978,8 +1020,11 @@ void gpu_alloc_mipmaps(int level, texture *tex) {
 
 		// 0058: the block is laid out for a chain that stops where the smaller side reaches 1. A level past it (a full chain of a non-square texture, down to 1x1) has no room:
 		// mip_count would name levels the block does not hold, and the sampler, a swizzle of the chain and glTexSubImage2D would read and write past its end.
-		if (level >= (int)vgl_mip_chain_levels(w, h))
-			return;
+		if (level >= (int)vgl_mip_chain_levels(w, h)) {
+			if (generate)
+				return;
+			level = (int)vgl_mip_chain_levels(w, h) - 1;
+		}
 
 		// Calculating new texture data buffer size
 		if (orig_w <= 1 || orig_h <= 1) {
@@ -995,7 +1040,8 @@ void gpu_alloc_mipmaps(int level, texture *tex) {
 		}
 		uint32_t jumps[16];
 		uint32_t size = 0;
-		if (level < 0 || count <= 0) {
+		int max_levels = 1;
+		{
 			int mips = 0;
 			while ((w > 1) && (h > 1)) {
 				jumps[mips] = MAX(w, 8) * h * bpp;
@@ -1006,82 +1052,139 @@ void gpu_alloc_mipmaps(int level, texture *tex) {
 			}
 			jumps[mips] = MAX(w, 8) * h * bpp;
 			size += jumps[mips];
-			if (level < 0)
-				level = mips;
-			else
-				level++;
-		} else {
-			for (int j = 0; j < level; j++) {
-				jumps[j] = MAX(w, 8) * h * bpp;
-				w /= 2;
-				h /= 2;
-			}
-			level++;
+			max_levels = mips + 1;
 		}
+		const uint32_t full_size = size;
+		uint32_t old_chain_bytes = 0;
+		for (int j = 0; j < tex->mip_count && j < max_levels; j++)
+			old_chain_bytes += jumps[j];
 
-		// Calculating needed sceGxmTransfer format for the downscale process
-		SceGxmTransferFormat fmt = tex_format_to_transfer(format);
+		int target_levels;
+		if (!generate) {
+			target_levels = (level < 0 || level + 1 > max_levels) ? max_levels : (level + 1);
+			if (target_levels <= tex->mip_count)
+				return;
+			size = 0;
+			for (int j = 0; j < target_levels; j++)
+				size += jumps[j];
+		} else if (level < 0) {
+			target_levels = max_levels;
+			size = full_size;
+		} else {
+			target_levels = (level + 1 > max_levels) ? max_levels : (level + 1);
+			if (count <= 0) {
+				size = full_size;
+			} else {
+				size = 0;
+				for (int j = 0; j < target_levels; j++)
+					size += jumps[j];
+			}
+		}
+		level = target_levels;
 
-		// Reallocating texture with full mipchain size
-		void *texture_data = count <= 0 ? vgl_realloc(tex->data, size) : tex->data;
-		if (count <= 0 && !texture_data) {
-			// Reallocation in the same mspace failed, try manually.
+		// Reallocating texture with requested mipchain size (deferring free if still in-flight;
+		// Galaxy 0050 replaces old `void *texture_data = count <= 0 ? vgl_realloc(tex->data, size) : tex->data;` to avoid 8-byte-aligned relocation).
+#ifndef TEXTURES_SPEEDHACK
+		const GLboolean can_realloc_in_place = (tex->last_frame == OBJ_NOT_USED || (vgl_framecount - tex->last_frame > FRAME_PURGE_FREQ));
+#else
+		const GLboolean can_realloc_in_place = GL_FALSE;
+#endif
+		void *old_data = tex->data;
+		void *texture_data = old_data;
+		const size_t old_usable = (old_data && (unsigned)vgl_mem_get_type_by_addr(old_data) < VGL_MEM_EXTERNAL) ? vgl_malloc_usable_size(old_data) : 0;
+		if (size > 0 && !(can_realloc_in_place && old_usable >= size)) {
 			texture_data = gpu_alloc_mapped_for_gpu(size);
-			vgl_memcpy(texture_data, tex->data, VGL_ALIGN(orig_w, 8) * orig_h * bpp);
+			if (!texture_data)
+				return;
+			uint32_t copy_bytes = VGL_ALIGN(orig_w, 8) * orig_h * bpp;
+			if (count > 0) {
+				size_t usable = old_usable ? old_usable : old_chain_bytes;
+				if (usable > copy_bytes)
+					copy_bytes = (usable < size) ? (uint32_t)usable : size;
+			}
+			if (copy_bytes > size)
+				copy_bytes = size;
+			vgl_memcpy(texture_data, old_data, copy_bytes);
+			if (__builtin_expect(vgl_addr_needs_dcache_flush(texture_data), 0))
+				vgl_dcache_flush(texture_data, copy_bytes);
 			gpu_free_texture_data(tex);
 		}
 
 		// Performing a chain downscale process to generate requested mipmaps
-		uint8_t *curPtr = (uint8_t *)texture_data;
-		uint32_t curWidth = orig_w;
-		uint32_t curHeight = orig_h;
-		if (curWidth % 2)
-			curWidth--;
-		if (curHeight % 2)
-			curHeight--;
-		for (int j = 0; j < level - 1; j++) {
-			if (curWidth <= 1 || curHeight <= 1)
-				break;
-			uint32_t curSrcStride = VGL_ALIGN(curWidth, 8);
-			uint32_t curDstStride = VGL_ALIGN(curWidth >> 1, 8);
-			uint8_t *dstPtr = curPtr + jumps[j];
-			int hw_ok = 0;
-			if (curWidth <= 1024 && curHeight <= 1024) {
-				hw_ok = (sceGxmTransferDownscale(
-					fmt, curPtr, 0, 0,
-					curWidth, curHeight,
-					curSrcStride * bpp,
-					fmt, dstPtr, 0, 0,
-					curDstStride * bpp,
-					NULL, 0, NULL) == 0);
-			}
-			if (!hw_ok) { // sceGxmTransferDownscale unsupported size or format rejection: fall back to CPU downscaling
-				for (int y = 0, y2 = 0; y < curHeight; y += 2, y2++) {
-					uint8_t *srcLine = curPtr + curSrcStride * bpp * y;
-					uint8_t *dstLine = dstPtr + curDstStride * bpp * y2;
-					for (int x = 0, x2 = 0; x < curWidth; x += 2, x2++) {
-						sceClibMemcpy(dstLine + x2 * bpp, srcLine + x * bpp, bpp);
-					}
+		GLboolean pending_transfer = GL_FALSE;
+		if (generate) {
+			SceGxmTransferFormat fmt = tex_format_to_transfer(format);
+			uint8_t *curPtr = (uint8_t *)texture_data;
+			uint32_t curWidth = orig_w;
+			uint32_t curHeight = orig_h;
+			if (curWidth % 2)
+				curWidth--;
+			if (curHeight % 2)
+				curHeight--;
+			for (int j = 0; j < level - 1; j++) {
+				if (curWidth <= 1 || curHeight <= 1)
+					break;
+				uint32_t curSrcStride = VGL_ALIGN(curWidth, 8);
+				uint32_t curDstStride = VGL_ALIGN(curWidth >> 1, 8);
+				uint8_t *dstPtr = curPtr + jumps[j];
+				int hw_ok = 0;
+				if (curWidth <= 1024 && curHeight <= 1024) {
+					hw_ok = (sceGxmTransferDownscale(
+						fmt, curPtr, 0, 0,
+						curWidth, curHeight,
+						curSrcStride * bpp,
+						fmt, dstPtr, 0, 0,
+						curDstStride * bpp,
+						NULL, 0, NULL) == 0);
 				}
+				if (hw_ok) {
+					pending_transfer = GL_TRUE;
+				} else { // sceGxmTransferDownscale unsupported size or format rejection: fall back to CPU downscaling
+					if (pending_transfer) {
+						sceGxmTransferFinish();
+						pending_transfer = GL_FALSE;
+					}
+					for (int y = 0, y2 = 0; y < curHeight; y += 2, y2++) {
+						uint8_t *srcLine = curPtr + curSrcStride * bpp * y;
+						uint8_t *dstLine = dstPtr + curDstStride * bpp * y2;
+						for (int x = 0, x2 = 0; x < curWidth; x += 2, x2++) {
+							sceClibMemcpy(dstLine + x2 * bpp, srcLine + x * bpp, bpp);
+						}
+					}
+					if (__builtin_expect(vgl_addr_needs_dcache_flush(dstPtr), 0))
+						vgl_dcache_flush(dstPtr, jumps[j + 1]);
+				}
+				curPtr = dstPtr;
+				curWidth /= 2;
+				curHeight /= 2;
 			}
-			curPtr = dstPtr;
-			curWidth /= 2;
-			curHeight /= 2;
+			// Carbon #5: ensure all async hardware downscale transfers finish before any 3D draw samples mip levels 1..N
+			if (pending_transfer) {
+				sceGxmTransferFinish();
+				pending_transfer = GL_FALSE;
+			}
 		}
 
-		// Initializing texture in sceGxm
+		// Initializing texture in sceGxm (preserving gamma mode)
+		SceGxmTextureGammaMode gamma = sceGxmTextureGetGammaMode(&tex->gxm_tex);
 		tex->mip_count = level;
 		vglInitLinearTexture(&tex->gxm_tex, texture_data, format, orig_w, orig_h, tex->use_mips ? tex->mip_count : 0);
+		sceGxmTextureSetGammaMode(&tex->gxm_tex, gamma);
 		tex->palette_data = NULL;
 		tex->status = TEX_VALID;
 		tex->data = texture_data;
 #ifndef TEXTURES_SPEEDHACK
-		tex->last_frame = OBJ_NOT_USED;
+		if (texture_data != old_data)
+			tex->last_frame = OBJ_NOT_USED;
 #endif
 #ifdef HAVE_TEX_CACHE
 		mark_as_cacheable(tex)
 #endif
 	}
+}
+
+void gpu_alloc_mipmaps(int level, texture *tex) {
+	gpu_alloc_mipmaps_ex(level, tex, GL_TRUE);
 }
 
 // 0020 (Mario Strikers Charged, MSC_VGX_TEXSWIZZLE): the texture bound to the active unit, in the linear layout gpu_alloc_texture and gpu_alloc_mipmaps leave, goes to the swizzled layout the
@@ -1235,6 +1338,8 @@ void gpu_alloc_planar_texture(uint32_t w, uint32_t h, SceGxmTextureFormat format
 			}
 		} else
 			vgl_memset(texture_data, 0, tex_size);
+		if (__builtin_expect(vgl_addr_needs_dcache_flush(texture_data), 0))
+			vgl_dcache_flush(texture_data, tex_size);
 
 		// Initializing texture and validating it
 		tex->mip_count = 1;

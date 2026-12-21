@@ -2,6 +2,7 @@
 // to and queues uploads when the guest bytes are new or have changed.
 #include "vgx_guestmem.h"
 #include "vgx_cutlearn.h"
+#include "vgx_greyla.h"
 #include "vgx_state.h"
 #include "vgx_texdecode.h"
 #include "vgx_i8churn.h"
@@ -21,13 +22,15 @@
 
 namespace vgx {
 
+uint32_t g_tlutLoadGen = 1;
+
 const char* ShaderListPath();   // (vgx_draw.cpp)
 
 namespace {
 
 // ---- 1.3 (wave 11, learn16) MSC_CUT_LEARN bit 1: textures first uploaded after kick-off, learned per stadium and shown to the renderer again at the next match of it (vgx_cutlearn.h).
 // Front end only (this file's thread): the list, its file and the replay are here; the back end owns the variants. Phase and stadium come from the back end's match ledger.
-int CutLearnBits() { static const int b = static_cast<int>(VGX_KNOB(EnvInt("MSC_CUT_LEARN", 0))); return b; }
+int CutLearnBits() { const int b = static_cast<int>(VGX_KNOB(EnvInt("MSC_CUT_LEARN", 0))); return b; }
 bool CutLearnTexOn() { return (CutLearnBits() & cutlearn::kBitTex) != 0; }
 struct CutLearnTex {
     cutlearn::List list;
@@ -217,11 +220,14 @@ uint64_t g_texStale = 0;
 uint64_t g_liveBytes = 0;          // bytes of all guest textures held by the back end
 uint64_t g_budget = 0;             // 0 = keep everything
 bool g_budgetSet = false;
+bool g_texHardLogged = false;
+uint64_t g_hardEvicted = 0, g_hardFrames = 0;
 uint64_t g_evicted = 0, g_evictedBytes = 0, g_overBudgetFrames = 0;
 // Uploads by what the back end is handed (totals over the run, for the report).
 uint64_t g_dxtUploads = 0, g_dxtBytes = 0, g_rgbaUploads = 0, g_rgbaBytes = 0, g_cmprDecoded = 0, g_cmprRgbaBytes = 0;
 uint64_t g_laUploads = 0, g_laBytes = 0, g_i8Uploads = 0, g_i8Bytes = 0;   // (1.3: TF_I8, MSC_VGX_LA88=2)
 uint64_t g_dxt5Uploads = 0, g_dxt5Bytes = 0, g_t16Uploads = 0, g_t16Bytes = 0;   // 1.3: MSC_VGX_CMPRA, MSC_VGX_TEX16
+uint64_t g_greyUploads = 0, g_greyBytesSaved = 0, g_greyMismatch = 0;            // MSC_VGX_GREY_LA88
 uint64_t g_cmpraKept = 0, g_t16Small = 0;   // 1.3: MSC_VGX_CMPRA=2: textures left decoded because the middle colour would move too far (and the bytes they hold); TEX16 candidates under MSC_VGX_TEX16_MIN
 uint32_t g_cmpraWorst = 0;   // the largest middle-colour error among the textures sent as DXT5
 uint64_t g_laMipUploads = 0;   // tile24: mipmapped I/IA textures sent as LA88 / one byte with a generated chain (MSC_VGX_LA88=3)
@@ -366,6 +372,7 @@ void InvalidateAllTextures() {
     }()));
     g_texVerify = trust == 2;
     ++g_texMemoGen;
+    ++g_tlutLoadGen;
     if (trust == 0 || !(HaveGuestRam() || g_genHook)) {
         // Contents are re-validated (generation counter / hash) on the next bind.
         for (auto& e : g_cache) { e.second.generation = ~0ull; e.second.checkedEpoch = ~0ull; }
@@ -509,17 +516,22 @@ static bool ResolveTextureImpl(int texMap, TexBind& out, uint16_t& width, uint16
     bool upload = e.texId == 0;
     // Cheapest path: no write notification at all has arrived since the contents were last
     // checked (read before the generation, so a write that lands in between is seen next time).
-    const uint64_t epoch = HaveGuestRam() ? GuestWriteEpoch() : ~0ull;
+    const uint64_t epoch = HaveGuestRam() ? GuestWriteEpochFe() : ~0ull;
     if (!upload && !(epoch != ~0ull && e.checkedEpoch == epoch && !g_texVerify)) {
+        GuestFenceAfterEpoch();
         // Cheap path: the runtime's write-generation counters say nothing in the range changed.
         const uint64_t gen = Generation(o.data, size);
         e.checkedEpoch = gen != ~0ull ? epoch : ~0ull;
-        if (g_texVerify && gen != ~0ull && gen == e.generation && XXH3_64bits(o.data, size) != e.contentHash) {
-            ++g_texStale;
-            VGX_LOG_N(32, "texture cache: %ux%u fmt 0x%X at %p changed without a write notification\n", o.width, o.height, fmt, o.data);
-            e.generation = ~0ull;
+        if (g_texVerify && gen != ~0ull && gen == e.generation) {
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (XXH3_64bits(o.data, size) != e.contentHash) {
+                ++g_texStale;
+                VGX_LOG_N(32, "texture cache: %ux%u fmt 0x%X at %p changed without a write notification\n", o.width, o.height, fmt, o.data);
+                e.generation = ~0ull;
+            }
         }
         if (gen == ~0ull || gen != e.generation) {
+            std::atomic_thread_fence(std::memory_order_acquire);
             const uint64_t h = XXH3_64bits(o.data, size);
             ++stats::Cur().texHashes;
             stats::Cur().texHashBytes += size;
@@ -529,8 +541,9 @@ static bool ResolveTextureImpl(int texMap, TexBind& out, uint16_t& width, uint16
         }
     } else if (upload) {
         e.texId = g_nextTexId++;
-        e.contentHash = XXH3_64bits(o.data, size);
         e.generation = Generation(o.data, size);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        e.contentHash = XXH3_64bits(o.data, size);
     }
     // 1.1: an HD replacement that was being read is in: the same texture again, with it.
     if (!upload && e.hdWait && g_replaceReady && g_replaceReady(e.hdWait - 1)) upload = true;
@@ -734,19 +747,46 @@ static bool ResolveTextureImpl(int texMap, TexBind& out, uint16_t& width, uint16
                     lw = nw; lh = nh;
                 }
             }
+            // MSC_VGX_GREY_LA88=0|1|2 (code default 0): a decoded RGBA8 texture whose every texel has R == G == B goes as LA88 (exact (L,L,L,A), half memory & bandwidth).
+            if (up.format == TF_RGBA8 && !wantMips && !up.genMips && caps.la88 && up.levels.size() == 1) {
+                const int greyMode = static_cast<int>(VGX_KNOB([] {
+                    const long v = EnvInt("MSC_VGX_GREY_LA88", 0);
+                    return (v == 1 || v == 2) ? static_cast<int>(v) : 0;
+                }()));
+                const size_t n = static_cast<size_t>(o.width) * o.height;
+                if (greyMode && up.levels[0].size() == n * 4 && greyla::IsGrey(up.levels[0].data(), n)) {
+                    std::vector<uint8_t> la(n * 2);
+                    greyla::PackLA(up.levels[0].data(), n, la.data());
+                    bool same = true;
+                    if (greyMode == 2) {
+                        std::vector<uint8_t> back(n * 4);
+                        greyla::ExpandLA(la.data(), n, back.data());
+                        same = back == up.levels[0];
+                        if (!same) ++g_greyMismatch;
+                    }
+                    if (same) {
+                        up.levels[0].swap(la);
+                        up.format = TF_LA88;
+                        ++g_greyUploads;
+                        g_greyBytesSaved += static_cast<uint64_t>(n) * 2;
+                    }
+                }
+            }
             // MSC_VGX_TEX16 (1.3, default 0): a decoded texture whose texels all fit a 16-bit format goes in that format, half the memory and half the texture reads' traffic
             // (RGB565 always, RGB5A3 without translucent texels or with only such, I4 and small palettes often: decided from the texels, whatever the GX format).
             // 1 = textures without mipmaps; 2 = mipmapped too (their generated levels are then rounded to the same bits). The GPU expands 5 bits to c / 31, not to
             // the 8-bit replica over 255: under half a step of 255, so an output can differ by one level at most.
-            const long tex16 = static_cast<long>(VGX_KNOB(EnvInt("MSC_VGX_TEX16", 0)));
-            // MSC_VGX_TEX16_MIN=<texels> (default 16384, 128 x 128): smaller textures (HUD pieces, icons, glyph pages, most faces) stay 32 bits whatever their texels say: they hold few bytes.
-            const uint32_t tex16Min = static_cast<uint32_t>(VGX_KNOB(EnvInt("MSC_VGX_TEX16_MIN", 16384)));
-            if (tex16 && static_cast<uint32_t>(o.width) * o.height < tex16Min) ++g_t16Small;
-            else if (tex16 && (tex16 >= 2 || !wantMips)) {
-                const uint8_t f16 = Rgba16Format(up.levels, !up.genMips);
-                if (f16) {
-                    for (std::vector<uint8_t>& lv : up.levels) PackRgba16(lv, f16);
-                    up.format = f16;
+            if (up.format == TF_RGBA8) {
+                const long tex16 = static_cast<long>(VGX_KNOB(EnvInt("MSC_VGX_TEX16", 0)));
+                // MSC_VGX_TEX16_MIN=<texels> (default 16384, 128 x 128): smaller textures (HUD pieces, icons, glyph pages, most faces) stay 32 bits whatever their texels say: they hold few bytes.
+                const uint32_t tex16Min = static_cast<uint32_t>(VGX_KNOB(EnvInt("MSC_VGX_TEX16_MIN", 16384)));
+                if (tex16 && static_cast<uint32_t>(o.width) * o.height < tex16Min) ++g_t16Small;
+                else if (tex16 && (tex16 >= 2 || !wantMips)) {
+                    const uint8_t f16 = Rgba16Format(up.levels, !up.genMips);
+                    if (f16) {
+                        for (std::vector<uint8_t>& lv : up.levels) PackRgba16(lv, f16);
+                        up.format = f16;
+                    }
                 }
             }
         }
@@ -829,12 +869,12 @@ inline bool SameMemoKey(const MemoKey& a, const MemoKey& b) {
     return a.data == b.data && a.dims == b.dims && a.fmt == b.fmt && a.modes == b.modes && a.maxLod == b.maxLod && a.tlut == b.tlut;
 }
 inline uint32_t MemoSlot(const MemoKey& k) {
-    const uint32_t x = (static_cast<uint32_t>(reinterpret_cast<uintptr_t>(k.data) >> 4) * 2654435761u) ^ (k.dims * 0x85EBCA77u) ^ (k.modes * 0xC2B2AE3Du) ^ (k.fmt * 0x27D4EB2Fu);
-    return (x ^ (x >> 15)) & 511u;
+    const uint32_t x = (static_cast<uint32_t>(reinterpret_cast<uintptr_t>(k.data) >> 4) * 2654435761u) ^ (k.dims * 0x85EBCA77u) ^ (k.modes * 0xC2B2AE3Du) ^ (k.fmt * 0x27D4EB2Fu) ^ (k.tlut * 0x9E3779B1u);
+    return (x ^ (x >> 15)) & 1023u;
 }
 struct TexMemo2 {
     MemoKey key;
-    uint32_t copiesGen = 0, eraseGen = 0;
+    uint32_t copiesGen = 0, eraseGen = 0, tlutGen = 0;
     TexBind out;
     uint16_t width = 0, height = 0;
     Entry* e = nullptr; // nullptr: an EFB copy
@@ -842,7 +882,7 @@ struct TexMemo2 {
     uint32_t size = 0;
     bool valid = false, hd = false;
 };
-TexMemo2 g_tm2[512];
+TexMemo2 g_tm2[1024];
 uint64_t g_tm2Hits = 0, g_tm2Calls = 0, g_tm2Checked = 0, g_tm2Bad = 0;
 int TexMemo2Mode() {
     const int m = static_cast<int>(VGX_KNOB([] {
@@ -853,13 +893,14 @@ int TexMemo2Mode() {
 }
 // The memo's answer, or false when the full path has to run (nothing has been changed then except the entry's check stamps the full path would set).
 inline bool TexMemo2Hit(const TexMemo2& t, const MemoKey& k, TexBind& out, uint16_t& width, uint16_t& height) {
-    if (!t.valid || t.copiesGen != g_copiesGen || t.eraseGen != g_cacheEraseGen || !SameMemoKey(t.key, k)) return false;
+    if (!t.valid || t.copiesGen != g_copiesGen || t.eraseGen != g_cacheEraseGen || t.tlutGen != g_tlutLoadGen || !SameMemoKey(t.key, k)) return false;
     if (t.e) {
         Entry& e = *t.e;
         if (e.hd != t.hd || e.hdWait) return false;
         // (ResolveTextureImpl's check of the contents: read the write epoch before the generation, so that a write in between is seen next time)
-        const uint64_t epoch = GuestWriteEpoch();
+        const uint64_t epoch = GuestWriteEpochFe();
         if (!(epoch != ~0ull && e.checkedEpoch == epoch)) {
+            GuestFenceAfterEpoch();
             const uint64_t gen = Generation(t.data, t.size);
             if (gen == ~0ull || gen != e.generation) return false; // (hashed and maybe uploaded by the full path)
             e.checkedEpoch = epoch;
@@ -885,7 +926,7 @@ bool ResolveTexture(int texMap, TexBind& out, uint16_t& width, uint16_t& height)
     const int memo2 = static_cast<int>(VGX_KNOB(TexMemo2Mode()));
     if (memo2 != 0 && !g_texVerify && HaveGuestRam() && !CopyCheckOn()) {
         const TexSlot& slot = g.tex[texMap & 7];
-        if (!slot.valid || !slot.obj.data || slot.obj.width == 0 || slot.obj.height == 0 || TexFormatIsCI(slot.obj.format)) return ResolveTextureImpl(texMap, out, width, height);
+        if (!slot.valid || !slot.obj.data || slot.obj.width == 0 || slot.obj.height == 0) return ResolveTextureImpl(texMap, out, width, height);
         const MemoKey k = MakeMemoKey(slot.obj);
         TexMemo2& t = g_tm2[MemoSlot(k)];
         ++g_tm2Calls;
@@ -915,6 +956,7 @@ bool ResolveTexture(int texMap, TexBind& out, uint16_t& width, uint16_t& height)
             t.key = k;
             t.copiesGen = g_copiesGen;
             t.eraseGen = g_cacheEraseGen;
+            t.tlutGen = g_tlutLoadGen;
             t.out = out;
             t.width = width;
             t.height = height;
@@ -929,7 +971,7 @@ bool ResolveTexture(int texMap, TexBind& out, uint16_t& width, uint16_t& height)
     if (!Gxd(GXD_TEXMEMO) || g_texVerify || !HaveGuestRam() || CopyCheckOn()) return ResolveTextureImpl(texMap, out, width, height);
     const TexSlot& slot = g.tex[texMap & 7];
     TexMemo& tm = g_texMemo[texMap & 7];
-    const uint64_t ep = GuestWriteEpoch();
+    const uint64_t ep = GuestWriteEpochFe();
     ++g_texMemoCalls;
     if (tm.ok && tm.epoch == ep && tm.gen == g_texMemoGen && tm.copies == g_copiesGen && SameWords(&tm.obj, &slot.obj, sizeof(TexObj) / 4)) {
         ++g_texMemoHits;
@@ -1178,6 +1220,51 @@ void CutLearnTexTick() {
     }
 }
 
+// v2.2: hard texture budget cap. MSC_VGX_TEXBUDGET_HARD=<MiB> (0: the budget itself; default: budget + budget/8).
+// Past the hard cap, unpinned textures idle >3 frames are evicted oldest-first so long multi-stadium sessions never exhaust CDRAM.
+uint64_t TexHardBudget(uint64_t budget) {
+    if (!budget) return 0;
+    const long env = VGX_KNOB(EnvInt("MSC_VGX_TEXBUDGET_HARD", -1));
+    if (env == 0) return budget;
+    if (env > 0) return std::max<uint64_t>(budget, static_cast<uint64_t>(env) << 20);
+    return budget + budget / 8;
+}
+size_t TexEvictIdle(uint64_t target, uint64_t minIdle, uint64_t now) {
+    if (g_liveBytes <= target) return 0;
+    struct Cand {
+        uint64_t lastUsed;
+        uint32_t texId;
+        Key key;
+    };
+    static std::vector<Cand> cand;
+    cand.clear();
+    for (const auto& kv : g_cache)
+        if (kv.second.texId && !kv.second.pinned && kv.second.lastUsed + minIdle < now) cand.push_back(Cand{kv.second.lastUsed, kv.second.texId, kv.first});
+    if (cand.empty()) return 0;
+    // Oldest first; the texture id breaks ties so that the order (and with it the
+    // command stream) does not depend on the hash map's iteration order.
+    std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) { return a.lastUsed != b.lastUsed ? a.lastUsed < b.lastUsed : a.texId < b.texId; });
+    CmdBuf& buf = Pending();
+    size_t freed = 0;
+    for (const Cand& c : cand) {
+        if (g_liveBytes <= target) break;
+        auto it = g_cache.find(c.key);
+        const uint32_t bytes = it->second.bytes;
+        buf.cmds.push_back(Cmd{CMD_TEX_FREE, c.texId});
+        stats::TexLive(-1, -static_cast<int64_t>(bytes));
+        g_liveBytes -= bytes;
+        if (it->second.hd) g_hdLive -= bytes;
+        ++g_evicted;
+        g_evictedBytes += bytes;
+        ++stats::Cur().texEvicted;
+        stats::Cur().texEvictBytes += bytes;
+        g_cache.erase(it);
+        ++freed;
+    }
+    if (freed) { CacheFrontClear(); ++g_cacheEraseGen; }
+    return freed;
+}
+
 void TexCacheEndFrame() {
     CutLearnTexTick();
     RetryLostUploads();
@@ -1207,6 +1294,7 @@ void TexCacheEndFrame() {
     const uint64_t envBudget = static_cast<uint64_t>(VGX_KNOB(static_cast<uint64_t>(EnvInt("MSC_VGX_TEXBUDGET", 0)) << 20));
     const uint64_t budget = g_budgetSet ? g_budget : envBudget;
     if (!budget || g_liveBytes <= budget) return;
+    const uint64_t hard = TexHardBudget(budget);
     constexpr uint64_t kMinIdle = 30;
     const uint64_t now = CurrentFrame();
     // 1.3 MSC_VGX_HOUSEKEEP_BACKOFF (the Vita plan sets 1, code 0 = as 1.2): over the budget with every texture used in the last 30 frames, each frame walked the whole cache and sorted nothing to delete
@@ -1222,37 +1310,19 @@ void TexCacheEndFrame() {
                          static_cast<unsigned long>(empty), static_cast<unsigned long>(skipped), backoff ? 1 : 0, static_cast<unsigned long>(g_evicted));
         }
     }
-    if (now < nextScan) { ++skipped; ++g_overBudgetFrames; return; }
+    if (now < nextScan && !(hard && g_liveBytes > hard)) { ++skipped; ++g_overBudgetFrames; return; }
     ++scans;
-    struct Cand {
-        uint64_t lastUsed;
-        uint32_t texId;
-        Key key;
-    };
-    static std::vector<Cand> cand;
-    cand.clear();
-    for (const auto& kv : g_cache)
-        if (kv.second.texId && !kv.second.pinned && kv.second.lastUsed + kMinIdle < now) cand.push_back(Cand{kv.second.lastUsed, kv.second.texId, kv.first});
-    // Oldest first; the texture id breaks ties so that the order (and with it the
-    // command stream) does not depend on the hash map's iteration order.
-    std::sort(cand.begin(), cand.end(), [](const Cand& a, const Cand& b) { return a.lastUsed != b.lastUsed ? a.lastUsed < b.lastUsed : a.texId < b.texId; });
-    if (cand.empty()) { ++empty; if (backoff) nextScan = now + kTrimRest; }
-    CmdBuf& buf = Pending();
-    for (const Cand& c : cand) {
-        if (g_liveBytes <= budget) break;
-        auto it = g_cache.find(c.key);
-        const uint32_t bytes = it->second.bytes;
-        buf.cmds.push_back(Cmd{CMD_TEX_FREE, c.texId});
-        stats::TexLive(-1, -static_cast<int64_t>(bytes));
-        g_liveBytes -= bytes;
-        if (it->second.hd) g_hdLive -= bytes;
-        ++g_evicted;
-        g_evictedBytes += bytes;
-        ++stats::Cur().texEvicted;
-        stats::Cur().texEvictBytes += bytes;
-        g_cache.erase(it);
-        CacheFrontClear();
-        ++g_cacheEraseGen;
+    if (TexEvictIdle(budget, kMinIdle, now) == 0) { ++empty; if (backoff) nextScan = now + kTrimRest; }
+    if (hard && g_liveBytes > hard) {
+        const uint64_t heldBefore = g_liveBytes;
+        const size_t nHard = TexEvictIdle(hard, 3, now);
+        g_hardEvicted += nHard;
+        ++g_hardFrames;
+        if (!g_texHardLogged) {
+            g_texHardLogged = true;
+            std::fprintf(stderr, "[texbudget] over hard cap (%.1f MiB live, budget %.0f MiB, hard cap %.0f MiB; MSC_VGX_TEXBUDGET_HARD): evicted %zu textures idle >3 frames (%.1f MiB live after)\n",
+                         heldBefore / 1048576.0, budget / 1048576.0, hard / 1048576.0, nHard, g_liveBytes / 1048576.0);
+        }
     }
     if (g_liveBytes > budget) ++g_overBudgetFrames;
 }
@@ -1281,6 +1351,8 @@ void TexCacheReport(FILE* f) {
     if (g_dxt5Uploads || g_cmpraKept) std::fprintf(f, "texture uploads: %llu CMPR as DXT5 (%.1f MB, MSC_VGX_CMPRA; largest middle-colour error %u of 255), %llu left decoded (MSC_VGX_CMPRA=2, over MSC_VGX_CMPRA_TOL)\n", static_cast<unsigned long long>(g_dxt5Uploads), g_dxt5Bytes / 1048576.0, g_cmpraWorst, static_cast<unsigned long long>(g_cmpraKept));
     if (g_t16Small) std::fprintf(f, "texture uploads: %llu under MSC_VGX_TEX16_MIN texels kept at 32 bits\n", static_cast<unsigned long long>(g_t16Small));
     if (g_t16Uploads) std::fprintf(f, "texture uploads: %llu in 16 bits (%.1f MB, MSC_VGX_TEX16)\n", static_cast<unsigned long long>(g_t16Uploads), g_t16Bytes / 1048576.0);
+    if (g_greyUploads || g_greyMismatch) std::fprintf(f, "texture uploads: %llu greyscale RGBA8 as LA88 (%.1f MB saved, %llu verify mismatches, MSC_VGX_GREY_LA88)\n",
+                                                      static_cast<unsigned long long>(g_greyUploads), g_greyBytesSaved / 1048576.0, static_cast<unsigned long long>(g_greyMismatch));
     {
         static const char* const kFmt[16] = {"I4", "I8", "IA4", "IA8", "RGB565", "RGB5A3", "RGBA8", "?7", "C4", "C8", "C14X2", "?B", "?C", "?D", "CMPR", "?F"};
         for (int i = 0; i < 16; ++i)
@@ -1293,10 +1365,13 @@ void TexCacheReport(FILE* f) {
     if (g_tm2Checked) std::fprintf(f, "texture binding memo verify: %llu hits checked against the full path, %llu MISMATCHING\n", static_cast<unsigned long long>(g_tm2Checked), static_cast<unsigned long long>(g_tm2Bad));
     if (g_texMemoCalls) std::fprintf(f, "texture memo: %llu of %llu resolutions repeated a bind of the same frame (GXD_TEXMEMO)\n", static_cast<unsigned long long>(g_texMemoHits), static_cast<unsigned long long>(g_texMemoCalls));
     const uint64_t budget = g_budgetSet ? g_budget : (static_cast<uint64_t>(EnvInt("MSC_VGX_TEXBUDGET", 0)) << 20);
-    if (budget)
+    if (budget) {
         std::fprintf(f, "texture budget %.0f MB: %llu textures freed (%.1f MB), %llu frames ended over budget (working set larger than the budget)\n",
                      budget / 1048576.0, static_cast<unsigned long long>(g_evicted), g_evictedBytes / 1048576.0,
                      static_cast<unsigned long long>(g_overBudgetFrames));
+        std::fprintf(f, "texture budget hard cap %.0f MB: %llu frames over cap, %llu textures freed (idle >3 frames)\n",
+                     TexHardBudget(budget) / 1048576.0, static_cast<unsigned long long>(g_hardFrames), static_cast<unsigned long long>(g_hardEvicted));
+    }
 }
 
 bool IsBallFinTexId(unsigned int id) {

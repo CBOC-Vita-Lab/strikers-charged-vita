@@ -98,11 +98,24 @@ const uint8_t kRuleNoMega = 2;    // MSC_RULE_NOMEGA (No Mega Strikes)
 }  // namespace
 
 extern "C" int NpRankedBusy(void) __attribute__((weak));   // np_dwc_match.cpp: ranked & quick matches always play standard Mega Strikes (Fielder.cpp)
+extern "C" int NpGameOnlineRankedMatch(void) __attribute__((weak));   // Fielder.cpp: the game's own "online ranked match" flag (absent in the net tests)
+
+// GAME-5: the ONE "No Mega Strikes" predicate. The rule bit below (fingerprint + frame header) and the match itself (Fielder.cpp
+// NpNoMegaStrikes, which only adds the single-player Strikers 101 / challenge exceptions) both call this, so the link can never promise
+// one rule while the game plays the other. Ranked / quick play is standard Mega Strikes by either signal: the matchmaker is busy (2.0.2+
+// behaviour of the rule bit) or the game marked the match ranked (Fielder.cpp's old test). Not chosen (the default) -> 0 at once, so the
+// default rule byte, the fingerprint 435ab3e9 and the LAN No-Mega fingerprint 415ab0c3 are unchanged.
+extern "C" int NpNoMegaRuleActive(void) {
+    if (!NpRuleNoMegaChosen()) return 0;
+    if (NpRankedBusy && NpRankedBusy()) return 0;
+    if (NpGameOnlineRankedMatch && NpGameOnlineRankedMatch()) return 0;
+    return 1;
+}
 
 extern "C" uint8_t NpLanRules() {
     uint8_t rules = 0;
     if (NpGameFix(NP_FIX_NK_BUG)) rules |= kRuleNkFix;
-    if (NpRuleNoMegaChosen() && !(NpRankedBusy && NpRankedBusy())) rules |= kRuleNoMega;
+    if (NpNoMegaRuleActive()) rules |= kRuleNoMega;
     return rules;
 }
 

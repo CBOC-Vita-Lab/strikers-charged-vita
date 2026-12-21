@@ -19,6 +19,10 @@
 typedef struct framebuffer { int unused; } framebuffer;
 static framebuffer *active_write_fb;
 static int cur_msaa;
+uint32_t vgl_tex_unit_dirty = ~0u;
+uint32_t vgl_tex_unit_stale = ~0u;
+void *vgl_direct_tex_prog = NULL;
+uint8_t vgl_direct_tex_prev_ident = 0;
 static unsigned int notifications[65];
 static SceGxmNotification query_fence = { &notifications[0], 0 };
 static unsigned checks, failures, submissions, gpu_completed, notification_waits;

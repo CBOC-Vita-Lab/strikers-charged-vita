@@ -18,7 +18,7 @@ export class GameServer extends DurableObject {
 
   async fetch(request) {
     const resp = await this.app.handle(request);
-    if ((await this.ctx.storage.getAlarm()) === null) {
+    if (this.app.needsAlarm() && (await this.ctx.storage.getAlarm()) === null) {
       await this.ctx.storage.setAlarm(Date.now() + SWEEP_MS);
       this.app.budget.rows(Date.now(), 1); // setAlarm() writes a row
     }

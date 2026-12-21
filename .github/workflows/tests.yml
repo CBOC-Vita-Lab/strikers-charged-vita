@@ -14,10 +14,16 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y gcc-multilib g++-multilib clang libclang-rt-18-dev
           python3 -m pip install --quiet pytest
-      - name: Release, installer-helper and setup tests
+      - name: Release, installer-helper, console-kit and setup tests
+        # tests/test_console_kit.py imports and runs tools/console-1.2/test_kit.py, so it is not listed twice.
         run: |
-          python3 -m unittest discover -s tests -v
-          python3 -m pytest tests/test_tools15.py -v
+          python3 -m pytest -q tests
+      - name: Smooth 60 resolution floors and mutants (host)
+        run: bash renderer/tests/run_floors_test.sh
+      - name: Game-heap TLSF allocator unit and fuzz tests (host32)
+        run: bash native/tools/heapguard/run_tlsf_unit_test.sh
+      - name: Game-heap guard tests (host32)
+        run: bash native/tools/heapguard/run_heapguard_test.sh
       - name: Impostor capture lifecycle regression (host32)
         run: bash native/tools/crowd/run_capture_lifecycle_test.sh "$RUNNER_TEMP/capture-lifecycle"
       - name: GPU timing sample validity regression (host contract)
@@ -76,3 +82,19 @@ jobs:
         run: CXX=clang++ python3 native/platform/vita/tests/run_settings_prune_tests.py
       - name: Start check for Picture and Language changes (state machine over a fake card, with mutants)
         run: CXX=clang++ python3 native/platform/vita/tests/run_change_guard_tests.py
+      - name: Kubridge runtime guard (stub inspection, 16-state matrix, thread safety)
+        run: CXX=clang++ python3 native/platform/vita/tests/run_kubridge_guard_tests.py
+  server:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: server/package-lock.json
+      - name: Install and run online server tests (Vitest)
+        working-directory: server
+        run: |
+          npm ci
+          npx vitest run

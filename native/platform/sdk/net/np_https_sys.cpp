@@ -166,7 +166,7 @@ static bool EnsureNet() {
     bool ok = __atomic_load_n(&g_netUp, __ATOMIC_RELAXED);
     if (!ok) {
         ok = true;
-        if (sceSysmoduleIsLoaded(SCE_SYSMODULE_NET) != SCE_SYSMODULE_LOADED && sceSysmoduleLoadModule(SCE_SYSMODULE_NET) < 0) ok = false;
+        if (sceSysmoduleIsLoaded(SCE_SYSMODULE_NET) != SCE_SYSMODULE_LOADED && sceSysmoduleLoadModule(SCE_SYSMODULE_NET) < 0 && sceSysmoduleIsLoaded(SCE_SYSMODULE_NET) != SCE_SYSMODULE_LOADED) ok = false;
         if (ok) {
             static const int kPool = 1024 * 1024;   // if the LAN code got there first (256 KiB) sceNetInit answers EBUSY and its pool is used; we free only a pool we made
             void* pool = malloc(kPool);
@@ -196,10 +196,24 @@ bool NetworkUp() {
     return sceNetCtlInetGetState(&state) >= 0 && state == SCE_NETCTL_STATE_CONNECTED;
 }
 
-static volatile int g_resolverId = -1;
+static SpinLock g_resolverLock;
+static int g_resolverId = -1;
+static int g_resolverAbortUsers = 0;
+static bool g_resolverDestroying = false;
 void ResolveAbort() {
-    const int rid = g_resolverId;
-    if (rid >= 0) sceNetResolverAbort(rid, 0);
+    int rid = -1;
+    g_resolverLock.lock();
+    if (g_resolverId >= 0 && !g_resolverDestroying) {
+        rid = g_resolverId;
+        ++g_resolverAbortUsers;
+    }
+    g_resolverLock.unlock();
+    if (rid >= 0) {
+        sceNetResolverAbort(rid, 0);
+        g_resolverLock.lock();
+        --g_resolverAbortUsers;
+        g_resolverLock.unlock();
+    }
 }
 
 int Resolve(const char* host, uint32_t* ip, uint32_t timeout_ms, const volatile int* cancel, int* sys) {
@@ -207,12 +221,30 @@ int Resolve(const char* host, uint32_t* ip, uint32_t timeout_ms, const volatile 
     if (*cancel) return NET_CANCELLED;
     const int rid = sceNetResolverCreate("np_https", nullptr, 0);
     if (rid < 0) { *sys = rid; return NET_FAIL; }
+    g_resolverLock.lock();
+    if (*cancel) {
+        g_resolverLock.unlock();
+        sceNetResolverDestroy(rid);
+        return NET_CANCELLED;
+    }
     g_resolverId = rid;
+    g_resolverDestroying = false;
+    g_resolverLock.unlock();
     SceNetInAddr addr;
     memset(&addr, 0, sizeof addr);
-    // microseconds; one retry of the name servers
-    const int rc = sceNetResolverStartNtoa(rid, host, &addr, (int)(timeout_ms * 1000u), 1, 0);
+    // NET-7: stay within timeout_ms (avoid clamping short budgets up to 1000 ms x 2 tries = 2000 ms)
+    const int retries = timeout_ms >= 2000u ? 1 : 0;
+    uint32_t per_try_ms = retries ? (timeout_ms / 2u) : (timeout_ms < 250u ? 250u : timeout_ms);
+    const int rc = sceNetResolverStartNtoa(rid, host, &addr, (int)(per_try_ms * 1000u), retries, 0);
+    g_resolverLock.lock();
     g_resolverId = -1;
+    g_resolverDestroying = true;
+    while (g_resolverAbortUsers > 0) {
+        g_resolverLock.unlock();
+        sceKernelDelayThread(50);
+        g_resolverLock.lock();
+    }
+    g_resolverLock.unlock();
     sceNetResolverDestroy(rid);
     if (*cancel) return NET_CANCELLED;
     if (rc < 0) {
@@ -255,6 +287,7 @@ int SockWait(Sock* s, bool for_write, uint32_t ms) {
         if (sceNetEpollControl(s->ep, SCE_NET_EPOLL_CTL_ADD, s->fd, &ev) < 0) {
             sceNetEpollDestroy(s->ep);
             s->ep = -1;
+            __atomic_sub_fetch(&g_epollLive, 1, __ATOMIC_RELAXED);
             return -1;
         }
     }
@@ -279,6 +312,10 @@ int SockConnect(Sock* s, uint32_t ip, uint16_t port, uint32_t timeout_ms, const 
     }
     if (const int rc = sceNetSetsockopt(s->fd, SCE_NET_IPPROTO_TCP, SCE_NET_TCP_NODELAY, &one, sizeof one); rc < 0)
         nph::Log("TCP_NODELAY refused 0x%08x", (unsigned)rc);
+    {
+        int rcv = 65536;
+        sceNetSetsockopt(s->fd, SCE_NET_SOL_SOCKET, SCE_NET_SO_RCVBUF, &rcv, sizeof rcv);
+    }
     SceNetSockaddrIn sa;
     memset(&sa, 0, sizeof sa);
     sa.sin_len = sizeof sa;

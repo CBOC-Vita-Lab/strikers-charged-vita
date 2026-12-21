@@ -1,7 +1,9 @@
 // The public web leaderboard: GET /v1/public/leaderboard and the /leaderboard page.
 import { describe, it, expect } from 'vitest';
-import { makeServer, signUp, makeBlob } from '../helpers.js';
+import { makeServer, signUp, makeBlob, startMatch } from '../helpers.js';
+import { season } from '../../src/core/calendar.js';
 import { edgeCheck } from '../../src/core/edge.js';
+import { recordOf } from '../../src/core/publicboard.js';
 import { PAGE_JS, PAGE_BODY, PAGE_CSS, pageHtml } from '../../src/core/leaderboard_page.js';
 
 const URL_ = '/v1/public/leaderboard';
@@ -12,6 +14,9 @@ async function seed(s, rows, { category = 0 } = {}) {
   const out = [];
   for (const r of rows) {
     const p = await signUp(s, r.name);
+    if (r.wins || r.losses) {
+      s.store.sql.exec('UPDATE profiles SET wins = ?, losses = ? WHERE pid = ?', r.wins ?? 0, r.losses ?? 0, p.pid);
+    }
     s.store.sql.exec(
       'INSERT INTO scores (category, pid, region, score, data_b64, updated_ms) VALUES (?,?,?,?,?,?)',
       r.category ?? category, p.pid, r.region ?? 2, r.score, makeBlob(p.name, { wins: r.wins ?? 0, losses: r.losses ?? 0, endian: r.endian }),
@@ -109,16 +114,44 @@ describe('GET /v1/public/leaderboard: shape and privacy', () => {
     expect((await get(s, '?board=daily')).data.rows.map((r) => r.name)).toEqual(['Today']);
   });
 
-  it('reads the record from the stored blob in either byte order; an unreadable blob shows 0 - 0', async () => {
-    const s = makeServer({ RANK_REQUIRE_HMAC: '0', RANK_CHECK_NAME: '0' });
-    await seed(s, [
-      { name: 'LittleEnd', score: 30, wins: 12, losses: 4, endian: 'le' },
-      { name: 'BigEnd', score: 20, wins: 7, losses: 9, endian: 'be' },
-    ]);
-    const odd = await signUp(s, 'Odd');
-    s.store.sql.exec('INSERT INTO scores VALUES (0, ?, 2, 10, ?, ?)', odd.pid, Buffer.alloc(40, 9).toString('base64'), s.clock.now - 5);
-    const r = await get(s);
-    expect(r.data.rows.map((x) => [x.name, x.wins, x.losses])).toEqual([['LittleEnd', 12, 4], ['BigEnd', 7, 9], ['Odd', 0, 0]]);
+  it('recordOf parses blobs in either byte order; an unreadable blob shows 0 - 0', () => {
+    expect(recordOf(makeBlob('LittleEnd', { wins: 12, losses: 4, endian: 'le' }))).toEqual({ wins: 12, losses: 4 });
+    expect(recordOf(makeBlob('BigEnd', { wins: 7, losses: 9, endian: 'be' }))).toEqual({ wins: 7, losses: 9 });
+    expect(recordOf(Buffer.alloc(40, 9).toString('base64'))).toEqual({ wins: 0, losses: 0 });
+  });
+
+  it('SRV-6: forged wins=9999 in uploaded blob does NOT show on public season/daily boards while rank blob stays byte-identical', async () => {
+    const s = makeServer();
+    const a = await signUp(s, 'Forger1');
+    const b = await signUp(s, 'Honest2');
+    await s.call('POST', '/v1/ranked/queue', undefined, a.token);
+    const q = (await s.call('POST', '/v1/ranked/queue', undefined, b.token)).data;
+    await startMatch(s, a, b, q.roomCode);
+    const body = { result: 0, score0: 3, score1: 1, checksum: 'deadbeefcafe0001' };
+    await s.call('POST', `/v1/matches/${q.room.matchId}/result`, body, a.token);
+    expect((await s.call('POST', `/v1/matches/${q.room.matchId}/result`, body, b.token)).data.status).toBe('verified');
+    // Upload a valid-HMAC blob claiming wins=9999, losses=0 for both season (0) and daily (1)
+    const forgedBlob = makeBlob('Forger1', { wins: 9999, losses: 0 });
+    expect((await s.call('POST', '/v1/rank/put', { category: 0, region: 2, score: 13, data: forgedBlob }, a.token)).status).toBe(200);
+    expect((await s.call('POST', '/v1/rank/put', { category: 1, region: 2, score: 13, data: forgedBlob }, a.token)).status).toBe(200);
+    // Public season and daily boards must show authoritative profiles.wins=1, losses=0 (NOT 9999!)
+    const sea = (await get(s, '?board=season')).data.rows;
+    const day = (await get(s, '?board=daily')).data.rows;
+    expect(sea).toHaveLength(1);
+    expect(sea[0]).toMatchObject({ name: 'Forger1', wins: 1, losses: 0, points: 13 });
+    expect(day).toHaveLength(1);
+    expect(day[0]).toMatchObject({ name: 'Forger1', wins: 1, losses: 0, points: 13 });
+    // After the season rolls over and archives, board=archive also shows authoritative profiles.wins=1, losses=0 (NOT 9999!)
+    const cur = season(s.clock.now);
+    s.clock.now = cur.endMs + 1000;
+    s.app.sweep();
+    const arch = (await get(s, `?board=archive&season=${cur.startMs}`)).data.rows;
+    expect(arch).toHaveLength(1);
+    expect(arch[0]).toMatchObject({ name: 'Forger1', wins: 1, losses: 0, points: 13 });
+    // In-game /v1/rank/get still returns the byte-identical stored blob
+    s.clock.now = cur.startMs + 60_000;
+    const ingame = (await s.call('POST', '/v1/rank/get', { mode: 1, category: 0, region: 2, sort: 1, since: 0, limit: 5 }, a.token)).data.rows;
+    expect(ingame[0].data).toBe(forgedBlob);
   });
 
   it('an empty board is an empty list, not an error', async () => {
@@ -391,5 +424,75 @@ describe('names are escaped: the page script only ever sets text', () => {
 
   it('the source never uses an HTML-parsing API', () => {
     expect(PAGE_JS).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function|setTimeout\(\s*['"]/);
+  });
+
+  it('SRV-4: refreshes every 5 minutes, skips while hidden, and pauses after 30 minutes idle until clicked', async () => {
+    const { doc, byId } = makeDom();
+    const win = { location: { hash: '' }, history: { replaceState() {} }, addEventListener() {} };
+    let fetches = 0;
+    const intervals = [];
+    const realNow = Date.now;
+    let fakeNow = realNow();
+    Date.now = () => fakeNow;
+    try {
+      const fetchFn = async () => {
+        fetches++;
+        return { ok: true, status: 200, json: async () => ({ board: 'season', season: { endMs: fakeNow + 3600_000 }, rows: [] }) };
+      };
+      // eslint-disable-next-line no-new-func
+      new Function('document', 'window', 'location', 'history', 'fetch', 'setInterval', PAGE_JS)(
+        doc, win, win.location, win.history, fetchFn, (fn, ms) => { intervals.push({ fn, ms }); return intervals.length; },
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      expect(fetches).toBe(1);
+      const refresh = intervals.find((x) => x.ms === 300000);
+      expect(refresh).toBeTruthy();
+      // Hidden: skipped
+      doc.hidden = true;
+      fakeNow += 300000;
+      refresh.fn();
+      expect(fetches).toBe(1);
+      // Visible and active (< 30 min): refreshes
+      doc.hidden = false;
+      refresh.fn();
+      expect(fetches).toBe(2);
+      // Idle past 30 min: pauses and does NOT fetch
+      fakeNow += 1800000;
+      refresh.fn();
+      expect(fetches).toBe(2);
+      expect(byId.time.textContent).toContain('PAUSED');
+      // Clicking resumes and refreshes
+      for (const fn of (doc.listeners.click || [])) fn();
+      expect(fetches).toBe(3);
+      expect(byId.time.textContent).not.toContain('PAUSED');
+    } finally {
+      Date.now = realNow;
+    }
+  });
+
+  it('clock() keeps season remaining time when switching to alltime (#alltime) before its fetch finishes', async () => {
+    const { doc, byId } = makeDom();
+    const win = { location: { hash: '' }, history: { replaceState() {} }, addEventListener() {} };
+    let resolveAlltime;
+    const fetchFn = (url) => {
+      if (url.includes('board=alltime')) {
+        return new Promise((r) => { resolveAlltime = r; });
+      }
+      return Promise.resolve({
+        ok: true, status: 200,
+        json: async () => ({ board: 'season', season: { endMs: Date.now() + (3 * 3600 + 15 * 60 + 30) * 1000 }, rows: [] }),
+      });
+    };
+    // eslint-disable-next-line no-new-func
+    new Function('document', 'window', 'location', 'history', 'fetch', 'setInterval', PAGE_JS)(doc, win, win.location, win.history, fetchFn, () => 0);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(byId.time.textContent).toMatch(/^SEASON TIME REMAINING: 0 D, 3 H, 15 M$/);
+    // Click next twice to move from tab 0 (season) -> tab 1 (daily) -> tab 2 (alltime)
+    byId.next.listeners.click[0]();
+    byId.next.listeners.click[0]();
+    // Even while cache[2] is still null (fetch pending), clock() falls back to cache[0] instead of cache[-1]
+    expect(byId.time.textContent).toMatch(/^SEASON TIME REMAINING: 0 D, 3 H, 15 M$/);
+    resolveAlltime({ ok: true, status: 200, json: async () => ({ board: 'alltime', season: { endMs: Date.now() + 3600_000 }, rows: [] }) });
+    await new Promise((r) => setTimeout(r, 20));
   });
 });

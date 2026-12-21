@@ -105,6 +105,85 @@ describe('the queue pairs the same build only', () => {
     const ids = s.store.sql.exec('SELECT id FROM _migrations ORDER BY id').toArray().map((r) => r.id);
     expect(ids).toContain(1004);                           // later steps (1005, 1006) may follow it
   });
+
+  it('415ab0c3 (2.0/2.0.1 No-Mega ON) and 435ab3e9 (standard 2.0-2.2) NEVER pair and show as otherBuild, while 435ab3e9 across 2.0-2.2 pairs normally', async () => {
+    const s = makeServer();
+    const oldNoMega1 = await signUp(s, 'OldNoMega');
+    const oldNoMega2 = await signUp(s, 'OldNoMg2');
+    const std20 = await signUp(s, 'Std200');
+    const std22 = await signUp(s, 'Std220');
+    const quickOld = await signUp(s, 'OldQuick1');
+    const quickStd = await signUp(s, 'NewQuick2');
+
+    // Legacy 2.0/2.0.1 No-Mega ON client queues Ranked with 415ab0c3 -> stored verbatim (lowercase), never rewritten
+    const qa = await queue(s, oldNoMega1, '415ab0c3');
+    expect(qa.status).toBe(200);
+    expect(qa.data.status).toBe('queued');
+    expect(s.store.sql.exec('SELECT build FROM queue WHERE pid = ?', oldNoMega1.pid).toArray()[0].build).toBe('415ab0c3');
+
+    // /v1/info from 435ab3e9 sees 415ab0c3 as otherBuild=1 (searchingRanked=0), while 415ab0c3 sees searchingRanked=1, otherBuild=0
+    const infoStd = (await s.call('GET', '/v1/info', undefined, undefined, { 'x-msc-build': '435ab3e9' })).data.live;
+    const infoOld = (await s.call('GET', '/v1/info', undefined, undefined, { 'x-msc-build': '415ab0c3' })).data.live;
+    expect(infoStd).toMatchObject({ searchingRanked: 0, searchingQuick: 0, otherBuild: 1 });
+    expect(infoOld).toMatchObject({ searchingRanked: 1, searchingQuick: 0, otherBuild: 0 });
+
+    // Standard 2.0 console (435ab3e9) joins Ranked -> must NOT pair with 415ab0c3 and sees otherBuild=1
+    s.advance(1000);
+    const qb = await s.call('POST', '/v1/ranked/queue', undefined, std20.token, { 'x-msc-app': '2.0.0', 'x-msc-build': '435ab3e9' });
+    expect(qb.status).toBe(200);
+    expect(qb.data.status).toBe('queued');
+    expect(qb.data.live).toMatchObject({ searchingRanked: 1, searchingQuick: 0, otherBuild: 1 });
+
+    // Standard 2.2 console (435ab3e9) joins Ranked -> pairs immediately with Standard 2.0 (435ab3e9), NOT with 415ab0c3
+    s.advance(1000);
+    const qc = await s.call('POST', '/v1/ranked/queue', undefined, std22.token, { 'x-msc-app': '2.2.0', 'x-msc-build': '435AB3E9' });
+    expect(qc.status).toBe(200);
+    expect(qc.data.status).toBe('matched');
+    expect((await poll(s, std20)).data.status).toBe('matched');
+    expect((await poll(s, oldNoMega1)).data.status).toBe('queued');
+
+    // Two 415ab0c3 consoles still pair with each other normally
+    s.advance(1000);
+    expect((await queue(s, oldNoMega2, '415ab0c3')).data.status).toBe('matched');
+
+    // Quick Play: 415ab0c3 and 435ab3e9 do NOT pair, and 405aaf30 / 425ab256 do NOT pair
+    expect((await queue(s, quickOld, '415ab0c3', { mode: 'quick' })).data.status).toBe('queued');
+    s.advance(1000);
+    expect((await queue(s, quickStd, '435ab3e9', { mode: 'quick' })).data.status).toBe('queued');
+
+    const nkOld = await signUp(s, 'NkOld1');
+    const nkStd = await signUp(s, 'NkNew2');
+    expect((await queue(s, nkOld, '405aaf30', { mode: 'quick' })).data.status).toBe('queued');
+    s.advance(1000);
+    expect((await queue(s, nkStd, '425ab256', { mode: 'quick' })).data.status).toBe('queued');
+  });
+
+  it('raw pre-existing 415ab0c3 / 405aaf30 DB queue rows do NOT pair with 435ab3e9 / 425ab256', async () => {
+    const s = makeServer();
+    const a = await signUp(s, 'RawOld1');
+    const b = await signUp(s, 'RawNew2');
+    const c = await signUp(s, 'RawNk1');
+    const d = await signUp(s, 'RawNk2');
+    s.store.sql.exec(
+      `INSERT INTO queue (pid, region, rating, enqueued_ms, last_poll_ms, status, ticket_id, ticket_hash, mode, build)
+       VALUES (?, 2, 1000, ?, ?, 'queued', 'rawtick01', 'rawhash01', 'ranked', '415ab0c3')`,
+      a.pid, s.clock.now, s.clock.now,
+    );
+    s.advance(1000);
+    const qb = await queue(s, b, '435ab3e9');
+    expect(qb.status).toBe(200);
+    expect(qb.data.status).toBe('queued');
+    expect(qb.data.live).toMatchObject({ searchingRanked: 1, otherBuild: 1 });
+    s.store.sql.exec(
+      `INSERT INTO queue (pid, region, rating, enqueued_ms, last_poll_ms, status, ticket_id, ticket_hash, mode, build)
+       VALUES (?, 2, 1000, ?, ?, 'queued', 'rawtick02', 'rawhash02', 'quick', '405AAF30')`,
+      c.pid, s.clock.now, s.clock.now,
+    );
+    s.advance(1000);
+    const qd = await queue(s, d, '425ab256', { mode: 'quick' });
+    expect(qd.status).toBe(200);
+    expect(qd.data.status).toBe('queued');
+  });
 });
 
 // The code that is live (r22b): after this deploy a rollback runs it on a database that has migration 1004. Its queue INSERT names no `build`, so the column's

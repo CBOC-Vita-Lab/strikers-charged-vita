@@ -1,5 +1,6 @@
 // Guest RAM classification and write generations (see vgx_guestmem.cpp).
 #pragma once
+#include <atomic>
 #include <cstdint>
 
 namespace vgx {
@@ -22,6 +23,23 @@ uint64_t GuestWatchEpoch();
 // buckets' counters: an entry whose generations were read and found unchanged while the sum was S is still valid while the sum is S (a write to one of its pages bumps one of its buckets).
 uint64_t WatchRangeMask(const void* p, uint32_t n);
 uint64_t GuestWatchSum(uint64_t mask);
+// v2.2 (Galaxy GXV_GEN_RELAX, MSC_VGX_GEN_RELAX, default 1): on front-end cache hit checks (DL cache and texture cache), read the write epoch
+// and watch stamps with relaxed loads (eliminating Cortex-A9 dmb ish barriers on hits that never read guest bytes) and emit ONE acquire fence
+// (GuestFenceAfterEpoch()) only when an epoch/watch miss proceeds to read page generations or guest memory bytes. MSC_VGX_GEN_RELAX=0 restores acquire loads.
+uint64_t GuestWriteEpochRelaxed();
+uint64_t GuestWatchEpochRelaxed();
+uint64_t GuestWatchSumRelaxed(uint64_t mask);
+int GenRelaxInit();
+extern std::atomic<int32_t> g_genRelax;
+inline bool GenRelax() {
+    int32_t v = g_genRelax.load(std::memory_order_relaxed);
+    if (__builtin_expect(v < 0, 0)) v = GenRelaxInit();
+    return v != 0;
+}
+inline uint64_t GuestWriteEpochFe() { return GenRelax() ? GuestWriteEpochRelaxed() : GuestWriteEpoch(); }
+inline uint64_t GuestWatchEpochFe() { return GenRelax() ? GuestWatchEpochRelaxed() : GuestWatchEpoch(); }
+inline uint64_t GuestWatchSumFe(uint64_t mask) { return GenRelax() ? GuestWatchSumRelaxed(mask) : GuestWatchSum(mask); }
+inline void GuestFenceAfterEpoch() { if (GenRelax()) std::atomic_thread_fence(std::memory_order_acquire); }
 // Did any write notified between epochs [from, to) overlap one of the ranges?
 // True when it cannot tell (too many writes in between, or the log entry was
 // overwritten meanwhile), so a caller can always treat true as "raced".

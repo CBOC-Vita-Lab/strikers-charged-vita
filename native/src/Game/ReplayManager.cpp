@@ -634,11 +634,19 @@ extern "C" void NpBlendEarly()
 // the join and its check are in RenderSnapshot::Blend. Only where RenderSnapshotAt's own steps before the blend are no-ops: gameplay, no PiP, no blend step, no smooth mutant.
 bool NpBlendAsyncBegin(RenderSnapshot& d, const float* f, RenderSnapshot& lhs, RenderSnapshot& rhs);
 extern "C" int NpBlendAsyncOn();
+extern "C" int NpLaneOnCore3(void) __attribute__((weak));
 extern "C" void NpBlendAsyncCount(int notKicked);
 extern "C" void NpBlendAsyncKick(int pip)
 {
     if (!NpBlendAsyncOn())
     {
+        return;
+    }
+    // CPU-3: on stock 3-core Vitas or during online/LAN Core 3 retreat, the helper lane sits on Core 2 below the front end;
+    // skip async blend so RenderSnapshot::Blend uses the fast parallel job pool instead of serializing on Core 0.
+    if (&NpLaneOnCore3 != 0 && !NpLaneOnCore3())
+    {
+        NpBlendAsyncCount(1);
         return;
     }
     ReplayManager* r = ReplayManager::Instance();

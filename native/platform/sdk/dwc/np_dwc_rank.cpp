@@ -145,6 +145,8 @@ int ValidateRows(const GetRequest& req, const GetReply& reply, int32_t ownPid, n
 
 }  // namespace
 
+extern "C" void NpFriendsPreemptHeld(void) __attribute__((weak));
+
 extern "C" DWCRnkError DWC_RnkInitialize(const char* initdata, const DWCUserData* userdata) {
     pthread_mutex_lock(&g_lock);
     DWCRnkError result = DWC_RNK_SUCCESS;
@@ -190,7 +192,7 @@ extern "C" DWCRnkError DWC_RnkPutScoreAsync(u32 category, DWCRnkRegion region, s
         if (!RulesAllowRanked()) {
             // A game that plays differently from retail must not post scores. The refusal shows when the game asks how the put went.
             RANK_LOG("ranking: scores are not submitted while the NK-bug fix (MSC_GAME_FIXES) is on\n");
-            SetStatusMessage("Scores are not sent while the NK-bug fix of MSC_GAME_FIXES is on.");
+            SetStatusMessage("Scores are not sent while GAME FIXES is set to ALL. Set it to DRAWING ONLY.");
             g_rank.request = 0;
             g_rank.queueId = 0;
             g_rank.refused = true;
@@ -219,6 +221,7 @@ extern "C" DWCRnkError DWC_RnkPutScoreAsync(u32 category, DWCRnkRegion region, s
             pthread_mutex_unlock(&g_lock);
             return result;
         }
+        if (NpFriendsPreemptHeld) NpFriendsPreemptHeld();
         const uint32_t id = GetApi()->BeginPutScore(request);
         if (!id) { result = DWC_RNK_ERROR_PUT_NOMEMORY; if (queueId) NpOnline::QueueFinished(queueId, Fail::Transport); }
         else {
@@ -286,6 +289,7 @@ extern "C" DWCRnkError DWC_RnkGetScoreAsync(DWCRnkGetMode mode, u32 category, DW
         }
     }
     if (result == DWC_RNK_SUCCESS) {
+        if (NpFriendsPreemptHeld) NpFriendsPreemptHeld();
         const uint32_t id = GetApi()->BeginGetScores(request);
         if (!id) result = DWC_RNK_ERROR_GET_NOMEMORY;
         else {

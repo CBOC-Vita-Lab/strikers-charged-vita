@@ -205,6 +205,8 @@ private:
     uint64_t lastPublishAt_;
     Phase stagePhase_;
     uint64_t stageAt_, rebuildDeadline_, nextStats_;
+    uint64_t reopenAt_;
+    uint32_t reopenDelayMs_;
     uint32_t roomVersion_;
     SigCandidates mine_;
     uint64_t startedAt_, lastTick_, nextSignalPoll_;

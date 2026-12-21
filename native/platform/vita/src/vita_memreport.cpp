@@ -116,7 +116,8 @@ bool Enabled() {
         const char* e = std::getenv("MSC_VITA_MEMSTATS");
         g_logLarge = e && std::atoi(e) >= 2;
         g_table = e && std::atoi(e) >= 3;
-        g_enabled = (e && *e && std::atoi(e) == 0) ? 0 : 1;
+        if (e && *e) g_enabled = std::atoi(e) == 0 ? 0 : 1;
+        else g_enabled = NP_LOGGING ? 1 : 0;   // v2.2: avoid mspace spinlock + 32K hash table in quiet release builds unless opted in
     }
     return g_enabled == 1;
 }
@@ -244,7 +245,7 @@ struct ThreadRecord {
     uint32_t stackSize;
     SceUID tid;   // exit18: the stack is read only while this thread still owns it
 };
-constexpr int kMaxThreads = 16;
+constexpr int kMaxThreads = 32;
 ThreadRecord g_threads[kMaxThreads];
 std::atomic<int> g_threadCount{0};
 
@@ -375,13 +376,32 @@ void RegisterThread(const char* name) {
     const uintptr_t lo = reinterpret_cast<uintptr_t>(info.stack);
     const int count = g_threadCount.load(std::memory_order_acquire);
     for (int i = 0; i < count; ++i)
-        if (g_threads[i].stackLo == lo) return;   // registered already (a role pinned twice)
+        if (__atomic_load_n(&g_threads[i].stackLo, __ATOMIC_ACQUIRE) == lo) return;   // registered already (a role pinned twice)
     const int index = g_threadCount.fetch_add(1, std::memory_order_acq_rel);
     if (index >= kMaxThreads) { g_threadCount.store(kMaxThreads); return; }
+    // MEM-5: paint the unused portion of the calling thread's stack with 0xCCCCCCCC so StackUsed()
+    // reports true high-water marks on real Vita hardware (where kernel stack fill is non-zero).
+    // The live part of the stack is everything above the stack pointer (AAPCS has no red zone below it); 256 bytes more are left as margin.
+    uintptr_t sp = 0;
+#if defined(__arm__)
+    asm volatile("mov %0, sp" : "=r"(sp));
+#else
+    volatile uint32_t stackAnchor = 0;
+    sp = reinterpret_cast<uintptr_t>(&stackAnchor);
+#endif
+    const uintptr_t hi = lo + static_cast<uintptr_t>(info.stackSize);
+    const uintptr_t paintStart = (lo + 3u) & ~uintptr_t(3u);
+    if (sp > paintStart + 256u && sp <= hi) {
+        const uintptr_t paintEnd = (sp - 256u) & ~uintptr_t(3u);
+        for (volatile uint32_t* p = reinterpret_cast<volatile uint32_t*>(paintStart);
+             p < reinterpret_cast<volatile uint32_t*>(paintEnd); ++p) {
+            *p = 0xCCCCCCCCu;
+        }
+    }
     std::snprintf(g_threads[index].name, sizeof(g_threads[index].name), "%s", name ? name : "?");
     g_threads[index].stackSize = static_cast<uint32_t>(info.stackSize);
     g_threads[index].tid = sceKernelGetThreadId();
-    g_threads[index].stackLo = lo;   // last: a reader takes a record with a stack address as complete
+    __atomic_store_n(&g_threads[index].stackLo, lo, __ATOMIC_RELEASE);   // last: a reader takes a record with a stack address as complete
 }
 
 void Checkpoint(const char* when) {
@@ -471,21 +491,22 @@ void ReportNow(const char* why) {
     uint32_t stackTotal = 0;
     for (int i = 0; i < threads && i < kMaxThreads; ++i) {
         const ThreadRecord& t = g_threads[i];
-        if (!t.stackLo) continue;
+        const uintptr_t stackLo = __atomic_load_n(&g_threads[i].stackLo, __ATOMIC_ACQUIRE);
+        if (!stackLo) continue;
         stackTotal += t.stackSize;
         // exit18 (s37 crash dumps at the end of ab-dump / ab-vgl, data abort in this loop): a thread that has ended (job workers, helpers joined
         // before the end report) has its stack freed; reading it faults. Read only a stack its thread still owns.
         SceKernelThreadInfo info;
         std::memset(&info, 0, sizeof(info));
         info.size = sizeof(info);
-        const bool alive = sceKernelGetThreadInfo(t.tid, &info) >= 0 && reinterpret_cast<uintptr_t>(info.stack) == t.stackLo &&
+        const bool alive = sceKernelGetThreadInfo(t.tid, &info) >= 0 && reinterpret_cast<uintptr_t>(info.stack) == stackLo &&
                            (info.status & (SCE_THREAD_DORMANT | SCE_THREAD_DELETED | SCE_THREAD_DEAD)) == 0;
         if (!alive) {
-            std::fprintf(stderr, "[mem] thread \"%s\": stack %u KiB at 0x%08lX, ended (not read)\n", t.name, t.stackSize / 1024u, static_cast<unsigned long>(t.stackLo));
+            std::fprintf(stderr, "[mem] thread \"%s\": stack %u KiB at 0x%08lX, ended (not read)\n", t.name, t.stackSize / 1024u, static_cast<unsigned long>(stackLo));
             continue;
         }
         std::fprintf(stderr, "[mem] thread \"%s\": stack %u KiB at 0x%08lX, deepest use %u KiB\n", t.name, t.stackSize / 1024u,
-                     static_cast<unsigned long>(t.stackLo), (StackUsed(t) + 1023u) / 1024u);
+                     static_cast<unsigned long>(stackLo), (StackUsed(t) + 1023u) / 1024u);
     }
     std::fprintf(stderr, "[mem] stacks of the %d threads above: %u KiB in all (threads the libraries create are not listed)\n", threads, stackTotal / 1024u);
     // Arenas, per 4 KiB page: all zero (never written), all 0xCDCDCDCD (the fill the game's own

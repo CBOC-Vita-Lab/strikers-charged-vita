@@ -641,6 +641,13 @@ void glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format
 	uint8_t *src;
 	int stride, src_bpp, dst_bpp;
 	if (active_read_fb) {
+		// Double check that colorsurface and source texture are synced
+		if (active_read_fb->tex->data && sceGxmColorSurfaceGetData(&active_read_fb->colorbuffer) != active_read_fb->tex->data) {
+			_glFramebufferTexture2D(active_read_fb, GL_COLOR_ATTACHMENT0, active_read_fb->tex, 1);
+		}
+		if (!active_read_fb->data) {
+			return;
+		}
 		switch (active_read_fb->format) {
 		case SCE_GXM_TEXTURE_FORMAT_U8U8U8U8_ABGR:
 			if ((format == GL_RGBA || format == GL_RGBA8) && type == GL_UNSIGNED_BYTE) {
@@ -854,6 +861,13 @@ void vglReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum forma
 			vgl_tiled_read_refused++;
 			return;
 		}
+		// Double check that colorsurface and source texture are synced
+		if (active_read_fb->tex->data && sceGxmColorSurfaceGetData(&active_read_fb->colorbuffer) != active_read_fb->tex->data) {
+			_glFramebufferTexture2D(active_read_fb, GL_COLOR_ATTACHMENT0, active_read_fb->tex, 1);
+		}
+		if (!active_read_fb->data) {
+			return;
+		}
 	}
 
 	GLboolean res = _glReadPixels_gpu(x, y, width, height, format, type, data, GL_TRUE);
@@ -911,10 +925,15 @@ void glBlitNamedFramebuffer(GLuint readFramebuffer, GLuint drawFramebuffer, GLin
 	
 	// Set fragment texture to read framebuffer bound color attachment
 	SceGxmTexture *tex = readFramebuffer ? &read_fb->tex->gxm_tex : &gxm_color_surfaces[display_read_mode == GL_BACK ? gxm_back_buffer_index : gxm_front_buffer_index].backgroundTex;
+	SceGxmTexture saved_bg_tex;
+	const uint32_t saved_tex_w0 = ((SceGxmTextureInternal *)tex)->control_words[0];
+	if (!readFramebuffer)
+		saved_bg_tex = *tex;
 #ifndef TEXTURES_SPEEDHACK
 	if (readFramebuffer && read_fb->tex)
 		read_fb->tex->last_frame = vgl_framecount;
 #endif
+	vglSetTexMipFilter(tex, SCE_GXM_TEXTURE_MIP_FILTER_DISABLED);
 	if (filter == GL_LINEAR) {
 		vglSetTexMagFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
 		vglSetTexMinFilter(tex, SCE_GXM_TEXTURE_FILTER_LINEAR);
@@ -924,6 +943,13 @@ void glBlitNamedFramebuffer(GLuint readFramebuffer, GLuint drawFramebuffer, GLin
 		vglSetTexMinFilter(tex, SCE_GXM_TEXTURE_FILTER_POINT);
 		vglSetTexMipmapCount(tex, 0);
 	}
+	if (readFramebuffer && read_fb->tex)
+		read_fb->tex->gxm_tex_ver++;
+	vgl_tex_state_gen++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prog = NULL;
+	vgl_direct_tex_prev_ident = 0;
 	sceGxmSetFragmentTexture(gxm_context, 0, tex);
 	
 	// Set stencil func to keep original data
@@ -963,20 +989,29 @@ void glBlitNamedFramebuffer(GLuint readFramebuffer, GLuint drawFramebuffer, GLin
 		texcoord.w = (DISPLAY_HEIGHT_FLOAT - (float)srcY0) / DISPLAY_HEIGHT_FLOAT;
 	}
 
-	void *vertex_buffer;
-	sceGxmReserveVertexDefaultUniformBuffer(gxm_context, &vertex_buffer);
-	vglSetUniformData((uint8_t *)vertex_buffer + blit_position_offset, SCE_GXM_PARAMETER_TYPE_F32, 0, 1, 4, &position.x, SCE_GXM_PARAMETER_TYPE_F32);
-	vglSetUniformData((uint8_t *)vertex_buffer + blit_texcoord_offset, SCE_GXM_PARAMETER_TYPE_F32, 0, 1, 4, &texcoord.x, SCE_GXM_PARAMETER_TYPE_F32);
+	void *vertex_buffer = NULL;
+	if (sceGxmReserveVertexDefaultUniformBuffer(gxm_context, &vertex_buffer) >= 0 && vertex_buffer) {
+		vglSetUniformData((uint8_t *)vertex_buffer + blit_position_offset, SCE_GXM_PARAMETER_TYPE_F32, 0, 1, 4, &position.x, SCE_GXM_PARAMETER_TYPE_F32);
+		vglSetUniformData((uint8_t *)vertex_buffer + blit_texcoord_offset, SCE_GXM_PARAMETER_TYPE_F32, 0, 1, 4, &texcoord.x, SCE_GXM_PARAMETER_TYPE_F32);
 
-	// Draw read framebuffer on top of write framebuffer
-	sceGxmDrawPrecomputed(gxm_context, &blit_draw_state);
-
-	// Restore all invalidated configurations
-	if (readFramebuffer) {
-		vglSetTexMagFilter(tex, read_fb->tex->mag_filter);
-		vglSetTexMinFilter(tex, read_fb->tex->min_filter);
-		vglSetTexMipmapCount(tex, read_fb->tex->use_mips ? read_fb->tex->mip_count : 0);
+		// Draw read framebuffer on top of write framebuffer
+		sceGxmDrawPrecomputed(gxm_context, &blit_draw_state);
 	}
+
+	// Restore all invalidated configurations (full saved_bg_tex for display readFramebuffer == 0; preserving mip_filter / AF / vglTexAnisoOff bits in control_words[0] for FBO read)
+	if (readFramebuffer) {
+		((SceGxmTextureInternal *)tex)->control_words[0] = saved_tex_w0;
+		if (read_fb->tex)
+			read_fb->tex->gxm_tex_ver++;
+	} else {
+		*tex = saved_bg_tex;
+	}
+	vgl_tex_state_gen++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prog = NULL;
+	vgl_direct_tex_prev_ident = 0;
+	vglRestoreVertexUniformBuffer();
 	validate_depth_test();
 	change_depth_write((depth_mask_state && depth_test_state) ? SCE_GXM_DEPTH_WRITE_ENABLED : SCE_GXM_DEPTH_WRITE_DISABLED);
 	refresh_stencil_settings();
@@ -1018,6 +1053,12 @@ void vglTexImageDepthBuffer(GLenum target) {
 			sceGxmTextureInitLinear(&tex->gxm_tex, gxm_depth_stencil_surface.depthData, SCE_GXM_TEXTURE_FORMAT_DF32M, DISPLAY_WIDTH, DISPLAY_HEIGHT, 0);
 		}
 		tex->status = TEX_VALID;
+		tex->gxm_tex_ver++;
+		vgl_tex_state_gen++;
+		vgl_tex_unit_dirty = ~0u;
+		vgl_tex_unit_stale = ~0u;
+		vgl_direct_tex_prog = NULL;
+		vgl_direct_tex_prev_ident = 0;
 	} break;
 	default:
 		SET_GL_ERROR_WITH_VALUE(GL_INVALID_ENUM, target)
@@ -1049,6 +1090,12 @@ int vglStrikersBindFramebufferDepth(GLuint fb_id) {
 	if (sceGxmTextureInitLinear(&tex->gxm_tex, fb->depthbuffer_ptr->depthData, SCE_GXM_TEXTURE_FORMAT_DF32M, row, fb->height, 0) < 0)
 		return 0;
 	tex->status = TEX_VALID;
+	tex->gxm_tex_ver++;
+	vgl_tex_state_gen++;
+	vgl_tex_unit_dirty = ~0u;
+	vgl_tex_unit_stale = ~0u;
+	vgl_direct_tex_prog = NULL;
+	vgl_direct_tex_prev_ident = 0;
 	return row;
 }
 

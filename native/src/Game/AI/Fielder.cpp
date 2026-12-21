@@ -1414,6 +1414,14 @@ bool cFielder::CanGetElectrocuted(
 
 // NP: the "No Mega Strikes" rule option (MSC_RULE_NOMEGA, np/gamefixes.h). Off unless chosen. The Strikers 101 tutorial and the challenges are
 // built on Mega Strikes and keep them; a ranked online match always plays the standard rules.
+// GAME-5: the rule itself (chosen, and not a ranked / quick match by either the game's flag or the matchmaker) is so_net.cpp's
+// NpNoMegaRuleActive(), the same function that sets the link's rule bit (fingerprint), so the two cannot disagree.
+extern "C" int NpNoMegaRuleActive(void) __attribute__((weak));
+extern "C" int NpGameOnlineRankedMatch(void)
+{
+    GameInfoManager* info = GameInfoManager::Instance();   // (no instance yet, e.g. the fingerprint's static initialiser: not ranked)
+    return (info != 0 && info->mIsOnlineMode && info->mOnlineRankedMatch) ? 1 : 0;
+}
 static bool NpNoMegaStrikes()
 {
     if (!NpRuleNoMegaChosen())
@@ -1425,7 +1433,11 @@ static bool NpNoMegaStrikes()
     {
         return false;
     }
-    if (info->mIsOnlineMode && info->mOnlineRankedMatch)
+    if (NpNoMegaRuleActive)
+    {
+        return NpNoMegaRuleActive() != 0;
+    }
+    if (info->mIsOnlineMode && info->mOnlineRankedMatch)   // (a build without the socket layer: the game's own test)
     {
         return false;
     }

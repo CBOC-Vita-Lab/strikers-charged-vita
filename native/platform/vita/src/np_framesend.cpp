@@ -908,6 +908,7 @@ struct Lane {
     double waitSeconds = 0, maxWait = 0;
 };
 Lane lane;
+std::atomic<int> g_laneOnCore3{0};
 
 void LaneDelayUs(unsigned us) {
 #if defined(__vita__)
@@ -934,6 +935,10 @@ int LaneStep(bool onGameThread) {
         if (lane.waiting.exchange(0, std::memory_order_seq_cst) != 0 && !lane.done.Post()) lane.postDrops.fetch_add(1, std::memory_order_relaxed);
     }
     return 1;
+}
+
+extern "C" int NpLaneCore3Busy(void) {
+    return (g_laneOnCore3.load(std::memory_order_acquire) != 0 && lane.busy.load(std::memory_order_acquire) != 0) ? 1 : 0;
 }
 
 void* LaneMain(void*) {
@@ -968,7 +973,9 @@ void* LaneMain(void*) {
             std::fprintf(stderr, "[lane] thread priority 0x%X (%s)\n", static_cast<unsigned>(prio), r >= 0 ? "ok" : "REFUSED");
         }
     }
+    g_laneOnCore3.store(onCore3 ? 1 : 0, std::memory_order_release);
 #else
+    g_laneOnCore3.store(1, std::memory_order_release);
     if (const char* f = std::getenv("MSC_LANE_FREEZE_MS")) usleep(static_cast<unsigned>(std::strtoul(f, nullptr, 0)) * 1000u);   // (host test: a lane thread that is not scheduled)
 #endif
     for (;;) {
@@ -1015,6 +1022,16 @@ void LaneLogStats(const char* when) {
 
 extern "C" {
 
+int NpLaneOnCore3(void) {
+#if defined(__vita__)
+    if (g_laneOnCore3.load(std::memory_order_acquire) == 0) return 0;
+    if (VitaThreads::g_core3HeldNow() || VitaThreads::g_core3LostNow()) return 0;
+    return 1;
+#else
+    return 1;
+#endif
+}
+
 int NpLaneEnabled(void) {
     if (lane.enabled < 0) {
         const char* e = std::getenv("MSC_SKIN_LANE");
@@ -1025,6 +1042,17 @@ int NpLaneEnabled(void) {
 }
 
 int NpLaneForce(void) {   // gt27: start the lane for a caller of its own; NpLaneEnabled() (the skinning's switch, MSC_SKIN_LANE) is unchanged
+#if defined(__vita__)
+    // CPU-3: on stock 3-core Vitas (Core 3 unproven or MSC_LANE_CORE3!=1), ReplayManager skips async blend via NpLaneOnCore3().
+    // Avoid spawning an idle 256 KiB helper-lane thread when neither software skinning nor a Core 3 blend lane can use it.
+    if (!NpLaneEnabled()) {
+        const char* c3 = std::getenv("MSC_LANE_CORE3");
+        const bool wantCore3 = c3 && *c3 && *c3 != '0';
+        if (!(wantCore3 && VitaThreads::Core3Proven && VitaThreads::Core3Proven())) {
+            return 0;
+        }
+    }
+#endif
     if (!lane.forced) {
         lane.forced = true;
         if (!LaneStart()) { lane.forced = false; return 0; }

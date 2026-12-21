@@ -510,6 +510,16 @@ void VitaSettingsScene::Update(float fDeltaT) {
         ServicePopup();
         return;
     }
+    if (const char* err = NS::TakeOpenError()) {
+        mHelpKey = 0;
+        UpdateHelp();
+        Sound(kSoundHover);
+        std::snprintf(g_popupText, sizeof g_popupText, "%s", err);
+        g_popupButtons = 1;
+        std::snprintf(g_popupB[0], sizeof g_popupB[0], "%s", NpText::Tr("OK"));
+        WantPopup(POPUP_REASON);
+        return;
+    }
     if (mSwallow > 0) {   // front end only: a few frames after a popup closed, no press is read (see NpPauseSettings::PopupSwallowFrames)
         --mSwallow;
         return;

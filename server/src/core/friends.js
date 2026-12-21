@@ -57,9 +57,11 @@ function presenceOf(c, pids) {
   for (const pid of pids) if (seen(pid)) out.set(pid, 'menu');
   for (const r of c.db.all(`SELECT pid FROM queue WHERE pid IN ${L}`)) out.set(r.pid, 'queue');
   const open = new Map(); // pid -> the code of their open invite room: a friend can join it ("Join their game")
-  for (const r of c.db.all(`SELECT code, kind, quick, host_pid, join_pid, state FROM rooms WHERE state IN ('open','joined','ready','started') AND (host_pid IN ${L} OR join_pid IN ${L})`)) {
+  for (const r of c.db.all(`SELECT code, kind, quick, host_pid, join_pid, state, host_left, join_left FROM rooms WHERE state IN ('open','joined','ready','started') AND (host_pid IN ${L} OR join_pid IN ${L})`)) {
     const v = r.state === 'started' ? 'match' : 'room';
-    for (const pid of [r.host_pid, r.join_pid]) if (pid != null && pids.includes(pid)) out.set(pid, v);
+    for (const [pid, left] of [[r.host_pid, r.host_left], [r.join_pid, r.join_left]]) {
+      if (pid != null && pids.includes(pid) && !left) out.set(pid, v);
+    }
     if (r.state === 'open' && r.kind === 'unranked' && !r.quick) open.set(r.host_pid, r.code);
   }
   out.open = open;

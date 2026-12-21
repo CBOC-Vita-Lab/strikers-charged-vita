@@ -328,6 +328,60 @@ class MbedTlsBuildTests(unittest.TestCase):
         self.assertIn("-B", make.call_args.args[0], "unverified partial objects must never be reused")
         self.assertFalse((self.prefix / "build-receipt.json").exists())
 
+    def test_empty_patches_skips_overlay_and_compiles_pinned_source_directly(self):
+        unpatched_row = {
+            "name": "Mbed-TLS_mbedtls",
+            "commit": "82e69999f91126589a28b70dd75b69fbcabe2711",
+            "recipe": "dependencies/Makefile.mbedtls",
+            "profile": "dependencies/mbedtls/np_user_config.h",
+            "patches": [],
+        }
+        overlay, proofs = self.module.prepare_overlay(self.source, self.destination, unpatched_row)
+        self.assertIsNone(overlay)
+        self.assertEqual(proofs, [])
+        self.assertFalse(self.destination.exists())
+
+        recipe = self.project / "dependencies/Makefile.mbedtls"
+        profile = self.project / "dependencies/mbedtls/np_user_config.h"
+        recipe.write_text("fixture recipe\n")
+        profile.write_text("fixture profile\n")
+        real_output = subprocess.check_output
+
+        def output(command, **kwargs):
+            if command[0] == "make":
+                flags = "-O2 -I" + str(self.prefix) + "/include -I" + str(self.source) + "/library"
+                return (sys.executable + "\0" + sys.executable + "\0" + flags + "\0").encode()
+            return real_output(command, **kwargs)
+
+        with mock.patch.object(self.module.subprocess, "check_output", side_effect=output):
+            identity, command, _ = self.module.build_identity(
+                self.source, self.prefix, overlay, unpatched_row, "host32", self.root / "sdk", proofs)
+        self.assertEqual(identity["patches"], [])
+        self.assertEqual(identity["overlays"], {})
+        self.assertIn("TLS13_KEYS_SRC=" + str(self.source / "library/ssl_tls13_keys.c"), command)
+
+        obj = self.prefix / "obj"
+        obj.mkdir(parents=True)
+        header = self.prefix / "include/profile.h"
+        header.parent.mkdir(parents=True)
+        header.write_text("profile\n")
+        (obj / "ssl_tls13_keys.d").write_text(
+            str(obj / "ssl_tls13_keys.o") + ": " + str(self.input) + " \\\n " + str(header) + "\n")
+        (obj / "ssl_tls13_keys.o").write_bytes(b"object\n")
+        result = self.module.collect_compile_inputs(self.source, self.prefix, None)
+        self.assertEqual(result["compile_inputs"], {
+            "source/library/ssl_tls13_keys.c": digest(self.original),
+            "prefix/include/profile.h": digest(header.read_bytes()),
+        })
+
+    def test_repo_lock_mbedtls_entry_is_valid_3_6_8(self):
+        lock = json.loads((ROOT / "dependencies/lock.json").read_text())
+        row = next(r for r in lock["network_dependencies"] if r["name"] == "Mbed-TLS_mbedtls")
+        self.assertEqual(row["tag"], "mbedtls-3.6.8")
+        self.assertEqual(row["commit"], "82e69999f91126589a28b70dd75b69fbcabe2711")
+        self.assertEqual(row["patches"], [])
+        self.assertIsNone(self.module.checked_patch(row))
+
 
 if __name__ == "__main__":
     unittest.main()

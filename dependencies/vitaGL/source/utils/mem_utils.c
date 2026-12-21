@@ -33,9 +33,10 @@ GLboolean has_cached_mem = GL_FALSE; // Flag for whether to use cached memory fo
 #ifndef HAVE_CUSTOM_HEAP
 static void *mempool_mspace[VGL_MEM_ALL - 1] = {}; // sceClibMspace heaps
 #endif
-static void *mempool_addr[VGL_MEM_ALL] = {}; // Base addresses of heap memblocks
-static void *mempool_end[VGL_MEM_ALL] = {}; // Addresses of heap memblocks ends
+void *mempool_addr[VGL_MEM_ALL] = {}; // Base addresses of heap memblocks
+void *mempool_end[VGL_MEM_ALL] = {}; // Addresses of heap memblocks ends
 static size_t mempool_size[VGL_MEM_ALL] = {}; // Sizes (in bytes) of heap memblocks
+static SceUID mempool_uid[VGL_MEM_ALL] = {-1, -1, -1, -1, -1}; // UIDs of heap memblocks
 
 GLboolean vgl_has_cdlg_support = GL_TRUE;
 
@@ -652,6 +653,7 @@ void vgl_mem_init(size_t size_ram, size_t size_cdram, size_t size_phycont, size_
 			sceKernelGetMemBlockBase(mempool_id[i], &mempool_addr[i]);
 
 			if (mempool_addr[i]) {
+				mempool_uid[i] = mempool_id[i];
 				mempool_end[i] = (void *)((uintptr_t)mempool_addr[i] + mempool_size[i]);
 				sceGxmMapMemory(mempool_addr[i], mempool_size[i], SCE_GXM_MEMORY_ATTRIB_RW);
 #ifndef HAVE_CUSTOM_HEAP
@@ -699,6 +701,7 @@ void vgl_mem_init(size_t size_ram, size_t size_cdram, size_t size_phycont, size_
 	mempool_size[VGL_MEM_EXTERNAL] = info.mappedSize;
 	mempool_addr[VGL_MEM_EXTERNAL] = info.mappedBase;
 	mempool_end[VGL_MEM_EXTERNAL] = (void *)((uintptr_t)mempool_addr[VGL_MEM_EXTERNAL] + mempool_size[VGL_MEM_EXTERNAL]);
+	mempool_uid[VGL_MEM_EXTERNAL] = sceKernelFindMemBlockByAddr(info.mappedBase, 0);
 }
 
 #ifndef PHYCONT_ON_DEMAND
@@ -727,6 +730,7 @@ void vgl_mem_provide_phycont(size_t size_phycont) {
 	mempool_addr[VGL_MEM_PHYCONT] = NULL;
 	sceKernelGetMemBlockBase(mempool_id, &mempool_addr[VGL_MEM_PHYCONT]);
 	if (mempool_addr[VGL_MEM_PHYCONT]) {
+		mempool_uid[VGL_MEM_PHYCONT] = mempool_id;
 		mempool_end[VGL_MEM_PHYCONT] = (void *)((uintptr_t)mempool_addr[VGL_MEM_PHYCONT] + mempool_size[VGL_MEM_PHYCONT]);
 		sceGxmMapMemory(mempool_addr[VGL_MEM_PHYCONT], mempool_size[VGL_MEM_PHYCONT], SCE_GXM_MEMORY_ATTRIB_RW);
 #ifndef HAVE_CUSTOM_HEAP
@@ -759,8 +763,63 @@ vglMemType vgl_mem_get_type_by_addr(void *addr) {
 #endif
 }
 
+extern void kuKernelFlushCaches(const void *ptr, SceSize len) __attribute__((weak));
+extern int kuPowerGetSysClockFrequency(void) __attribute__((weak));
+
+static GLboolean vgl_allow_kubridge_flush = GL_TRUE;
+static int vgl_kubridge_flush_state = -1; // -1: unprobed, 0: unavailable/disallowed, 1: available
+
+void vglSetAllowKubridgeFlush(GLboolean allow) {
+	GLboolean want = allow ? GL_TRUE : GL_FALSE;
+	__atomic_store_n(&vgl_allow_kubridge_flush, want, __ATOMIC_RELEASE);
+	__atomic_store_n(&vgl_kubridge_flush_state, want ? -1 : 0, __ATOMIC_RELEASE);
+}
+
+void vgl_dcache_flush(const void *addr, size_t size) {
+	if (!addr || !size)
+		return;
+	int st = __atomic_load_n(&vgl_kubridge_flush_state, __ATOMIC_ACQUIRE);
+	if (__builtin_expect(st < 0, 0)) {
+		if (!__atomic_load_n(&vgl_allow_kubridge_flush, __ATOMIC_ACQUIRE)) {
+			st = 0;
+		} else {
+			void (*ku_flush)(const void *, SceSize) = kuKernelFlushCaches;
+			int (*ku_clk)(void) = kuPowerGetSysClockFrequency;
+			__asm__ volatile("" : "+r"(ku_flush), "+r"(ku_clk));
+			st = (ku_flush != NULL && ku_clk != NULL && ku_clk() > 0) ? 1 : 0;
+		}
+		__atomic_store_n(&vgl_kubridge_flush_state, st, __ATOMIC_RELEASE);
+	}
+	uintptr_t start = (uintptr_t)addr & ~(uintptr_t)63u;
+	uintptr_t end = ((uintptr_t)addr + size + 63u) & ~(uintptr_t)63u;
+	if (end <= start)
+		return;
+	if (st > 0) {
+		kuKernelFlushCaches((const void *)start, (SceSize)(end - start));
+		return;
+	}
+	vglMemType type = vgl_mem_get_type_by_addr((void *)addr);
+	if ((unsigned)type < VGL_MEM_ALL && mempool_uid[type] >= 0) {
+		int r = sceKernelSyncVMDomain(mempool_uid[type], (void *)start, (SceSize)(end - start));
+		if (r < 0) {
+			static GLboolean warned_syncvm = GL_FALSE;
+			if (!warned_syncvm) {
+				warned_syncvm = GL_TRUE;
+				sceClibPrintf("[VGL_DCACHE] warning: sceKernelSyncVMDomain(type=%d, uid=0x%08X, addr=%p, size=%u) failed: 0x%08X\n",
+					(int)type, (unsigned)mempool_uid[type], (void *)start, (unsigned)(end - start), (unsigned)r);
+			}
+		}
+	}
+}
+
 size_t vgl_mem_get_free_space(vglMemType type) {
-	if (type == VGL_MEM_EXTERNAL) {
+	if (type == VGL_MEM_ALL) {
+		size_t size = 0;
+		for (int i = 0; i < VGL_MEM_EXTERNAL; i++) {
+			size += vgl_mem_get_free_space(i);
+		}
+		return size;
+	} else if ((unsigned)type >= VGL_MEM_EXTERNAL) {
 		return 0;
 #ifdef PHYCONT_ON_DEMAND
 	} else if (type == VGL_MEM_PHYCONT) {
@@ -776,12 +835,6 @@ size_t vgl_mem_get_free_space(vglMemType type) {
 			return info.size_phycont;
 		}
 #endif
-	} else if (type == VGL_MEM_ALL) {
-		size_t size = 0;
-		for (int i = 0; i < VGL_MEM_EXTERNAL; i++) {
-			size += vgl_mem_get_free_space(i);
-		}
-		return size;
 #ifdef HAVE_CUSTOM_HEAP
 	} else {
 		return tm_free[type];
@@ -804,14 +857,16 @@ size_t vgl_mem_get_total_space(vglMemType type) {
 			size += vgl_mem_get_total_space(i);
 		}
 		return size;
-	} else {
+	} else if ((unsigned)type < VGL_MEM_ALL) {
 		return mempool_size[type];
+	} else {
+		return 0;
 	}
 }
 
 size_t vgl_malloc_usable_size(void *ptr) {
 	vglMemType type = vgl_mem_get_type_by_addr(ptr);
-	if (type == VGL_MEM_EXTERNAL)
+	if ((unsigned)type >= VGL_MEM_EXTERNAL)
 		return malloc_usable_size(ptr);
 #ifdef PHYCONT_ON_DEMAND
 	else if (type == VGL_MEM_PHYCONT) {
@@ -835,7 +890,7 @@ static void vgl_free_impl(void *ptr) {
 		return;
 
 	vglMemType type = vgl_mem_get_type_by_addr(ptr);
-	if (type == VGL_MEM_EXTERNAL)
+	if ((unsigned)type >= VGL_MEM_EXTERNAL)
 #ifdef HAVE_WRAPPED_ALLOCATORS
 		__real_free(ptr);
 #else
@@ -853,7 +908,7 @@ static void vgl_free_impl(void *ptr) {
 		tm_max_failed_alloc[type] = tm_free[type] + 1;
 	}
 #else
-	else if (mempool_mspace[type]) {
+	else if ((unsigned)type < VGL_MEM_EXTERNAL && mempool_mspace[type]) {
 		const GLboolean tr = vgl_mf_begin(type); // 1.3 MEMFREE (patch 0028)
 		const int32_t u = tr ? (int32_t)sceClibMspaceMallocUsableSize(ptr) : 0;
 		sceClibMspaceFree(mempool_mspace[type], ptr);
@@ -863,7 +918,7 @@ static void vgl_free_impl(void *ptr) {
 }
 
 static void *vgl_malloc_impl(size_t size, vglMemType type) {
-	if (type == VGL_MEM_EXTERNAL)
+	if ((unsigned)type >= VGL_MEM_EXTERNAL)
 #ifdef HAVE_WRAPPED_ALLOCATORS
 		return __real_malloc(size);
 #else
@@ -877,7 +932,7 @@ static void *vgl_malloc_impl(size_t size, vglMemType type) {
 	else if (size <= tm_max_failed_alloc[type])
 		return heap_alloc(type, size, MEM_ALIGNMENT);
 #else
-	else if (mempool_mspace[type]) {
+	else if ((unsigned)type < VGL_MEM_EXTERNAL && mempool_mspace[type]) {
 		const GLboolean tr = vgl_mf_begin(type); // 1.3 MEMFREE (patch 0028)
 		return vgl_mf_took(type, tr, sceClibMspaceMalloc(mempool_mspace[type], size));
 	}
@@ -886,7 +941,7 @@ static void *vgl_malloc_impl(size_t size, vglMemType type) {
 }
 
 static void *vgl_calloc_impl(size_t num, size_t size, vglMemType type) {
-	if (type == VGL_MEM_EXTERNAL)
+	if ((unsigned)type >= VGL_MEM_EXTERNAL)
 #ifdef HAVE_WRAPPED_ALLOCATORS
 		return __real_calloc(num, size);
 #else
@@ -910,7 +965,7 @@ static void *vgl_calloc_impl(size_t num, size_t size, vglMemType type) {
 		return ret;
 	}
 #else
-	else if (mempool_mspace[type]) {
+	else if ((unsigned)type < VGL_MEM_EXTERNAL && mempool_mspace[type]) {
 		const GLboolean tr = vgl_mf_begin(type); // 1.3 MEMFREE (patch 0028)
 		return vgl_mf_took(type, tr, sceClibMspaceCalloc(mempool_mspace[type], num, size));
 	}
@@ -919,7 +974,7 @@ static void *vgl_calloc_impl(size_t num, size_t size, vglMemType type) {
 }
 
 static void *vgl_memalign_impl(size_t alignment, size_t size, vglMemType type) {
-	if (type == VGL_MEM_EXTERNAL)
+	if ((unsigned)type >= VGL_MEM_EXTERNAL)
 #ifdef HAVE_WRAPPED_ALLOCATORS
 		return __real_memalign(alignment, size);
 #else
@@ -933,7 +988,7 @@ static void *vgl_memalign_impl(size_t alignment, size_t size, vglMemType type) {
 	else if (size <= tm_max_failed_alloc[type])
 		return heap_alloc(type, size, alignment);
 #else
-	else if (mempool_mspace[type]) {
+	else if ((unsigned)type < VGL_MEM_EXTERNAL && mempool_mspace[type]) {
 		const GLboolean tr = vgl_mf_begin(type); // 1.3 MEMFREE (patch 0028)
 		return vgl_mf_took(type, tr, sceClibMspaceMemalign(mempool_mspace[type], alignment, size));
 	}
@@ -950,7 +1005,7 @@ static void *vgl_realloc_impl(void *ptr, size_t size) {
 #endif
 	}
 	vglMemType type = vgl_mem_get_type_by_addr(ptr);
-	if (type == VGL_MEM_EXTERNAL) {
+	if ((unsigned)type >= VGL_MEM_EXTERNAL) {
 #ifdef HAVE_WRAPPED_ALLOCATORS
 		return __real_realloc(ptr, size);
 #else
@@ -972,6 +1027,8 @@ static void *vgl_realloc_impl(void *ptr, size_t size) {
 	}
 #endif
 #ifndef HAVE_CUSTOM_HEAP
+	if (!mempool_mspace[type])
+		return NULL;
 	{
 		const GLboolean tr = vgl_mf_begin(type); // 1.3 MEMFREE (patch 0028): the block's usable size before and after (it may move, grow or shrink in place)
 		const int32_t before = tr ? (int32_t)sceClibMspaceMallocUsableSize(ptr) : 0;
@@ -1301,7 +1358,7 @@ void vgl_ms_recovery(size_t size) {
 
 void *vgl_malloc(size_t size, vglMemType type) {
 	void *res = vgl_malloc_impl(size, type);
-	if (__builtin_expect(vgl_ms_on, 0) && type < VGL_MEM_EXTERNAL) {
+	if (__builtin_expect(vgl_ms_on, 0) && (unsigned)type < VGL_MEM_EXTERNAL) {
 		if (res)
 			ms_note_at(res, size, type, vgl_ms_site ? vgl_ms_site : __builtin_return_address(0), vgl_ms_kind);
 		else if (mempool_size[type])
@@ -1311,7 +1368,7 @@ void *vgl_malloc(size_t size, vglMemType type) {
 }
 void *vgl_calloc(size_t num, size_t size, vglMemType type) {
 	void *res = vgl_calloc_impl(num, size, type);
-	if (__builtin_expect(vgl_ms_on, 0) && type < VGL_MEM_EXTERNAL) {
+	if (__builtin_expect(vgl_ms_on, 0) && (unsigned)type < VGL_MEM_EXTERNAL) {
 		if (res)
 			ms_note_at(res, num * size, type, vgl_ms_site ? vgl_ms_site : __builtin_return_address(0), vgl_ms_kind);
 		else if (mempool_size[type])
@@ -1321,7 +1378,7 @@ void *vgl_calloc(size_t num, size_t size, vglMemType type) {
 }
 void *vgl_memalign(size_t alignment, size_t size, vglMemType type) {
 	void *res = vgl_memalign_impl(alignment, size, type);
-	if (__builtin_expect(vgl_ms_on, 0) && type < VGL_MEM_EXTERNAL) {
+	if (__builtin_expect(vgl_ms_on, 0) && (unsigned)type < VGL_MEM_EXTERNAL) {
 		if (res)
 			ms_note_at(res, size, type, vgl_ms_site ? vgl_ms_site : __builtin_return_address(0), vgl_ms_kind);
 		else if (mempool_size[type])

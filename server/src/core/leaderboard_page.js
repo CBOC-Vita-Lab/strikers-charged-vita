@@ -84,10 +84,14 @@ const JS = String.raw`
   var BOARDS = ['season', 'daily', 'alltime', 'archive'];
   var TITLES = ['SEASON LEADERS', 'DAILY LEADERS', 'ALL-TIME LEADERS', 'PAST SEASONS'];
   var EMPTY = ['NO MATCHES PLAYED YET THIS SEASON', 'NO MATCHES PLAYED YET TODAY', 'NO RANKED MATCHES PLAYED YET', 'NO SEASON HAS ENDED YET'];
-  var REFRESH_MS = 60000;
+  var REFRESH_MS = 300000;
+  var IDLE_MS = 1800000;
   var $ = function (id) { return document.getElementById(id); };
   var cache = [null, null, null, null];
   var pastSeason = null;   // the archived season shown on the last tab (its start, ms)
+  var lastInput = Date.now();
+  var lastLoadAt = 0;
+  var paused = false;
   var tabOf = function (h) { var i = BOARDS.indexOf(String(h).replace('#', '')); return i < 0 ? 0 : i; };
   var tab = tabOf(location.hash);
 
@@ -164,7 +168,7 @@ const JS = String.raw`
   }
 
   function clock() {
-    var data = cache[tab] || cache[1 - tab];
+    var data = cache[tab] || cache[0] || cache[1] || cache[2];
     var line = $('time');
     renderLive();
     if (!data || !data.season) { line.textContent = ''; return; }
@@ -178,6 +182,7 @@ const JS = String.raw`
       var d = span(cache[1].day.endMs - now);
       text = 'NEXT DAILY RESET: ' + d.h + ' H, ' + d.m + ' M';
     }
+    if (paused) text += ' \u00b7 PAUSED - CLICK A TAB TO REFRESH';
     line.textContent = text;
   }
 
@@ -232,6 +237,7 @@ const JS = String.raw`
   }
 
   function load(i) {
+    lastLoadAt = Date.now();
     var q = '?board=' + BOARDS[i] + '&limit=50';
     if (i === 3 && pastSeason !== null) q += '&season=' + pastSeason;
     fetch('/v1/public/leaderboard' + q, { headers: { accept: 'application/json' } })
@@ -252,27 +258,54 @@ const JS = String.raw`
       });
   }
 
+  function noteInput() {
+    var wasPaused = paused;
+    lastInput = Date.now();
+    if (wasPaused) {
+      paused = false;
+      clock();
+      if (!document.hidden && Date.now() - lastLoadAt >= 5000) load(tab);
+    }
+  }
+
   function show(i) {
+    var wasPaused = paused;
+    lastInput = Date.now();
+    paused = false;
     tab = (i + BOARDS.length) % BOARDS.length;
     try { history.replaceState(null, '', '#' + BOARDS[tab]); } catch (e) { /* sandboxed */ }
     $('pick').hidden = tab !== 3;
-    if (!cache[tab] || cache[tab].error) { $('title').textContent = TITLES[tab]; note('LOADING...'); load(tab); } else draw();
+    if (!cache[tab] || cache[tab].error || wasPaused) {
+      $('title').textContent = TITLES[tab];
+      if (!cache[tab] || cache[tab].error) note('LOADING...');
+      load(tab);
+    } else draw();
   }
 
   $('prev').addEventListener('click', function () { show(tab - 1); });
   $('next').addEventListener('click', function () { show(tab + 1); });
   var dots = document.querySelectorAll('.dots button');
   for (var k = 0; k < dots.length; k++) (function (n) { dots[n].addEventListener('click', function () { show(n); }); })(k);
+  document.addEventListener('click', function () { noteInput(); });
   document.addEventListener('keydown', function (e) {
+    noteInput();
     if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
     if (e.key === 'ArrowLeft') { show(tab - 1); e.preventDefault(); }
     else if (e.key === 'ArrowRight') { show(tab + 1); e.preventDefault(); }
   });
   window.addEventListener('hashchange', function () { var n = tabOf(location.hash); if (n !== tab) show(n); });
-  $('season').addEventListener('change', function () { pastSeason = Number($('season').value); cache[3] = null; $('title').textContent = TITLES[3]; note('LOADING...'); load(3); });
-  setInterval(clock, 15000);
-  setInterval(function () { if (!document.hidden) { load(tab); } }, REFRESH_MS);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) load(tab); });
+  $('season').addEventListener('change', function () { lastInput = Date.now(); paused = false; pastSeason = Number($('season').value); cache[3] = null; $('title').textContent = TITLES[3]; note('LOADING...'); load(3); });
+  setInterval(function () { if (!document.hidden) clock(); }, 15000);
+  setInterval(function () {
+    if (document.hidden) return;
+    if (Date.now() - lastInput >= IDLE_MS) { paused = true; clock(); return; }
+    load(tab);
+  }, REFRESH_MS);
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) return;
+    if (Date.now() - lastInput >= IDLE_MS) { paused = true; clock(); return; }
+    if (Date.now() - lastLoadAt >= REFRESH_MS) load(tab);
+  });
   show(tab);
 })();
 `;

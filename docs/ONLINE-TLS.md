@@ -6,7 +6,7 @@ This page records how it is built, what it trusts and why, how it fails, and how
 
 ## What it is
 
-- Our own TLS: [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.7 over `sceNet` sockets. Not `sceHttp`/`sceSsl`, so a stock Vita and a Vita
+- Our own TLS: [Mbed TLS](https://github.com/Mbed-TLS/mbedtls) 3.6.8 over `sceNet` sockets. Not `sceHttp`/`sceSsl`, so a stock Vita and a Vita
   with iTLS-Enso or tls_fixer behave the same, and the roots are ours, not `vs0:data/external/cert/CA_LIST.cer`.
 - TLS 1.2 and 1.3, SNI, HTTP/1.1 `GET`/`POST` with a JSON body, `Content-Length`, chunked and close-delimited answers, optional keep-alive.
 - One worker thread (Vita: user core 2, below the game's priority). The game thread calls `np_https_start`, `np_https_poll` (once a frame),
@@ -14,7 +14,7 @@ This page records how it is built, what it trusts and why, how it fails, and how
 - Every step has a limit on a monotonic clock (`sceKernelGetProcessTimeWide`, not the RTC, so a clock change cannot stretch them):
   DNS + TCP + handshake (`connect_timeout_ms`, default 10 s), silence once connected (`io_timeout_ms`, 10 s), the whole request
   (`total_timeout_ms`, 30 s, at most 120 s). Cancel is noticed within about 50 ms (a DNS lookup inside `sceNetResolverStartNtoa` is aborted
-  with `sceNetResolverAbort`). Four requests at most exist at once; an answer is limited to `max_response` (64 KiB default, 1 MiB hard).
+  with `sceNetResolverAbort`). Eight requests (`NP_HTTPS_SLOTS 8`) at most exist at once; an answer is limited to `max_response` (64 KiB default, 1 MiB hard).
 - Redirects are never followed (`REDIRECT`), compressed answers are refused (`Accept-Encoding: identity`), conflicting `Content-Length`s and
   malformed chunks are `PROTOCOL` errors, a body longer than its `Content-Length` ends the kept connection.
 
@@ -34,7 +34,7 @@ SHA-256 first), or the random generator cannot be seeded, every request fails wi
 
 Certificate dates need the console's date. A Vita whose battery or clock was reset shows 2000 or 2011, where every certificate would look
 "not yet valid" and a player could not tell why. The client therefore compares the RTC (`sceRtcGetCurrentClock`, UTC) with the *build floor*:
-the day `np_https_roots.h` was generated or the day `np_https.cpp` was compiled, whichever is later, minus one day. Earlier than that, the
+the day `np_https_roots.h` was generated (`NP_HTTPS_ROOTS_DAY`) or the fixed source floor `NP_HTTPS_CLOCK_FLOOR_UTC` in `np_https.h` (reproducible across builds; no `__DATE__`), whichever is later, minus one day. Earlier than that, the
 request ends at once with `CLOCK` ("Set your Vita's date and time") and no network is used. Later, certificate dates are checked against the
 RTC; a refusal for `EXPIRED` / `NOT_YET_VALID` is reported as `CERT` with that flag and the log shows the clock next to the certificate's window.
 
@@ -64,8 +64,8 @@ Root-selection research (30 Oct 2026; these research notes did not observe a liv
   been cross-signed by Sectigo's `AAA Certificate Services`; Cloudflare said it would serve the `SSL.com TLS ECC Root CA 2022` chain
   instead. That is why the 2022 roots are in the set.
 - Cloudflare's DigiCert G1 page says Cloudflare's own certificate authorities do not include DigiCert, so neither DigiCert nor Baltimore
-  CyberTrust is needed (Baltimore expired in May 2025 anyway). The VitAdhoc list (GTS R1/R4, ISRG X1, DigiCert G2, USERTrust RSA, Amazon
-  Root 1, GlobalSign R3) covers Google and Let's Encrypt but not SSL.com, and carries four roots Cloudflare does not use.
+  CyberTrust is needed (Baltimore expired in May 2025 anyway). Other ports' lists that include DigiCert G2, Amazon
+  Root 1, and GlobalSign R3 omit SSL.com and carry roots Cloudflare does not use.
 - When a server sends a root cross-signed by an old root (GTS Root R1 signed by GlobalSign, SSL.com Transit signed by Certum), the client
   still ends the chain at *our* copy of the self-signed root: the library looks for the issuer among its trusted roots first.
 
@@ -98,24 +98,21 @@ Both names are the same Worker with the same data. `online/np_service_hosts.h` d
 ## Backends
 
 `np_https.cpp` knows nothing of the TLS library: it uses `np_https_tls.h` (open, handshake, read, write, close_notify, certificate verdict,
-details). The only backend is `np_https_tls_mbedtls.cpp`. mbedtls is not proven on a Vita (the one console-proven TLS stack in these ports is
-OpenSSL 1.0.2 from VitaSDK in Monster Hunter Tri's port), so a second file implementing the same functions over OpenSSL can replace it
+details). The only backend is `np_https_tls_mbedtls.cpp`, and a second file implementing the same functions over OpenSSL can replace it
 without touching the rest; select it with a different `NP_HAVE_*` define in `np_https_tls.h`.
 
 ## Building the library
 
-`dependencies/lock.json` (`network_dependencies`) pins Mbed TLS to tag `mbedtls-3.6.7`, commit `068ff080b369adfac81509f9b57b2afabaf82dc5`
-(3.6.5 is what the vitasdk package recipe builds; 3.6.6 and 3.6.7 are later security releases). `tools/build-mbedtls.py` fetches that commit
+`dependencies/lock.json` (`network_dependencies`) pins Mbed TLS to tag `mbedtls-3.6.8`, commit `82e69999f91126589a28b70dd75b69fbcabe2711`
+(which incorporates CVE-2026-115490 and the non-PSA TLS 1.3 transform-cleanup fix CVE-2026-93843 natively). `tools/build-mbedtls.py` fetches that commit
 exactly like `tools/build-deps.py` does for the other dependencies (never resetting an existing checkout) and builds it with
 `dependencies/Makefile.mbedtls` into a private prefix:
 
     python3 tools/build-mbedtls.py --target both --work <new-dir>   # <new-dir>/mbedtls/{vita,host32}: include/, lib/, build-receipt.json
 
-Nothing is installed into VitaSDK. The pinned checkout is never patched. Only `ssl_tls13_keys.c` is compiled from a verified one-file output
-overlay containing the exact upstream non-PSA TLS 1.3 transform-cleanup backport
-[afa648aa](https://github.com/Mbed-TLS/mbedtls/commit/afa648aa44c698f6f01b1dd653edc3dfbe140355).
-It frees earlier cipher allocations when a later setup step fails; the stable pin and feature profile are unchanged. The lock records patch,
-upstream, original and overlaid source hashes. No PSA-only parent change or TLS 1.2 parser change is bundled.
+Nothing is installed into VitaSDK. The pinned checkout is never patched. With `"patches": []` in `dependencies/lock.json`, `library/ssl_tls13_keys.c`
+is compiled directly from the unmodified 3.6.8 checkout (if a future security backport is ever added, `tools/build-mbedtls.py` supports verified
+one-file output overlays with recorded source/patch/output hashes).
 
 Use a NEW work directory when changing patch, recipe, profile, builder or compiler provenance. Existing prefixes with different provenance
 are rejected, not overwritten; `--rebuild` only rebuilds matching inputs. `build-inputs.json` records this identity, and the final receipt adds

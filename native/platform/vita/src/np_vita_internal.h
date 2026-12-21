@@ -166,6 +166,10 @@ constexpr int kTailLines = 16;
 // Appends the process's log to <devicePath>/<fileName> (rotated to
 // <fileName>.old once it passes 2 MiB). Safe to call before the directory exists.
 void Open(const char* devicePath, const char* fileName = VitaPlatform::kLogFileName);
+// v2.2: if the prior launch did not end cleanly (armed np-launch.txt or np-plan.txt > 0),
+// copy up to 2 MiB of <devicePath>/log.txt to log.crash.1.txt (rotating .1 -> .2 -> .3).
+// Best-effort: call before Open() so prior crash logs survive subsequent launches.
+void PreserveCrashLog(const char* devicePath);
 // Routes stdout and stderr (C stdio and iostreams) into Write(). crash26b: the wrapped printf family bypasses their FILE (np_log_stdio.h).
 void InstallStdioHooks();
 // After the plan (env.txt + defaults): MSC_STDIO_LOCK=0 sends the printf family through newlib's FILE again (1.2). Says which in a [stdio] line.
@@ -290,6 +294,7 @@ bool ReadSlot(int slot, Raw& raw);
 bool ReadDebug(Raw& raw);   // passive observer (renderer debug chords): does not consume the game's tap history
 void SetRumble(int slot, bool on);
 void StopAllRumble();
+void NotifyPowerSuspend();   // D22-12: callback-safe atomic rumble cache invalidation when suspend zeroes actuators
 void InvalidateTapHistory();
 void TapCarryHold(bool on);   // wave 9 MSC_TAP_CARRY
 void TapCarryClear();

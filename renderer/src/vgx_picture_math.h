@@ -59,9 +59,11 @@ inline int RungLodBiasRaw(int rtW, int rtH, int picW, int picH, int percent) {
     return raw < -31 ? -31 : static_cast<int>(raw);
 }
 
-// 1.3 MSC_VITA_SHARPEN_SCALE: how much the picture is stretched on the screen, the geometric mean of the two axes (1: the picture is the screen's size).
+// 1.3 MSC_VITA_SHARPEN_SCALE: how much the picture is stretched on the screen (1: the picture is the screen's size).
+// GFX-4: when only the width is stretched (dh == h, e.g. 800x544 -> 960x544), return the horizontal stretch ratio directly.
 inline float PictureUpscale(int w, int h, int dw, int dh) {
     if (w <= 0 || h <= 0) return 1.0f;
+    if (h == dh) return static_cast<float>(dw) / static_cast<float>(w);
     return std::sqrt(static_cast<float>(dw) / static_cast<float>(w) * static_cast<float>(dh) / static_cast<float>(h));
 }
 // The present's sharpening as a function of the stretch f: nothing below kPlainCopyUpscale (the picture is copied as it is), then k x sqrt(f - 1), at most `cap`. The root is the fit: on

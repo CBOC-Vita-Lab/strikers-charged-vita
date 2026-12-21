@@ -10,6 +10,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
 
 namespace vgx {
@@ -37,27 +38,44 @@ inline float FarThreshold() {   // the window depth (gl_FragCoord.z, 0 near .. 1
     return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);
 }
 
-// Is this the material? Four samplers, the three layer fetches in the generated form, the fog block.
+// Is this the material? Four samplers, the three layer fetches in the generated form (FP32 or FP16 MSC_VGX_FS_HALF=3), the fog block (gl_FragCoord.z or v_fz).
+inline bool IsFloatMaterialHead(const std::string& t) {
+    return t.find("tex = texture2D(u_tex1, uv1).rgba;\n  ras = vec4(0.0);\n  {\n    vec3 rc = (tex.rgb * tex.aaa);") != std::string::npos;
+}
+inline bool IsHalfMaterialHead(const std::string& t) {
+    return t.find("tex = HV4(texture2D(u_tex1, uv1).rgba);\n  ras = HV4(0.0);\n  {\n    HV3 rc = (tex.rgb * tex.aaa);") != std::string::npos;
+}
 inline bool IsMaterial(const std::string& t) {
-    return t.find("tex = texture2D(u_tex1, uv1).rgba;\n  ras = vec4(0.0);\n  {\n    vec3 rc = (tex.rgb * tex.aaa);") != std::string::npos && t.find("texture2D(u_tex0, uv0)") != std::string::npos && t.find("texture2D(u_tex1, uv1).rgba") != std::string::npos && t.find("texture2D(u_tex2, uv2).rgba") != std::string::npos &&
-           t.find("texture2D(u_tex3, uv3).rgba") != std::string::npos && t.find("u_tev[9]") != std::string::npos && t.find("gl_FragCoord.z") != std::string::npos &&
+    return (IsFloatMaterialHead(t) || IsHalfMaterialHead(t)) &&
+           t.find("texture2D(u_tex0, uv0)") != std::string::npos &&
+           t.find("texture2D(u_tex1, uv1).rgba") != std::string::npos &&
+           t.find("texture2D(u_tex2, uv2).rgba") != std::string::npos &&
+           t.find("texture2D(u_tex3, uv3).rgba") != std::string::npos &&
+           t.find("u_tev[9]") != std::string::npos &&
+           (t.find("gl_FragCoord.z") != std::string::npos || t.find("v_fz") != std::string::npos) &&
            t.find("VGX_FRAGDEPTH") == std::string::npos && t.find("discard") == std::string::npos;
 }
 
 // The rewritten text for `mode` (a mix of L1..L3 constants and FAR1..FAR3 far-only constants; BILIN changes no text). false: not the material, or nothing to rewrite.
 inline bool Rewrite(const std::string& in, int mode, const Consts& k, float farThr, std::string& out) {
     if (!IsMaterial(in) || !(mode & (L1 | L2 | L3 | FAR1 | FAR2 | FAR3))) return false;
+    const bool isHalf = IsHalfMaterialHead(in);
     out = in;
     bool needFar = false;
     for (int n = 1; n <= 3; ++n) {
         const bool st = (mode & (1 << (n - 1))) != 0, fr = (mode & (8 << (n - 1))) != 0;
         if (!st && !fr) continue;
-        char call[48], cst[96];
-        std::snprintf(call, sizeof call, "texture2D(u_tex%d, uv%d).rgba", n, n);
-        std::snprintf(cst, sizeof cst, "vec4(%.5f, %.5f, %.5f, %.5f)", k.c[n - 1][0], k.c[n - 1][1], k.c[n - 1][2], k.c[n - 1][3]);
+        char call[64], cst[96];
+        if (isHalf) {
+            std::snprintf(call, sizeof call, "HV4(texture2D(u_tex%d, uv%d).rgba)", n, n);
+            std::snprintf(cst, sizeof cst, "HV4(%.5f, %.5f, %.5f, %.5f)", k.c[n - 1][0], k.c[n - 1][1], k.c[n - 1][2], k.c[n - 1][3]);
+        } else {
+            std::snprintf(call, sizeof call, "texture2D(u_tex%d, uv%d).rgba", n, n);
+            std::snprintf(cst, sizeof cst, "vec4(%.5f, %.5f, %.5f, %.5f)", k.c[n - 1][0], k.c[n - 1][1], k.c[n - 1][2], k.c[n - 1][3]);
+        }
         const size_t at = out.find(call);
         if (at == std::string::npos) return false;
-        const size_t len = std::string(call).size();
+        const size_t len = std::strlen(call);
         // "tex = <call>;" is the statement: find its start to make it an if / else for the far variant
         if (st) out.replace(at, len, cst);
         else {

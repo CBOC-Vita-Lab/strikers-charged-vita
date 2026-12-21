@@ -167,9 +167,16 @@ uint32_t* ReserveSlow(uint32_t words) {
 namespace {
 std::mutex g_syncMtx;
 std::condition_variable g_syncCv;   // player -> game thread: frame decoded / executed
-std::atomic<uint64_t> g_presented{0};
-uint64_t g_decoded = 0, g_executed = 0; // under g_syncMtx
-alignas(64) std::atomic<uint32_t> g_wakeSeq{0};  // bumped (and signalled) at present
+alignas(64) std::atomic<uint64_t> g_presented{0};
+alignas(64) std::atomic<uint64_t> g_decoded{0};
+alignas(64) std::atomic<uint64_t> g_executed{0};
+alignas(64) std::atomic<uint32_t> g_syncWaiters{0}; // threads waiting on g_syncCv (NotifyExecuted/NotifyDecoded skip mutex when 0)
+alignas(64) std::atomic<uint32_t> g_wakeSeq{0};     // bumped (and signalled) at present
+
+struct SyncWaiterGuard {
+    SyncWaiterGuard() { g_syncWaiters.fetch_add(1, std::memory_order_seq_cst); }
+    ~SyncWaiterGuard() { g_syncWaiters.fetch_sub(1, std::memory_order_release); }
+};
 
 // The idle player sleeps for at most a millisecond of *real* time. This must
 // not go through the C library's clock: under the navigation harness's
@@ -186,12 +193,18 @@ void IdleWake() { syscall(SYS_futex, reinterpret_cast<uint32_t*>(&g_wakeSeq), FU
 #elif defined(__vita__)
 // int29/int31: direct Vita kernel binary semaphore (maxCount=1) replaces pthread-embedded mutex/cond on IdleWait/IdleWake (zero g_syncMtx contention on Core 0/2), initialized in InitMode() rather than static init.
 std::atomic<SceUID> g_idleSem{-1};
+std::atomic<int> g_idleSemState{0}; // 0 = uninit, 1 = creating, 2 = ready (lock-free CAS, safe under -fno-threadsafe-statics)
 void InitIdleSem() {
-    if (g_idleSem.load(std::memory_order_acquire) >= 0) return;
-    static std::mutex initMtx;
-    std::lock_guard<std::mutex> lk(initMtx);
-    if (g_idleSem.load(std::memory_order_relaxed) < 0)
+    if (g_idleSemState.load(std::memory_order_acquire) == 2) return;
+    int expected = 0;
+    if (g_idleSemState.compare_exchange_strong(expected, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
         g_idleSem.store(sceKernelCreateSema("vgx_rec_idle", 0, 0, 1, nullptr), std::memory_order_release);
+        g_idleSemState.store(2, std::memory_order_release);
+        return;
+    }
+    while (g_idleSemState.load(std::memory_order_acquire) != 2) {
+        sceKernelDelayThread(100);
+    }
 }
 void IdleWait(uint32_t seen) {
     if (g_wakeSeq.load(std::memory_order_seq_cst) != seen) return;
@@ -256,14 +269,13 @@ void WakePlayerOnce() {
 }
 void PlayerWaitForData() {
     const uint32_t seen = g_wakeSeq.load(std::memory_order_acquire);
-    {
-        // Not while the game thread is already waiting for this frame to be consumed.
-        std::lock_guard<std::mutex> lk(g_syncMtx);
-        if (g_presented.load(std::memory_order_relaxed) > g_decoded) return;
-    }
+    // Not while the game thread is already waiting for this frame to be consumed (lock-free).
+    if (g_presented.load(std::memory_order_acquire) > g_decoded.load(std::memory_order_relaxed)) return;
     g_playerIdle.store(true, std::memory_order_seq_cst);
-    // int28 (Carbon M1): Dekker seq_cst recheck of both wakeSeq AND pending chunk words prevents StoreLoad lost wake.
-    if (g_wakeSeq.load(std::memory_order_seq_cst) != seen || PlayerHasPending()) {
+    // int28 (Carbon M1): Dekker seq_cst recheck of wakeSeq, presented>decoded, AND pending chunk words prevents StoreLoad lost wake.
+    if (g_wakeSeq.load(std::memory_order_seq_cst) != seen ||
+        g_presented.load(std::memory_order_seq_cst) > g_decoded.load(std::memory_order_relaxed) ||
+        PlayerHasPending()) {
         g_playerIdle.store(false, std::memory_order_relaxed);
         return;
     }
@@ -287,42 +299,55 @@ void PlayerWaitForData() {
 // (g_decoded >= n, tested under the mutex); each decode posts the semaphore after the counter was raised, the waiter takes one post per round and tests again. A post
 // cannot be lost (a signal between the predicate test and the block can: VRS, 16 Oct), a surplus post only costs one more round. MSC_VGX_SYNC=cv: the old wait.
 namespace {
+#if defined(__vita__)
 inline bool SemaSync() {
     const bool on = static_cast<bool>(VGX_KNOB([] { const char* e = std::getenv("MSC_VGX_SYNC"); return !(e != nullptr && e[0] == 'c'); }()));
     return on;
 }
-#if defined(__vita__)
-Sema& g_semDecoded = *new Sema(0, "vgx frame decoded");
+alignas(64) std::atomic<bool> g_decodedWaiter{false};
+Sema& g_semDecoded = *new Sema(0, "vgx frame decoded", 1);
 #endif
 } // namespace
 void NotifyDecoded() {
+#if defined(__vita__)
+    if (SemaSync()) {
+        g_decoded.fetch_add(1, std::memory_order_seq_cst);
+        if (g_decodedWaiter.load(std::memory_order_seq_cst) && g_decodedWaiter.exchange(false, std::memory_order_seq_cst))
+            g_semDecoded.Post();
+        if (__builtin_expect(g_syncWaiters.load(std::memory_order_seq_cst) != 0, 0)) {
+            { std::lock_guard<std::mutex> lk(g_syncMtx); }
+            g_syncCv.notify_all();
+        }
+        return;
+    }
+#endif
     {
         std::lock_guard<std::mutex> lk(g_syncMtx);
-        ++g_decoded;
+        g_decoded.fetch_add(1, std::memory_order_release);
     }
     g_syncCv.notify_all();
-#if defined(__vita__)
-    if (SemaSync()) g_semDecoded.Post();
-#endif
 }
 void NotifyExecuted() {
-    {
-        std::lock_guard<std::mutex> lk(g_syncMtx);
-        ++g_executed;
+    g_executed.fetch_add(1, std::memory_order_seq_cst);
+    if (__builtin_expect(g_syncWaiters.load(std::memory_order_seq_cst) != 0, 0)) {
+        { std::lock_guard<std::mutex> lk(g_syncMtx); }
+        g_syncCv.notify_all();
     }
-    g_syncCv.notify_all();
 }
 bool WaitPresented(unsigned timeoutMs) {
     if (g_mode != MODE_THREAD) return true; // These modes submit synchronously.
+    SyncWaiterGuard waiterGuard;
     std::unique_lock<std::mutex> lk(g_syncMtx);
-    const uint64_t n = g_presented.load(std::memory_order_relaxed);
-    return g_syncCv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [n] { return g_executed >= n; });
+    const uint64_t n = g_presented.load(std::memory_order_seq_cst);
+    return g_syncCv.wait_for(lk, std::chrono::milliseconds(timeoutMs), [n] { return g_executed.load(std::memory_order_seq_cst) >= n; });
 }
 // MSC_VGX_ASYNCLOG=1 (VRS, 16 Oct): the counters of the game / player / back end hand-shake for a stall of MSC_VGX_BACKEND_THREAD=1 (read without the lock: a diagnostic).
 void AsyncDump(const char* tag, uint32_t playerStage, uint32_t backStage, uint32_t execCmd, uint64_t handed, uint64_t drawn) {
     const bool got = g_syncMtx.try_lock();
     std::fprintf(stderr, "[vgx-async] %s: presented %llu decoded %llu executed %llu | handed over %llu drawn %llu | player stage %u, back end stage %u, executing cmd type %u #%u | sync mutex %s\n", tag,
-                 static_cast<unsigned long long>(g_presented.load()), static_cast<unsigned long long>(g_decoded), static_cast<unsigned long long>(g_executed),
+                 static_cast<unsigned long long>(g_presented.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(g_decoded.load(std::memory_order_relaxed)),
+                 static_cast<unsigned long long>(g_executed.load(std::memory_order_relaxed)),
                  static_cast<unsigned long long>(handed), static_cast<unsigned long long>(drawn), playerStage, backStage, execCmd >> 24, execCmd & 0xFFFFFFu, got ? "free" : "HELD");
     if (got) g_syncMtx.unlock();
 }
@@ -335,11 +360,268 @@ void PublishSlow() {
     if (g_mode == MODE_IMMEDIATE) AfterCommitSlow();
 }
 
+// ---- MSC_VGX_REC_SHADOW=0|1|2: BP/XF shadow filter & lock-free 2048-entry 2-way state-free DL set
+RecShadow g_recShadow;
+int g_recShadowMode = 0;
+alignas(64) std::atomic<int> g_recShadowEnabled{0};
+
+namespace {
+constexpr uint32_t kDlSets = 1024; // 1024 sets x 2 ways = 2048 entries
+constexpr uint32_t kDlWays = 2;
+constexpr uint32_t kDlPageSlots = 2048; // 4 KiB page epoch table (8 KiB)
+
+struct DlSlot {
+    std::atomic<uint32_t> seq{0};   // seqlock: 0 = empty, odd = writing, even > 0 = stable
+    std::atomic<uint32_t> epoch{0}; // valid iff epoch == sDlEpoch
+    std::atomic<uintptr_t> ptr{0};
+    std::atomic<uint32_t> nbytes{0};
+};
+
+alignas(64) std::atomic<uintptr_t> sDlLo{~uintptr_t(0)};
+alignas(64) std::atomic<uintptr_t> sDlHi{0};
+alignas(64) std::atomic<uint32_t> sDlEpoch{1};
+alignas(64) std::atomic<uint32_t> sDlPageEpoch[kDlPageSlots];
+DlSlot sDlTable[kDlSets][kDlWays];
+uint8_t sDlVictim[kDlSets] = {};
+
+alignas(64) std::atomic<uint64_t> g_shadowVerifyChecked{0};
+alignas(64) std::atomic<uint64_t> g_shadowVerifyBad{0};
+
+inline uint32_t DlSetIndex(uintptr_t p, uint32_t nbytes) {
+    const uint32_t h = static_cast<uint32_t>((p >> 4) * 2654435761u) ^ (nbytes * 0x85EBCA77u);
+    return (h ^ (h >> 15)) & (kDlSets - 1u);
+}
+
+inline uint32_t DlPageIdx(uintptr_t pg) {
+    return static_cast<uint32_t>(pg ^ (pg >> 11)) & (kDlPageSlots - 1u);
+}
+
+inline void RecShadowBump() {
+    if (++g_recShadow.gen == 0u) {
+        std::memset(g_recShadow.bpTag, 0, sizeof g_recShadow.bpTag);
+        std::memset(g_recShadow.xfTag, 0, sizeof g_recShadow.xfTag);
+        g_recShadow.gen = 1u;
+    }
+}
+
+inline void RecShadowInvalidateDlSet() {
+    uint32_t cur = sDlEpoch.load(std::memory_order_acquire);
+    for (;;) {
+        uint32_t next = (cur + 1u == 0u) ? 1u : (cur + 1u);
+        if (sDlEpoch.compare_exchange_weak(cur, next, std::memory_order_seq_cst)) break;
+    }
+}
+
+inline void RecShadowReset() {
+    std::memset(g_recShadow.bpTag, 0, sizeof g_recShadow.bpTag);
+    std::memset(g_recShadow.xfTag, 0, sizeof g_recShadow.xfTag);
+    g_recShadow.gen = 1u;
+    g_recShadow.bpMask = 0x00FFFFFFu;
+    RecShadowInvalidateDlSet();
+}
+
+inline int ReadRecShadowMode() {
+    const long v = EnvInt("MSC_VGX_REC_SHADOW", 0);
+    return (v == 1 || v == 2) ? static_cast<int>(v) : 0;
+}
+
+bool IsStateFreeDl(const void* data, uint32_t nbytes) {
+    if (!data || !nbytes) return false;
+    const uintptr_t p = reinterpret_cast<uintptr_t>(data);
+    const uint32_t ep = sDlEpoch.load(std::memory_order_acquire);
+    const uint32_t set = DlSetIndex(p, nbytes);
+    for (uint32_t w = 0; w < kDlWays; ++w) {
+        const DlSlot& sl = sDlTable[set][w];
+        const uint32_t s0 = sl.seq.load(std::memory_order_acquire);
+        if (s0 == 0u || (s0 & 1u) != 0u) continue;
+        const uint32_t se = sl.epoch.load(std::memory_order_relaxed);
+        const uintptr_t sp = sl.ptr.load(std::memory_order_relaxed);
+        const uint32_t sn = sl.nbytes.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (sl.seq.load(std::memory_order_relaxed) == s0 && se == ep && sp == p && sn == nbytes) {
+            return sDlEpoch.load(std::memory_order_acquire) == ep;
+        }
+    }
+    return false;
+}
+} // namespace
+
+void RecShadowSetMode(int mode) {
+    const int m = (mode == 1 || mode == 2) ? mode : 0;
+    const int prev = g_recShadowEnabled.load(std::memory_order_relaxed);
+    g_recShadowMode = m;
+    if (m != prev) {
+        RecShadowBump();
+        RecShadowInvalidateDlSet();
+    }
+    g_recShadowEnabled.store(m, std::memory_order_release);
+}
+
+bool HasStateFreeDl(const void* data, uint32_t nbytes) {
+    if (g_recShadowEnabled.load(std::memory_order_relaxed) == 0) return false;
+    if (!data || !nbytes) return false;
+    const uintptr_t p = reinterpret_cast<uintptr_t>(data);
+    const uint32_t ep = sDlEpoch.load(std::memory_order_acquire);
+    const uint32_t set = DlSetIndex(p, nbytes);
+    for (uint32_t w = 0; w < kDlWays; ++w) {
+        const DlSlot& sl = sDlTable[set][w];
+        const uint32_t s0 = sl.seq.load(std::memory_order_relaxed);
+        if (s0 != 0u && (s0 & 1u) == 0u &&
+            sl.epoch.load(std::memory_order_relaxed) == ep &&
+            sl.ptr.load(std::memory_order_relaxed) == p &&
+            sl.nbytes.load(std::memory_order_relaxed) == nbytes)
+            return true;
+    }
+    return false;
+}
+
+void NoteStateFreeDl(const void* data, uint32_t nbytes, uint64_t guestEpochBefore) {
+    if (g_recShadowEnabled.load(std::memory_order_relaxed) == 0) return;
+    if (!data || !nbytes) return;
+    const uintptr_t p = reinterpret_cast<uintptr_t>(data);
+    const uintptr_t end = p + nbytes;
+    if (end < p) return;
+    const uint32_t ep = sDlEpoch.load(std::memory_order_acquire);
+    const uint32_t set = DlSetIndex(p, nbytes);
+
+    // Read-only fast path: already present at current epoch -> zero stores (zero cache-line bouncing).
+    for (uint32_t w = 0; w < kDlWays; ++w) {
+        const DlSlot& sl = sDlTable[set][w];
+        const uint32_t s0 = sl.seq.load(std::memory_order_relaxed);
+        if (s0 != 0u && (s0 & 1u) == 0u &&
+            sl.epoch.load(std::memory_order_relaxed) == ep &&
+            sl.ptr.load(std::memory_order_relaxed) == p &&
+            sl.nbytes.load(std::memory_order_relaxed) == nbytes)
+            return;
+    }
+
+    // Widen [sDlLo, sDlHi] BEFORE publishing the slot.
+    uintptr_t curLo = sDlLo.load(std::memory_order_relaxed);
+    while (p < curLo && !sDlLo.compare_exchange_weak(curLo, p, std::memory_order_relaxed)) {}
+    uintptr_t curHi = sDlHi.load(std::memory_order_relaxed);
+    while (end > curHi && !sDlHi.compare_exchange_weak(curHi, end, std::memory_order_relaxed)) {}
+
+    // Stamp covered 4 KiB pages with ep BEFORE publishing the slot.
+    const uintptr_t pg0 = p >> 12, pg1 = (end - 1u) >> 12;
+    if (pg1 - pg0 < kDlPageSlots) {
+        for (uintptr_t pg = pg0; pg <= pg1; ++pg) {
+            auto& pe = sDlPageEpoch[DlPageIdx(pg)];
+            if (pe.load(std::memory_order_relaxed) != ep) pe.store(ep, std::memory_order_relaxed);
+        }
+    } else {
+        for (uint32_t i = 0; i < kDlPageSlots; ++i) sDlPageEpoch[i].store(ep, std::memory_order_relaxed);
+    }
+
+    // Full fence: range + page stamps visible to RecShadowNotifyWrite before we recheck ep and guest writes.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    if (sDlEpoch.load(std::memory_order_relaxed) != ep) return;
+    if (guestEpochBefore != UINT64_MAX) {
+        const uint64_t epNow = vgx::GuestWriteEpoch();
+        if (epNow != guestEpochBefore) {
+            const vgx::HostRange range{data, nbytes};
+            if (vgx::GuestWritesTouch(guestEpochBefore, epNow, &range, 1)) return;
+        }
+    }
+
+    uint32_t way = 0;
+    if (sDlTable[set][0].seq.load(std::memory_order_relaxed) == 0u || sDlTable[set][0].epoch.load(std::memory_order_relaxed) != ep) way = 0;
+    else if (sDlTable[set][1].seq.load(std::memory_order_relaxed) == 0u || sDlTable[set][1].epoch.load(std::memory_order_relaxed) != ep) way = 1;
+    else way = (sDlVictim[set]++ & 1u);
+
+    DlSlot& sl = sDlTable[set][way];
+    const uint32_t s = sl.seq.load(std::memory_order_relaxed);
+    const uint32_t odd = (s + 1u) | 1u;
+    const uint32_t even = (odd + 1u == 0u) ? 2u : (odd + 1u);
+    sl.seq.store(odd, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    sl.ptr.store(p, std::memory_order_relaxed);
+    sl.nbytes.store(nbytes, std::memory_order_relaxed);
+    sl.epoch.store(ep, std::memory_order_relaxed);
+    sl.seq.store(even, std::memory_order_release);
+}
+
+void RecShadowNotifyWrite(const void* hostPtr, uint32_t size) {
+    if (g_recShadowEnabled.load(std::memory_order_relaxed) == 0) return;
+    if (!hostPtr || !size) return;
+    const uintptr_t p = reinterpret_cast<uintptr_t>(hostPtr);
+    const uintptr_t end = p + size;
+    if (end < p) return;
+    // Full fence: guest write epoch/log update visible to NoteStateFreeDl before we read [sDlLo, sDlHi] and page stamps.
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    const uintptr_t lo = sDlLo.load(std::memory_order_acquire);
+    const uintptr_t hi = sDlHi.load(std::memory_order_acquire);
+    if (lo >= hi || end <= lo || p >= hi) return;
+
+    const uint32_t ep = sDlEpoch.load(std::memory_order_acquire);
+    const uintptr_t pg0 = p >> 12, pg1 = (end - 1u) >> 12;
+    bool hit = (pg1 - pg0) >= 64u;
+    if (!hit) {
+        for (uintptr_t pg = pg0; pg <= pg1; ++pg) {
+            if (sDlPageEpoch[DlPageIdx(pg)].load(std::memory_order_acquire) == ep) {
+                hit = true;
+                break;
+            }
+        }
+    }
+    if (hit) {
+        uint32_t expected = ep;
+        const uint32_t nextEp = (ep + 1u == 0u) ? 1u : (ep + 1u);
+        sDlEpoch.compare_exchange_strong(expected, nextEp, std::memory_order_seq_cst);
+    }
+}
+
+void RecShadowVerifyBp(uint8_t reg, uint32_t want, uint32_t actual) {
+    g_shadowVerifyChecked.fetch_add(1, std::memory_order_relaxed);
+    if (actual != want) {
+        if (g_shadowVerifyBad.fetch_add(1, std::memory_order_relaxed) < 16)
+            std::fprintf(stderr, "[recshadow] MISMATCH BP 0x%02X: shadow expected 0x%06X, player has 0x%06X\n", reg, want, actual);
+    }
+}
+
+void RecShadowVerifyXf(uint32_t addr, uint32_t count, const uint32_t* want, const uint32_t* actualXf, uint32_t matIdxA, uint32_t matIdxB) {
+    g_shadowVerifyChecked.fetch_add(1, std::memory_order_relaxed);
+    for (uint32_t i = 0; i < count; ++i) {
+        const uint32_t a = addr + i;
+        if (a < 0x1000u || a >= 0x1058u) {
+            if (g_shadowVerifyBad.fetch_add(1, std::memory_order_relaxed) < 16)
+                std::fprintf(stderr, "[recshadow] MISMATCH XF out-of-range addr 0x%04X\n", a);
+            return;
+        }
+        const uint32_t actual = actualXf[a - 0x1000u];
+        const bool mtxBad = (a == 0x1018u && matIdxA != want[i]) || (a == 0x1019u && matIdxB != want[i]);
+        if (actual != want[i] || mtxBad) {
+            if (g_shadowVerifyBad.fetch_add(1, std::memory_order_relaxed) < 16)
+                std::fprintf(stderr, "[recshadow] MISMATCH XF 0x%04X: shadow expected 0x%08X, player has 0x%08X (matA 0x%08X matB 0x%08X)\n",
+                             a, want[i], actual, matIdxA, matIdxB);
+            return;
+        }
+    }
+}
+
+uint64_t RecShadowVerifyChecked() { return g_shadowVerifyChecked.load(std::memory_order_acquire); }
+uint64_t RecShadowVerifyMismatches() { return g_shadowVerifyBad.load(std::memory_order_acquire); }
+void RecShadowResetVerifyStats() {
+    g_shadowVerifyChecked.store(0, std::memory_order_release);
+    g_shadowVerifyBad.store(0, std::memory_order_release);
+}
+void Flush() { RecShadowBump(); }
+
+namespace {
+std::atomic<int> g_initModeState{0}; // 0 = uninit, 1 = initializing, 2 = done (lock-free CAS, safe under -fno-threadsafe-statics)
+} // namespace
 void InitMode() {
-    static bool done = false;
-    if (done) return;
-    done = true;
+    if (g_initModeState.load(std::memory_order_acquire) == 2) return;
+    int expected = 0;
+    if (!g_initModeState.compare_exchange_strong(expected, 1, std::memory_order_acq_rel, std::memory_order_acquire)) {
+        while (g_initModeState.load(std::memory_order_acquire) != 2) {
+#if defined(__vita__)
+            sceKernelDelayThread(100);
+#endif
+        }
+        return;
+    }
     GxdInit();
+    RecShadowSetMode(ReadRecShadowMode());
     const char* m = std::getenv("MSC_VGX_PLAY");
     if (m && !std::strcmp(m, "immediate")) g_mode = MODE_IMMEDIATE;
     else if (m && !std::strcmp(m, "frame")) g_mode = MODE_FRAME;
@@ -349,6 +631,7 @@ void InitMode() {
 #if defined(__vita__)
     InitIdleSem();
 #endif
+    g_initModeState.store(2, std::memory_order_release);
 }
 
 // MSC_VGX_RECSTAT=1: every 600 presents one line with the size of the record stream the game
@@ -369,6 +652,7 @@ static void RecordStreamStat() {
 
 void Present(bool waitExecuted, uint64_t latencyTag) {
     workload::ProducerTick(); // (MSC_VGX_WORKLOAD_PROBE: the send column)
+    RecShadowBump();
     if(latencyTag){
         uint32_t* r = Reserve(3);
         r[0] = Hdr(R_PRESENT,1);
@@ -392,8 +676,28 @@ void Present(bool waitExecuted, uint64_t latencyTag) {
         if (g_mode == MODE_FRAME) PlayPending();
         return; // FrontPresent handed the buffer to the render thread synchronously
     }
+#if defined(__vita__)
+    if (SemaSync() && !waitExecuted) {
+        const uint64_t n = g_presented.fetch_add(1, std::memory_order_seq_cst) + 1;
+        g_wakeSeq.fetch_add(1, std::memory_order_seq_cst);
+        if (g_playerIdle.load(std::memory_order_seq_cst) && g_playerIdle.exchange(false, std::memory_order_seq_cst))
+            IdleWake();
+        if (g_decoded.load(std::memory_order_acquire) < n) {
+            while (g_decoded.load(std::memory_order_acquire) < n) {
+                g_decodedWaiter.store(true, std::memory_order_seq_cst);
+                if (g_decoded.load(std::memory_order_seq_cst) >= n) break;
+                g_semDecoded.Wait(); // (Sema::Wait handles GsWait internally on blocking wait; do not nest GsWait)
+            }
+            g_decodedWaiter.store(false, std::memory_order_relaxed);
+        }
+        g_wakeCheckArmed = true;
+        g_commitSinceWake = 0;
+        return;
+    }
+#endif
+    SyncWaiterGuard waiterGuard;
     std::unique_lock<std::mutex> lk(g_syncMtx);
-    const uint64_t n = g_presented.fetch_add(1, std::memory_order_relaxed) + 1;
+    const uint64_t n = g_presented.fetch_add(1, std::memory_order_seq_cst) + 1;
 #if defined(__vita__)
     g_wakeSeq.fetch_add(1, std::memory_order_seq_cst);
     if (g_playerIdle.load(std::memory_order_seq_cst) && g_playerIdle.exchange(false, std::memory_order_seq_cst))
@@ -404,21 +708,9 @@ void Present(bool waitExecuted, uint64_t latencyTag) {
 #endif
     struct GsWait { GsWait() { if (NpGsWaitBegin) NpGsWaitBegin(); } ~GsWait() { if (NpGsWaitEnd) NpGsWaitEnd(); } } gsWait;   // (MSC_GSPLIT: the hand-over wait below is blocked time, not CPU)
     if (waitExecuted) {
-        g_syncCv.wait(lk, [n] { return g_executed >= n; });
+        g_syncCv.wait(lk, [n] { return g_executed.load(std::memory_order_seq_cst) >= n; });
     } else {
-#if defined(__vita__)
-        if (SemaSync()) {
-            while (g_decoded < n) {
-                lk.unlock();
-                g_semDecoded.Wait();
-                lk.lock();
-            }
-            g_wakeCheckArmed = true;
-            g_commitSinceWake = 0;
-            return;
-        }
-#endif
-        g_syncCv.wait(lk, [n] { return g_decoded >= n; });
+        g_syncCv.wait(lk, [n] { return g_decoded.load(std::memory_order_seq_cst) >= n; });
     }
     g_wakeCheckArmed = true;
     g_commitSinceWake = 0;
@@ -466,9 +758,11 @@ static void RecFastStats() { std::fprintf(stderr, "[recfast] BPSlow calls %llu, 
 void Reset() {
     g_recFast = EnvInt("MSC_REC_FAST", 1) != 0;
     g_recBreak = EnvInt("MSC_REC_FAST_BREAK", 0);
+    RecShadowSetMode(ReadRecShadowMode());
     if (EnvInt("MSC_REC_FAST_STATS", 0)) std::atexit(RecFastStats);
     GxdInit();
     ShadowReset();
+    RecShadowReset();
     g_vtxSent.valid = false;
     g_wakeCheckArmed = true;
     g_commitSinceWake = 0;
@@ -568,7 +862,18 @@ void LoadXFBE(uint32_t addr, uint32_t count, const void* be) {
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t w;
         std::memcpy(&w, s + 4 * i, 4);
-        r[2 + i] = __builtin_bswap32(w);
+        const uint32_t bw = __builtin_bswap32(w);
+        r[2 + i] = bw;
+        const uint32_t a = addr + i;
+        if (__builtin_expect(a >= 0x1000u && a < 0x1058u, 0)) {
+            if (a == 0x1018u) gs.matIdxA = bw;
+            else if (a == 0x1019u) gs.matIdxB = bw;
+            gs.xfReg[a - 0x1000u] = bw;
+            if (g_recShadowMode != 0) {
+                g_recShadow.xfVal[a - 0x1000u] = bw;
+                g_recShadow.xfTag[a - 0x1000u] = g_recShadow.gen;
+            }
+        }
     }
     CommitState(2 + count);
 }
@@ -602,18 +907,22 @@ void BPSlow(uint32_t rv) {
     const uint32_t val = rv & 0x00FFFFFFu;
     if (reg == 0xFE) { // mask for the next write only
         gs.bpMask = val;
+        g_recShadow.bpMask = val;
         return;
     }
+    const bool wasMasked = gs.bpMask != 0x00FFFFFFu;
     const uint32_t nv = (gs.bp[reg] & ~gs.bpMask) | (val & gs.bpMask);
     gs.bpMask = 0x00FFFFFFu;
     if (reg >= 0xE0 && reg <= 0xE7) {
         // TEV colour registers and konst colours share an address: always forwarded.
         gs.bp[reg] = nv;
+        g_recShadow.bpMask = 0x00FFFFFFu;
         Emit1State(R_BP, 0, (static_cast<uint32_t>(reg) << 24) | nv);
         return;
     }
     switch (reg) {
     case 0x45: case 0x47: case 0x48: // PE done / tokens: frame sync is handled by the HLE
+        g_recShadow.bpMask = 0x00FFFFFFu;
         return;
     case 0x52:
         VGX_LOG_N(4, "raw BP EFB-copy trigger 0x%06X ignored (copies arrive through GXCopyTex/GXCopyDisp)\n", nv);
@@ -629,14 +938,40 @@ void BPSlow(uint32_t rv) {
     // register since (the shadow, like the SDK's, only sees API calls). The
     // player drops writes that change nothing.
     gs.bp[reg] = nv;
-    Emit1State(R_BP, 0, (static_cast<uint32_t>(reg) << 24) | nv);
+    uint32_t aux = 0;
+    if (__builtin_expect(g_recShadowMode != 0, 0)) {
+        if (wasMasked) {
+            ++g_recShadow.bpTotal;
+            g_recShadow.bpMask = 0x00FFFFFFu;
+            if (RecShadowBpAllowed(reg)) {
+                g_recShadow.bpVal[reg] = nv;
+                g_recShadow.bpTag[reg] = g_recShadow.gen;
+            }
+        } else if (RecShadowCheckBP(reg, nv)) {
+            if (g_recShadowMode == 1) return;
+            aux = 1;
+        }
+    } else {
+        g_recShadow.bpMask = 0x00FFFFFFu;
+    }
+    Emit1State(R_BP, aux, (static_cast<uint32_t>(reg) << 24) | nv);
 }
 
 void BPFieldSlow(uint8_t reg, int shift, int count, uint32_t value) {
+    if (__builtin_expect(gs.bpMask != 0x00FFFFFFu, 0)) gs.bpMask = 0x00FFFFFFu;
     const uint32_t mask = ((1u << count) - 1u) << shift;
     const uint32_t nv = ((gs.bp[reg] & ~mask) | ((value << shift) & mask)) & 0x00FFFFFFu;
     gs.bp[reg] = nv;
-    Emit1State(R_BP, 0, (static_cast<uint32_t>(reg) << 24) | nv);
+    uint32_t aux = 0;
+    if (__builtin_expect(g_recShadowMode != 0, 0)) {
+        if (RecShadowCheckBPField(reg, nv)) {
+            if (g_recShadowMode == 1) return;
+            aux = 1;
+        }
+    } else if (__builtin_expect(g_recShadow.bpMask != 0x00FFFFFFu, 0)) {
+        g_recShadow.bpMask = 0x00FFFFFFu;
+    }
+    Emit1State(R_BP, aux, (static_cast<uint32_t>(reg) << 24) | nv);
 }
 
 void XF(uint32_t addr, uint32_t count, const uint32_t* w) {
@@ -650,8 +985,42 @@ void XF(uint32_t addr, uint32_t count, const uint32_t* w) {
             }
         }
     }
+    uint32_t aux = count;
+    if (__builtin_expect(g_recShadowMode != 0 && count > 0 && addr + count > 0x1000u && addr < 0x1058u, 0)) {
+        if (addr >= 0x1000u && addr + count <= 0x1058u) {
+            ++g_recShadow.xfTotal;
+            bool same = true;
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t k = (addr - 0x1000u) + i;
+                if (g_recShadow.xfTag[k] != g_recShadow.gen || g_recShadow.xfVal[k] != w[i]) {
+                    same = false;
+                    break;
+                }
+            }
+            if (same) {
+                ++g_recShadow.xfDrop;
+                if (g_recShadowMode == 1) return;
+                aux = count | kRecShadowXfFlag;
+            } else {
+                for (uint32_t i = 0; i < count; ++i) {
+                    const uint32_t k = (addr - 0x1000u) + i;
+                    g_recShadow.xfVal[k] = w[i];
+                    g_recShadow.xfTag[k] = g_recShadow.gen;
+                }
+            }
+        } else {
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint32_t a = addr + i;
+                if (a >= 0x1000u && a < 0x1058u) {
+                    const uint32_t k = a - 0x1000u;
+                    g_recShadow.xfVal[k] = w[i];
+                    g_recShadow.xfTag[k] = g_recShadow.gen;
+                }
+            }
+        }
+    }
     uint32_t* r = Reserve(2 + count);
-    r[0] = Hdr(R_XF, count);
+    r[0] = Hdr(R_XF, aux);
     r[1] = addr;
     CopyWords(r + 2, w, count);
     CommitState(2 + count);
@@ -739,6 +1108,14 @@ void Tlut(int idx, const TlutObj& obj) {
 
 void Stream(const uint8_t* data, uint32_t nbytes, bool mayWriteCp) {
     if (mayWriteCp) g_vtxSent.valid = false;
+    if (__builtin_expect(g_recShadowMode != 0, 0)) {
+        if (IsStateFreeDl(data, nbytes)) {
+            ++g_recShadow.dlHits;
+        } else {
+            ++g_recShadow.dlMisses;
+            RecShadowBump();
+        }
+    }
     // Display lists in guest RAM go by reference. Everything else (register
     // packets cut out of the HLE's FIFO ring, flattened lists in scratch
     // buffers) is copied; so are short guest streams, for which a copy is
@@ -786,6 +1163,7 @@ void CopyTex(const void* dest, bool clear) {
     Commit(7);
 }
 void CopyDisp(bool clear) {
+    RecShadowBump();
     uint32_t* r = Reserve(3);
     r[0] = Hdr(R_COPY_DISP, clear ? 1u : 0u);
     r[1] = Pack16(gs.dispCopySrc.x, gs.dispCopySrc.y);
@@ -933,3 +1311,7 @@ void ImmMtxIdx(int attr, uint8_t idx) {
 }
 
 } // namespace vgx::rec
+
+extern "C" void vgx_rec_shadow_notify_write(const void* hostPtr, uint32_t size) {
+    vgx::rec::RecShadowNotifyWrite(hostPtr, size);
+}

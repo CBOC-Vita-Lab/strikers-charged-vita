@@ -1,6 +1,7 @@
 // Held polls (wave 9): a poll with wait=<sec> is answered when something changes or after that long, inside the object, for one request instead of many.
 import { describe, it, expect } from 'vitest';
 import { makeVirtual, signUp, startMatch } from '../helpers.js';
+import { createHolds } from '../../src/core/hold.js';
 
 const ep = (n) => ({ public: `203.0.113.${n}:41000`, local: `192.168.1.${n}:41000`, nonce: 'AAAAAAAAAAA=' });
 
@@ -143,6 +144,62 @@ describe('held room polls', () => {
     expect(h.res.data.state).toBe('closed');
     void version;
   });
+
+  it('leaveRoom on a started ranked room immediately wakes the staying peer held poll with peer.link === "lost"', async () => {
+    const srv = makeVirtual({ MIN_MATCH_SEC: '60' });
+    const a = await signUp(srv, 'RankStay1');
+    const b = await signUp(srv, 'RankLeav2');
+    await srv.call('POST', '/v1/ranked/queue', undefined, a.token);
+    const q = await srv.call('POST', '/v1/ranked/queue', undefined, b.token);
+    const code = q.data.roomCode;
+    await startMatch(srv, a, b, code);
+    const viewA = (await srv.call('GET', `/v1/rooms/${code}`, undefined, a.token)).data;
+    expect(viewA.state).toBe('started');
+    expect(viewA.peer.link).toBe('ok');
+    const heldA = srv.start('GET', `/v1/rooms/${code}?v=${viewA.version}&wait=45`, undefined, a.token);
+    await srv.advance(3000);
+    expect(heldA.settled).toBe(false);
+    // B leaves the started ranked room -> room stays started for A, bumps version, wakes A's held poll immediately with peer.link: 'lost'
+    const lv = await srv.call('POST', `/v1/rooms/${code}/leave`, {}, b.token);
+    expect(lv.status).toBe(200);
+    await srv.advance(0);
+    expect(heldA.settled).toBe(true);
+    expect(heldA.at - heldA.startedAt).toBe(3000);
+    expect(heldA.res.data.changed).toBe(true);
+    expect(heldA.res.data.state).toBe('started');
+    expect(heldA.res.data.version).toBe(viewA.version + 1);
+    expect(heldA.res.data.peer.link).toBe('lost');
+  });
+
+  it('settling a ranked match wakes only its own room held poll and does NOT wake unrelated open rooms', async () => {
+    const srv = makeVirtual({ MIN_MATCH_SEC: '0' });
+    const a = await signUp(srv, 'MatchA1');
+    const b = await signUp(srv, 'MatchB2');
+    const c = await signUp(srv, 'OtherC3');
+    await srv.call('POST', '/v1/ranked/queue', undefined, a.token);
+    const q = await srv.call('POST', '/v1/ranked/queue', undefined, b.token);
+    const matchCode = q.data.roomCode;
+    const matchId = q.data.room.matchId;
+    await startMatch(srv, a, b, matchCode);
+    const otherRoom = (await srv.call('POST', '/v1/rooms', undefined, c.token)).data;
+    const vMatch = (await srv.call('GET', `/v1/rooms/${matchCode}`, undefined, a.token)).data.version;
+    const hMatch = srv.start('GET', `/v1/rooms/${matchCode}?v=${vMatch}&wait=45`, undefined, a.token);
+    const hOther = srv.start('GET', `/v1/rooms/${otherRoom.code}?v=${otherRoom.version}&wait=45`, undefined, c.token);
+    await srv.advance(2000);
+    expect(hMatch.settled).toBe(false);
+    expect(hOther.settled).toBe(false);
+    const resBody = { result: 0, score0: 3, score1: 1, checksum: 'deadbeefcafe0099' };
+    await srv.call('POST', `/v1/matches/${matchId}/result`, resBody, a.token);
+    await srv.call('POST', `/v1/matches/${matchId}/result`, resBody, b.token);
+    await srv.advance(0);
+    expect(hMatch.settled).toBe(true);
+    expect(hMatch.res.data.state).toBe('closed');
+    expect(hMatch.res.data.closedReason).toBe('match_over');
+    // Unrelated room C must remain parked (scoped wake, not dirty.roomsAll)
+    expect(hOther.settled).toBe(false);
+    await srv.advance(45000);
+    expect(hOther.settled).toBe(true);
+  });
 });
 
 describe('held queue polls', () => {
@@ -208,5 +265,129 @@ describe('held queue polls', () => {
     expect(j.res.data.status).toBe('matched');
     expect(h.settled).toBe(true);
     expect(h.res.data.status).toBe('matched');
+  });
+
+  it('SRV-5: 0<->1 queue transitions wake held polls respecting the 5 s hold floor; 1->2 joins do not stampede', async () => {
+    const srv = makeVirtual();
+    const a = await signUp(srv, 'WaitR1');
+    const b = await signUp(srv, 'WaitQ2');
+    const c = await signUp(srv, 'WaitQ3');
+    // Put B and C on incompatible builds so C joining Quick does not pair with B
+    await srv.call('POST', '/v1/ranked/queue', { mode: 'ranked' }, a.token);
+    const ha = srv.start('GET', '/v1/ranked/queue?wait=30', undefined, a.token);
+    await srv.advance(5000);
+    expect(ha.settled).toBe(false);
+    // B joins Quick (0 -> 1 transition): A has already held >= 5 s, so A wakes immediately with searchingQuick=1
+    await srv.call('POST', '/v1/ranked/queue', { mode: 'quick' }, b.token, { 'x-msc-build': '11111111' });
+    await srv.advance(0);
+    expect(ha.settled).toBe(true);
+    expect(ha.at - ha.startedAt).toBe(5000);
+    expect(ha.res.data.status).toBe('queued');
+    expect(ha.res.data.live).toMatchObject({ searchingRanked: 1, searchingQuick: 1 });
+    // Now A holds again and C joins Quick (1 -> 2, does NOT cross 0 <-> 1): must NOT wake A!
+    const ha2 = srv.start('GET', '/v1/ranked/queue?wait=30', undefined, a.token);
+    await srv.advance(6000);
+    expect(ha2.settled).toBe(false);
+    await srv.call('POST', '/v1/ranked/queue', { mode: 'quick' }, c.token, { 'x-msc-build': '22222222' });
+    await srv.advance(0);
+    expect(ha2.settled).toBe(false);
+    // C leaves Quick (2 -> 1): still must NOT wake A
+    await srv.call('DELETE', '/v1/ranked/queue', undefined, c.token);
+    await srv.advance(0);
+    expect(ha2.settled).toBe(false);
+    // B leaves Quick (1 -> 0): wakes A immediately (already held >= 5 s) with searchingQuick=0
+    await srv.call('DELETE', '/v1/ranked/queue', undefined, b.token);
+    await srv.advance(0);
+    expect(ha2.settled).toBe(true);
+    expect(ha2.res.data.live).toMatchObject({ searchingRanked: 1, searchingQuick: 0 });
+    // Early unmatched wake (< 5 s held) obeys the 5 s hold floor before breaking
+    const ha3 = srv.start('GET', '/v1/ranked/queue?wait=30', undefined, a.token);
+    await srv.advance(2000);
+    await srv.call('POST', '/v1/ranked/queue', { mode: 'quick' }, b.token);
+    await srv.advance(0);
+    expect(ha3.settled).toBe(false);
+    await srv.advance(3000);
+    expect(ha3.settled).toBe(true);
+    expect(ha3.at - ha3.startedAt).toBe(5000);
+    expect(ha3.res.data.live).toMatchObject({ searchingRanked: 1, searchingQuick: 1 });
+  });
+
+  it('SRV-5: rapid plain queue polls within 8 s do not amplify UPDATE queue SET last_poll_ms writes', async () => {
+    const srv = makeVirtual();
+    const a = await signUp(srv, 'RapQ1');
+    await srv.call('POST', '/v1/ranked/queue', undefined, a.token);
+    let writes = 0;
+    const real = srv.store.sql.exec.bind(srv.store.sql);
+    srv.store.sql.exec = (q, ...b) => { if (/^\s*UPDATE queue SET last_poll_ms/i.test(q)) writes++; return real(q, ...b); };
+    for (let i = 0; i < 4; i++) {
+      await srv.advance(1500);
+      const r = await srv.call('GET', '/v1/ranked/queue', undefined, a.token);
+      expect(r.data.status).toBe('queued');
+      expect(r.data.link).toBe('ok');
+    }
+    expect(writes).toBe(0);
+    await srv.advance(2500); // total 8.5 s -> writes once
+    await srv.call('GET', '/v1/ranked/queue', undefined, a.token);
+    expect(writes).toBe(1);
+  });
+
+  it('SRV-11: overlapping held queue polls for the same player stay ref-counted (old poll ending does not clear presence)', async () => {
+    const srv = makeVirtual({ QUEUE_BASE_WINDOW: '1000' });
+    const a = await signUp(srv, 'RefQ1');
+    const b = await signUp(srv, 'RefQ2');
+    await srv.call('POST', '/v1/ranked/queue', undefined, a.token);
+    const hOld = srv.start('GET', '/v1/ranked/queue?wait=5', undefined, a.token);
+    await srv.advance(3000);
+    const hNew = srv.start('GET', '/v1/ranked/queue?wait=25', undefined, a.token);
+    await srv.advance(2500);
+    expect(hOld.settled).toBe(true);
+    expect(hNew.settled).toBe(false);
+    // Advance past LINK_LOST_SEC (15 s) from last poll write while hNew is still open -> A must still be pairable
+    await srv.advance(16000);
+    expect(hNew.settled).toBe(false);
+    const j = srv.start('POST', '/v1/ranked/queue', undefined, b.token);
+    await srv.advance(0);
+    expect(j.res.data.status).toBe('matched');
+    expect(hNew.settled).toBe(true);
+    expect(hNew.res.data.status).toBe('matched');
+  });
+
+  it('aborted AbortController immediately ends holds.wait with "abort" and cleans up parked state', async () => {
+    const holds = createHolds();
+    const ac1 = new AbortController();
+    const p1 = holds.wait('room:ABCDEF', 60_000, ac1.signal);
+    expect(holds.parked()).toBe(1);
+    ac1.abort();
+    expect(await p1).toBe('abort');
+    expect(holds.parked()).toBe(0);
+    expect(holds.has('room:ABCDEF')).toBe(false);
+
+    // Already-aborted signal resolves immediately without parking
+    const ac2 = new AbortController();
+    ac2.abort();
+    expect(await holds.wait('room:ABCDEF', 60_000, ac2.signal)).toBe('abort');
+    expect(holds.parked()).toBe(0);
+
+    // Aborted Request on a held room poll exits immediately without re-running handler / stamping presence
+    const presence = new Map();
+    const srv = makeVirtual({}, { deps: { presence } });
+    const { a, code, version } = await host(srv, 'AbtH1');
+    const ac3 = new AbortController();
+    const req = new Request(`https://test.invalid/v1/rooms/${code}?v=${version}&wait=30`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${a.token}`, 'cf-connecting-ip': '198.51.100.77' },
+      signal: ac3.signal,
+    });
+    const pReq = srv.app.handle(req);
+    for (let i = 0; i < 20 && srv.app.holds.parked() === 0; i++) await new Promise((r) => setImmediate(r));
+    expect(srv.app.holds.parked()).toBe(1);
+    const stampBefore = presence.get(`${code}:0`);
+    await srv.advance(5000);
+    expect(srv.app.holds.parked()).toBe(1);
+    ac3.abort();
+    await pReq;
+    expect(srv.app.holds.parked()).toBe(0);
+    // Presence was stamped at initial request and NOT re-stamped at T+5000 on abort
+    expect(presence.get(`${code}:0`)).toBe(stampBefore);
   });
 });

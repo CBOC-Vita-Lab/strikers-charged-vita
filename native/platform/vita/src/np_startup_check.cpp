@@ -76,6 +76,7 @@ void RendererFailed(bool compilerPresent, Message& out, int cause) {
         out.category = "the shader compiler is missing";
         Add(out, "The game needs the Vita's shader compiler module, which was not found. Copy libshacccg.suprx to:");
         AddPath(out, "    ", kCompilerPaths[0]);
+        Add(out, "Run ShaRKBR33D on your Vita to extract libshacccg.suprx automatically.");
         Add(out, "VitaShell can copy it there: put it in ux0:VPK, press Triangle, Copy, then open ur0:data and Paste.");
         Add(out, "The CBOC Vita Installer does this for you.");
     } else {

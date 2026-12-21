@@ -12,6 +12,7 @@
 #include "vgx_interp.h"
 #include "vgx_workload.h"
 #include "vgx_sync.h"   // (vgx_fepar.inc)
+#include "vgx_vita_fpu.h"
 #include "vgx_rec.h"
 #include <pthread.h>
 #include <time.h>
@@ -135,7 +136,7 @@ std::unordered_set<uint32_t> g_progSeen;
 std::unordered_set<uint32_t> g_matchProg;   // pair keys marked, in this run's ids
 uint32_t g_warmOrderMarked = 0, g_warmOrderFront = 0;
 bool WarmOrderOn() {
-    static const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_WARM_ORDER", 0) != 0));
+    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_WARM_ORDER", 0) != 0));
     return on;
 }
 struct VariantHash {
@@ -551,6 +552,81 @@ uint32_t g_lastRecSerial = 0; // Resolved::stateSerial of the state that draw wa
 
 inline bool EfbHasAlpha() { return (g.bp[0x43] & 7) == 1; }
 
+// MSC_VGX_PAL32=0|1 (code default 0): pos-only short palette (perVtxPos == 3, up to 96 vec4 = 32 matrices, zero normal rows) for unlit draws.
+inline bool Pal32On() {
+    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_PAL32", 0) != 0));
+    return on;
+}
+
+uint8_t MapSrcFactor(uint32_t f, bool hasAlpha) {
+    switch (f) {
+    case 0: return BF_ZERO;
+    case 1: return BF_ONE;
+    case 2: return BF_DST_COLOR;
+    case 3: return BF_INV_DST_COLOR;
+    case 4: return BF_SRC_ALPHA;
+    case 5: return BF_INV_SRC_ALPHA;
+    case 6: return hasAlpha ? BF_DST_ALPHA : BF_ONE;
+    default: return hasAlpha ? BF_INV_DST_ALPHA : BF_ZERO;
+    }
+}
+uint8_t MapDstFactor(uint32_t f, bool hasAlpha) {
+    switch (f) {
+    case 0: return BF_ZERO;
+    case 1: return BF_ONE;
+    case 2: return BF_SRC_COLOR;
+    case 3: return BF_INV_SRC_COLOR;
+    case 4: return BF_SRC_ALPHA;
+    case 5: return BF_INV_SRC_ALPHA;
+    case 6: return hasAlpha ? BF_DST_ALPHA : BF_ONE;
+    default: return hasAlpha ? BF_INV_DST_ALPHA : BF_ZERO;
+    }
+}
+inline void FillBlendMask(RenderState& rs, bool noteStats) {
+    const uint32_t cm0 = g.bp[0x41];
+    const bool hasAlpha = EfbHasAlpha();
+    if (bits(cm0, 11, 1)) { // subtract: dst - src
+        rs.blend = 1; rs.blendEq = BE_REVSUB; rs.blendSrc = BF_ONE; rs.blendDst = BF_ONE;
+    } else if (bits(cm0, 0, 1)) {
+        rs.blend = 1;
+        rs.blendSrc = MapSrcFactor(bits(cm0, 8, 3), hasAlpha);
+        rs.blendDst = MapDstFactor(bits(cm0, 5, 3), hasAlpha);
+        if (rs.blendSrc == BF_ONE && rs.blendDst == BF_ZERO) rs.blend = 0;
+    } else if (bits(cm0, 1, 1)) {
+        // Logic ops do not exist on the target GPU API; approximate with blending
+        // (same table Dolphin uses for back ends without logic op support).
+        static const uint8_t lo[16][2] = {
+            {BF_ZERO, BF_ZERO}, {BF_DST_COLOR, BF_ZERO}, {BF_ONE, BF_INV_SRC_COLOR}, {BF_ONE, BF_ZERO},
+            {BF_DST_COLOR, BF_ONE}, {BF_ZERO, BF_ONE}, {BF_INV_DST_COLOR, BF_INV_SRC_COLOR}, {BF_INV_DST_COLOR, BF_ONE},
+            {BF_INV_SRC_COLOR, BF_INV_DST_COLOR}, {BF_INV_SRC_COLOR, BF_SRC_COLOR}, {BF_INV_DST_COLOR, BF_INV_DST_COLOR},
+            {BF_ONE, BF_INV_DST_ALPHA}, {BF_INV_SRC_COLOR, BF_INV_SRC_COLOR}, {BF_INV_SRC_COLOR, BF_ONE},
+            {BF_INV_DST_COLOR, BF_INV_SRC_COLOR}, {BF_ONE, BF_ONE}};
+        const uint32_t op = bits(cm0, 12, 4);
+        if (op != 3) {
+            rs.blend = 1; rs.blendSrc = lo[op][0]; rs.blendDst = lo[op][1];
+            if (noteStats) stats::Note("logic-op blend mode used (approximated with blend factors)");
+        }
+    }
+    rs.colorWrite = static_cast<uint8_t>(bits(cm0, 3, 1));
+    rs.alphaWrite = static_cast<uint8_t>(bits(cm0, 4, 1) && hasAlpha);
+}
+// True when gl_FragColor.a is neither written to the framebuffer nor read by blending.
+inline bool AlphaOutputUnused(const RenderState& rs) {
+    if (rs.alphaWrite) return false;
+    if (rs.blend && (rs.blendSrc == BF_SRC_ALPHA || rs.blendSrc == BF_INV_SRC_ALPHA ||
+                     rs.blendDst == BF_SRC_ALPHA || rs.blendDst == BF_INV_SRC_ALPHA)) return false;
+    return true;
+}
+// True when gl_FragColor.rgb is neither written to the framebuffer nor read by blending.
+// Unblended alpha-only passes keep colour live because PassDown (down==2) broadcasts fin.rgb as fin.a.
+inline bool ColorOutputUnused(const RenderState& rs) {
+    if (rs.colorWrite) return false;
+    if (rs.alphaWrite && !rs.blend) return false;
+    if (rs.blend && (rs.blendSrc == BF_SRC_COLOR || rs.blendSrc == BF_INV_SRC_COLOR ||
+                     rs.blendDst == BF_SRC_COLOR || rs.blendDst == BF_INV_SRC_COLOR)) return false;
+    return true;
+}
+
 uint8_t SwapTable(int t) {
     const uint32_t rg = g.bp[0xF6 + 2 * t], ba = g.bp[0xF7 + 2 * t];
     return static_cast<uint8_t>((rg & 3) | (((rg >> 2) & 3) << 2) | ((ba & 3) << 4) | (((ba >> 2) & 3) << 6));
@@ -723,6 +799,15 @@ GXD_NI void BuildFsKey(FsKey& k) {
     if (ZFreezeOn() && (g.bp[0x00] & (1u << 19)) && g_zf.have) k.zfreeze = 1;
     if (TevRegsWide()) k.pad |= FSK_WIDE;
     if (FinClampMode() == 1 && !blending) k.pad |= FSK_NOFC;   // MSC_VGX_FINCLAMP=1: this draw is not blended (bp[0x41] is in the key memos)
+    if (FsADeadOn() || FsNoColorOn()) {
+        RenderState brs;
+        FillBlendMask(brs, false);
+        if (FsADeadOn() && !k.alphaTestOn && !k.dstAlpha && AlphaOutputUnused(brs)) k.pad |= FSK_ADEAD;
+        if (FsNoColorOn() && ColorOutputUnused(brs)) {
+            k.pad |= FSK_NOCOLOR;
+            k.fog = 0; // dead RGB never outputs fog (also avoids FogVariant churn and enables ATFAST on depth-only draws)
+        }
+    }
     if (VsTrimMode() || LeanVaryOn()) {
         g_fsNoCol1 = 1;
         g_fsNoCol0 = LeanVaryOn() ? 1 : 0;
@@ -830,48 +915,23 @@ GXD_NI void BuildVsKey(VsKey& k, uint8_t numTexGens, uint8_t palP) {
             if (t.src == 3 || t.src == 4) stats::Note("binormal/tangent texgen source: NOT implemented");
         }
     }
-    // The short palette holds position rows 0..29 and their normal rows: enough when the
-    // vertices use no higher row and no texture matrix comes from the palette.
-    if (k.perVtxPos && palP) {
-        bool texFromPal = false;
-        for (int i = 0; i < numTexGens; ++i) texFromPal |= k.tg[i].perVtxMtx != 0;
-        if (!texFromPal) {
-            k.perVtxPos = 2;
-            k.palRows = palP == kPalShortPos ? 0 : palP; // (30 stays what a key was before the buckets, so seeds and lists made then still match)
-        }
-    }
     if (VsTrimMode()) {
         const LightFacts f = g_lfTable[LightFactId()];
         k.chan[1].pad = f.cos1; k.chan[2].pad = f.dist1; k.chan[3].pad = f.far;
     }
     if (VsTrimMode() || LeanVaryOn()) k.tg[7].pad[0] = static_cast<uint8_t>(g_fsNoCol1 | (g_fsNoCol0 << 1));
+    // The short palette holds position rows 0..29 (and their normal rows unless pos-only perVtxPos==3):
+    // enough when the vertices use no higher row and no texture matrix comes from the palette.
+    if (k.perVtxPos && palP) {
+        bool texFromPal = false;
+        for (int i = 0; i < numTexGens; ++i) texFromPal |= k.tg[i].perVtxMtx != 0;
+        if (!texFromPal) {
+            k.perVtxPos = (Pal32On() && !VsNeedsNormal(k)) ? 3 : 2;
+            k.palRows = palP == kPalShortPos ? 0 : palP; // (30 stays what a key was before the buckets, so seeds and lists made then still match)
+        }
+    }
     if (FogVtxOn() && bits(g.bp[0xF1], 21, 3)) k.tg[7].pad[1] = VSK_FOGZ; // MSC_VGX_FOGVTX: a fogged draw's vertex shader writes the eye depth (BP 0xF1 is a key register; used by the fragment shader only when FogResolve proves the fog linear)
     k.chan[0].skin = g_pendingSkin; // W5 SKIN (0 for every draw that is not skinned on the GPU: the keys of all other draws are unchanged)
-}
-
-uint8_t MapSrcFactor(uint32_t f, bool hasAlpha) {
-    switch (f) {
-    case 0: return BF_ZERO;
-    case 1: return BF_ONE;
-    case 2: return BF_DST_COLOR;
-    case 3: return BF_INV_DST_COLOR;
-    case 4: return BF_SRC_ALPHA;
-    case 5: return BF_INV_SRC_ALPHA;
-    case 6: return hasAlpha ? BF_DST_ALPHA : BF_ONE;
-    default: return hasAlpha ? BF_INV_DST_ALPHA : BF_ZERO;
-    }
-}
-uint8_t MapDstFactor(uint32_t f, bool hasAlpha) {
-    switch (f) {
-    case 0: return BF_ZERO;
-    case 1: return BF_ONE;
-    case 2: return BF_SRC_COLOR;
-    case 3: return BF_INV_SRC_COLOR;
-    case 4: return BF_SRC_ALPHA;
-    case 5: return BF_INV_SRC_ALPHA;
-    case 6: return hasAlpha ? BF_DST_ALPHA : BF_ONE;
-    default: return hasAlpha ? BF_INV_DST_ALPHA : BF_ZERO;
-    }
 }
 
 // The scissor rectangle and the viewport of the registers as they stand (BuildRenderState's, and MSC_VGX_CULL_EARLY's before any state is resolved): the same lines.
@@ -890,32 +950,8 @@ inline void ViewScissorOfRegs(RenderState& rs) {
 
 GXD_NI void BuildRenderState(RenderState& rs) {
     rs = RenderState{};
-    const uint32_t cm0 = g.bp[0x41], zm = g.bp[0x40], gm = g.bp[0x00];
-    const bool hasAlpha = EfbHasAlpha();
-    if (bits(cm0, 11, 1)) { // subtract: dst - src
-        rs.blend = 1; rs.blendEq = BE_REVSUB; rs.blendSrc = BF_ONE; rs.blendDst = BF_ONE;
-    } else if (bits(cm0, 0, 1)) {
-        rs.blend = 1;
-        rs.blendSrc = MapSrcFactor(bits(cm0, 8, 3), hasAlpha);
-        rs.blendDst = MapDstFactor(bits(cm0, 5, 3), hasAlpha);
-        if (rs.blendSrc == BF_ONE && rs.blendDst == BF_ZERO) rs.blend = 0;
-    } else if (bits(cm0, 1, 1)) {
-        // Logic ops do not exist on the target GPU API; approximate with blending
-        // (same table Dolphin uses for back ends without logic op support).
-        static const uint8_t lo[16][2] = {
-            {BF_ZERO, BF_ZERO}, {BF_DST_COLOR, BF_ZERO}, {BF_ONE, BF_INV_SRC_COLOR}, {BF_ONE, BF_ZERO},
-            {BF_DST_COLOR, BF_ONE}, {BF_ZERO, BF_ONE}, {BF_INV_DST_COLOR, BF_INV_SRC_COLOR}, {BF_INV_DST_COLOR, BF_ONE},
-            {BF_INV_SRC_COLOR, BF_INV_DST_COLOR}, {BF_INV_SRC_COLOR, BF_SRC_COLOR}, {BF_INV_DST_COLOR, BF_INV_DST_COLOR},
-            {BF_ONE, BF_INV_DST_ALPHA}, {BF_INV_SRC_COLOR, BF_INV_SRC_COLOR}, {BF_INV_SRC_COLOR, BF_ONE},
-            {BF_INV_DST_COLOR, BF_INV_SRC_COLOR}, {BF_ONE, BF_ONE}};
-        const uint32_t op = bits(cm0, 12, 4);
-        if (op != 3) {
-            rs.blend = 1; rs.blendSrc = lo[op][0]; rs.blendDst = lo[op][1];
-            stats::Note("logic-op blend mode used (approximated with blend factors)");
-        }
-    }
-    rs.colorWrite = static_cast<uint8_t>(bits(cm0, 3, 1));
-    rs.alphaWrite = static_cast<uint8_t>(bits(cm0, 4, 1) && hasAlpha);
+    const uint32_t zm = g.bp[0x40], gm = g.bp[0x00];
+    FillBlendMask(rs, true);
     if (bits(zm, 0, 1)) {
         rs.depthTest = 1;
         rs.depthFunc = static_cast<uint8_t>(bits(zm, 1, 3));
@@ -953,10 +989,10 @@ void PushBlock(int b, const float* data, uint32_t n) {
     }
 }
 
-GXD_NI void BuildProj() {
+inline void FillProjMatrix(float m[16]) {
     float p[6];
     for (int i = 0; i < 6; ++i) p[i] = u2f(g.xfReg[0x20 + i]);
-    float m[16] = {};
+    std::memset(m, 0, 16 * sizeof(float));
     // Column-major. Y is flipped (the EFB is rendered top row first, see NOTES)
     // and GX clip z in [-w, 0] is remapped to GL's [-w, w].
     if ((g.xfReg[0x26] & 1) == 0) { // perspective
@@ -970,6 +1006,10 @@ GXD_NI void BuildProj() {
         m[10] = 2.0f * p[4]; m[14] = 2.0f * p[5] + 1.0f;
         m[15] = 1.0f;
     }
+}
+GXD_NI void BuildProj() {
+    float m[16];
+    FillProjMatrix(m);
     PushBlock(UB_PROJ, m, 16);
 }
 // MSC_VGX_MTXSPLIT: the matrix indices the matrix blocks were last built with (BuildMtx / BuildMtxPart).
@@ -1025,7 +1065,14 @@ GXD_NI void BuildMtxPal(const VsKey& vs) {
     for (int i = 0; i < vs.numTexGens; ++i) pal |= vs.tg[i].perVtxMtx != 0;
     if (pal) {
         float pb[384];
-        if (vs.perVtxPos == 2) {
+        if (vs.perVtxPos == 3) {
+            // Pos-only short palette: position rows 0..P-1, zero normal rows.
+            const int P = PalPosRows(vs);
+            const int copyRows = P < 64 ? P : 64;
+            std::memcpy(pb, g.xfPos, static_cast<size_t>(copyRows) * 4 * sizeof(float));
+            if (P > copyRows) std::memset(pb + copyRows * 4, 0, static_cast<size_t>(P - copyRows) * 4 * sizeof(float));
+            PushBlock(UB_PAL, pb, static_cast<uint32_t>(P) * 4);
+        } else if (vs.perVtxPos == 2) {
             // Short palette: position rows 0..P-1, then normal rows 0..P-1 (P = 30 whole, or a bucket: PalBucketFor).
             const int P = PalPosRows(vs);
             std::memcpy(pb, g.xfPos, static_cast<size_t>(P) * 4 * sizeof(float));
@@ -1087,7 +1134,7 @@ GXD_NI void BuildMtxPart(const VsKey& vs, bool soft) {
     }
     bool pal = vs.perVtxPos != 0;
     for (int i = 0; i < vs.numTexGens; ++i) pal |= vs.tg[i].perVtxMtx != 0;
-    const bool palD = pal && (g.mtxPos | g.mtxNrm) != 0;
+    const bool palD = pal && (vs.perVtxPos == 3 ? g.mtxPos != 0 : (g.mtxPos | g.mtxNrm) != 0);
 #ifndef __VGX_VITA__
     static const long brk = EnvInt("MSC_VGX_MTXSPLIT_BREAK", 0);   // host mutants: 1 the position block is never rebuilt by a partial build, 2 the texture-matrix block is not
     if (brk == 1) mvD = false;
@@ -1350,6 +1397,8 @@ GXD_NI void BuildTev(const FsKey& fs, const uint16_t texW[8], const uint16_t tex
         tb[TEV_FOGCOL + 0] = static_cast<float>(bits(g.bp[0xF2], 16, 8)) / 255.0f;
         tb[TEV_FOGCOL + 1] = static_cast<float>(bits(g.bp[0xF2], 8, 8)) / 255.0f;
         tb[TEV_FOGCOL + 2] = static_cast<float>(bits(g.bp[0xF2], 0, 8)) / 255.0f;
+    } else if (FsAtFastKey(fs)) {
+        AtFastValues(fs, tb[TEV_MISC + 0], tb[TEV_MISC + 1], tb + TEV_FOG);
     }
     if (fs.numIndStages) {
         for (int m = 0; m < 3; ++m) {
@@ -2570,11 +2619,11 @@ struct SiBuf {
     std::vector<uint64_t> prefixes;    // the running key after each instance
 };
 struct SiState {
-    bool open = false, gathered = false;
+    bool open = false, gathered = false, posOnly = false;
     int drawIdx = -1;
     size_t cmdIdx = 0;
     uint8_t gxPrim = 0;
-    uint32_t layoutMask = 0, vtxCount = 0, idxCount = 0;
+    uint32_t layoutMask = 0, vtxCount = 0, idxCount = 0, maxInst = 0;
     uint16_t softVsId = 0, fsId = 0;
     uint64_t runKey = 0, repKey = 0;   // running key; a live buffer that starts with the instances so far (while !gathered)
     std::vector<SiInst> inst;
@@ -2666,15 +2715,17 @@ void SiClose() {
                                                  static_cast<unsigned long long>(g_frame), static_cast<unsigned long>(b.inst.size()), static_cast<unsigned long>(b.chkV.size()), static_cast<unsigned long>(sb.vtx.size()));
         }
     }
-    // the palette: position rows 3k.. of instance k, then (from row P) its normal rows
-    const uint32_t P = 3u * SoftInstK();
+    // the palette: position rows 3k.. of instance k, then (from row P) its normal rows (unless pos-only)
+    const uint32_t P = 3u * b.maxInst;
+    const uint32_t palRows = b.posOnly ? P : 2u * P;
     const size_t at = g_buf.uni.size();
-    g_buf.uni.resize(at + static_cast<size_t>(2u * P) * 4u);
+    g_buf.uni.resize(at + static_cast<size_t>(palRows) * 4u);
     float* d = g_buf.uni.data() + at;
-    std::memset(d, 0, static_cast<size_t>(2u * P) * 16u);
+    std::memset(d, 0, static_cast<size_t>(palRows) * 16u);
     for (size_t k = 0; k < b.inst.size(); ++k) {
         std::memcpy(d + k * 12, b.inst[k].mv, 48);
-        for (int r = 0; r < 3; ++r) std::memcpy(d + (P + 3 * k + r) * 4, b.inst[k].nrm + 3 * r, 12);
+        if (!b.posOnly)
+            for (int r = 0; r < 3; ++r) std::memcpy(d + (P + 3 * k + r) * 4, b.inst[k].nrm + 3 * r, 12);
     }
     DrawRec& rec = g_buf.draws[static_cast<size_t>(b.drawIdx)];
     rec.ublock[UB_PAL] = static_cast<uint32_t>(at);
@@ -2723,9 +2774,11 @@ void SiFrame() {
 bool SiTake(uint8_t gxPrim, uint32_t layoutMask, uint32_t count, const uint8_t* v, const VtxLayout& L) {
     const uint32_t K = SoftInstK();
     if (!K || !g_replayList || ZFreezeTracking() || TraceFrame()) return false;
+    const bool posOnly = Pal32On() && !VsNeedsNormal(cur.vs);
+    const uint32_t maxInst = posOnly ? std::min(K * 2u, 32u) : K;
     const uint32_t idxCount = PrimIndices(gxPrim, count, 0, nullptr);
     SiState& b = g_si;
-    const bool joins = b.open && b.drawIdx == static_cast<int>(g_buf.draws.size()) - 1 && b.cmdIdx + 1 == g_buf.cmds.size() && b.inst.size() < K &&
+    const bool joins = b.open && b.drawIdx == static_cast<int>(g_buf.draws.size()) - 1 && b.cmdIdx + 1 == g_buf.cmds.size() && b.inst.size() < b.maxInst &&
                        b.layoutMask == layoutMask && b.gxPrim == gxPrim && b.softVsId == cur.vsId && b.fsId == cur.fsId &&
                        b.vtxCount + count <= 0xFFFFu && [&] {
                            const DrawRec& r = g_buf.draws[static_cast<size_t>(b.drawIdx)];
@@ -2738,8 +2791,8 @@ bool SiTake(uint8_t gxPrim, uint32_t layoutMask, uint32_t count, const uint8_t* 
         SiClose();
         // the palette variant of the soft draw's vertex key
         VsKey k = cur.vs;
-        k.perVtxPos = 2;
-        const uint32_t P = 3u * K;
+        k.perVtxPos = posOnly ? 3 : 2;
+        const uint32_t P = 3u * maxInst;
         k.palRows = static_cast<uint8_t>(P == static_cast<uint32_t>(kPalShortPos) ? 0 : P);
         const uint16_t vsId = Lookup(g_vsReg, k, false, GenerateVertexShader);
         const uint16_t softVsId = cur.vsId;
@@ -2750,6 +2803,8 @@ bool SiTake(uint8_t gxPrim, uint32_t layoutMask, uint32_t count, const uint8_t* 
         rec->idxCount = 0; // (finished by SiClose)
         b.open = true;
         b.gathered = false;
+        b.posOnly = posOnly;
+        b.maxInst = maxInst;
         b.drawIdx = static_cast<int>(g_buf.draws.size()) - 1;
         b.cmdIdx = g_buf.cmds.size() - 1;
         b.gxPrim = gxPrim;
@@ -2797,7 +2852,7 @@ bool SiTake(uint8_t gxPrim, uint32_t layoutMask, uint32_t count, const uint8_t* 
     SiInst in;
     const uint32_t pi = g.matIdxA & 0x3F;
     std::memcpy(in.mv, g.xfPos[pi < 62 ? pi : 61], 48);
-    std::memcpy(in.nrm, g.xfNrm[(pi & 31) < 30 ? (pi & 31) : 29], 36);
+    if (!b.posOnly) std::memcpy(in.nrm, g.xfNrm[(pi & 31) < 30 ? (pi & 31) : 29], 36);
     b.inst.push_back(in);
     b.vtxCount += count;
     b.idxCount += idxCount;
@@ -2861,7 +2916,7 @@ bool SoftInstEmit(uint8_t gxPrim, uint32_t layoutMask, uint32_t count, const uin
 //   MSC_VGX_PALMERGE_CHECK=1 diagnostic: every run drawn from a buffer that was found is gathered again and compared (vertices, indices, palette rows)
 //   MSC_VGX_PALMERGE_STATS=1 one [palmerge] line every 600 frames (runs, draws saved, buffers found / made, bytes)
 namespace {
-int g_pmArmed = -1; // MSC_VGX_PALMERGE=2: the warm-up list holds a 60-row palette vertex key (decided once, at the first use)
+std::atomic<int> g_pmArmed{-1}; // MSC_VGX_PALMERGE=2: the warm-up list holds a 60-row palette vertex key (decided once on FE, read safely from BE)
 }
 long PalMergeModeRaw() {
     const long m = static_cast<long>(VGX_KNOB(EnvInt("MSC_VGX_PALMERGE", 2)));
@@ -2871,15 +2926,17 @@ long PalMergeModeRaw() {
 long PalMergeMode() {
     const long m = PalMergeModeRaw();
     if (m != 2) return m;
-    if (__builtin_expect(g_pmArmed < 0, 0)) {
+    int armed = g_pmArmed.load(std::memory_order_acquire);
+    if (__builtin_expect(armed < 0, 0)) {
         if (!g_shaderListDone) EnsureShaderList();
-        g_pmArmed = 0;
+        armed = 0;
         for (const VsKey& k : g_vsReg.keys)
-            if (k.perVtxPos == 2 && k.palRows == 60) { g_pmArmed = 1; break; }
-        std::fprintf(stderr, "[palmerge] MSC_VGX_PALMERGE=2: %s\n", g_pmArmed ? "the warm-up list has 60-row palette shaders: palette runs on (with the listed ones)"
-                                                                          : "no 60-row palette shader in the warm-up list: palette runs off");
+            if ((k.perVtxPos == 2 && k.palRows == 60) || (Pal32On() && k.perVtxPos == 3 && k.palRows == kPalRowsFull)) { armed = 1; break; }
+        g_pmArmed.store(armed, std::memory_order_release);
+        std::fprintf(stderr, "[palmerge] MSC_VGX_PALMERGE=2: %s\n", armed ? "the warm-up list has 60-row palette shaders: palette runs on (with the listed ones)"
+                                                                         : "no 60-row palette shader in the warm-up list: palette runs off");
     }
-    return g_pmArmed ? 2 : 0;
+    return armed ? 2 : 0;
 }
 // MSC_VGX_SKINMERGE=0|1 (default 0): the same run machinery for GPU-skinned static draws (replays, cut-scenes, celebrations: a bone block per record, ~10 bones
 // of the 32 the shader declares) that differ only in the bone block: the run's vertices are the members', member i's bone row bytes moved up by 3 x (the bones the
@@ -2914,6 +2971,10 @@ namespace {
 uint32_t PmMaxRows() {
     const uint32_t r = static_cast<uint32_t>(VGX_KNOB(EnvInt("MSC_VGX_PALMERGE_ROWS", 60) <= 30 ? 30u : 60u));
     return r;
+}
+inline uint32_t PmMaxRowsFor(bool posOnly) {
+    const uint32_t r = PmMaxRows();
+    return (posOnly && Pal32On() && r > 30u) ? static_cast<uint32_t>(kPalRowsFull) : r;
 }
 bool PmCheckOn() {
     const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_PALMERGE_CHECK", 0) != 0));
@@ -2962,7 +3023,7 @@ bool PmWideKnown(uint16_t vsId, const VsKey& base) {
     uint8_t& v = r.listed[vsId];
     if (!v) {
         VsKey k = base;
-        k.palRows = static_cast<uint8_t>(PmMaxRows());
+        k.palRows = static_cast<uint8_t>(PmMaxRowsFor(base.perVtxPos == 3));
         const uint64_t h = HashKey(&k, sizeof k);
         v = 2;
         auto range = g_vsReg.map.equal_range(h);
@@ -2992,7 +3053,8 @@ bool PmCandidate(uint8_t prim, uint32_t layoutMask, uint32_t vcdMtxMask, uint32_
     if (PalMergeMode() == 0) return false;
     if (!((static_cast<uint32_t>(VGX_KNOB(EnvInt("MSC_VGX_PALMERGE_CLSMASK", -1))) >> (g_layerCls & 31)) & 1u)) return false; // (diagnostic: classes allowed)
     if (!g_staticSegVerts || prim != PRIM_TRIANGLES || (layoutMask & (VL_SKIN | VL_TMI)) || vcdMtxMask != 1u) return false;
-    if (cur.vs.perVtxPos != 2 || cur.soft || g_blockOff[UB_PAL] == kNoBlock || posMtxMax > static_cast<uint32_t>(kPalShortMaxRow)) return false;
+    const bool shortPal = cur.vs.perVtxPos == 2 || (Pal32On() && cur.vs.perVtxPos == 3);
+    if (!shortPal || cur.soft || g_blockOff[UB_PAL] == kNoBlock || posMtxMax > static_cast<uint32_t>(kPalShortMaxRow)) return false;
     if ((g.bp[0x00] & (1u << 19)) || ZFreezeTracking() || TraceFrame()) return false;
     if (FillBoxesWanted() && (cur.rs.alphaWrite || cur.rs.dstAlphaPass)) return false; // (W12 FILL keeps a box per static record)
     span = posMtxMax + 3;
@@ -3146,8 +3208,9 @@ void PmClose() {
     }
     PmBuf& b = it->second;
     b.lastUse = g_frame;
-    // the record's vertex shader: the members' (P = 30), or the same key with 60 position rows
-    const uint32_t P = r.skin || r.spanSum <= r.P ? r.P : PmMaxRows();
+    // the record's vertex shader: the members' (P = 30), or the same key with 60 (or 96 pos-only) position rows
+    const bool posOnly = !r.skin && r.vs.perVtxPos == 3;
+    const uint32_t P = r.skin || r.spanSum <= r.P ? r.P : PmMaxRowsFor(posOnly);
     DrawRec& rec = g_buf.draws[static_cast<size_t>(r.drawIdx)];
     if (r.skin) {
         // the bone block: member i's bones at base_i (12 floats a bone), the rest zero; the record's shader is the members' own
@@ -3185,25 +3248,26 @@ void PmClose() {
         if (g_shaderList) NoteListProgram(vsId, rec.fsId, rec.layoutMask, rec.rs);
         ++r.rows60;
     }
-    // the palette: member i's position rows at base_i, its normal rows at P + base_i
+    // the palette: member i's position rows at base_i, and (unless pos-only) its normal rows at P + base_i
+    const uint32_t palRows = posOnly ? P : 2u * P;
     const size_t at = g_buf.uni.size();
-    g_buf.uni.resize(at + static_cast<size_t>(2u * P) * 4u);
+    g_buf.uni.resize(at + static_cast<size_t>(palRows) * 4u);
     float* d = g_buf.uni.data() + at;
-    std::memset(d, 0, static_cast<size_t>(2u * P) * 16u);
+    std::memset(d, 0, static_cast<size_t>(palRows) * 16u);
     for (const PmMember& mb : r.m) {
         const float* s = g_buf.uni.data() + mb.palOff;
-        if (mb.mask) { // (PALCOMPACT: matrix by matrix, 3 rows of positions and 3 of normals)
+        if (mb.mask) { // (PALCOMPACT: matrix by matrix, 3 rows of positions and (unless pos-only) 3 of normals)
             uint32_t at3 = 0;
             for (uint32_t k = 0; k < 10; ++k) {
                 if (!((mb.mask >> k) & 1u)) continue;
                 std::memcpy(d + static_cast<size_t>(mb.base + at3) * 4u, s + static_cast<size_t>(3u * k) * 4u, 3u * 16u);
-                std::memcpy(d + static_cast<size_t>(P + mb.base + at3) * 4u, s + static_cast<size_t>(r.P + 3u * k) * 4u, 3u * 16u);
+                if (!posOnly) std::memcpy(d + static_cast<size_t>(P + mb.base + at3) * 4u, s + static_cast<size_t>(r.P + 3u * k) * 4u, 3u * 16u);
                 at3 += 3;
             }
             continue;
         }
         std::memcpy(d + static_cast<size_t>(mb.base) * 4u, s, static_cast<size_t>(mb.span) * 16u);
-        std::memcpy(d + static_cast<size_t>(P + mb.base) * 4u, s + static_cast<size_t>(r.P) * 4u, static_cast<size_t>(mb.span) * 16u);
+        if (!posOnly) std::memcpy(d + static_cast<size_t>(P + mb.base) * 4u, s + static_cast<size_t>(r.P) * 4u, static_cast<size_t>(mb.span) * 16u);
     }
     if (PmCheckOn()) {
         for (const PmMember& mb : r.m) {
@@ -3218,7 +3282,8 @@ void PmClose() {
                     src = 3u * k + row % 3u;
                 }
                 (void)at3;
-                if ((std::memcmp(d + (mb.base + row) * 4u, s + src * 4u, 16) != 0 || std::memcmp(d + (P + mb.base + row) * 4u, s + (r.P + src) * 4u, 16) != 0) &&
+                if ((std::memcmp(d + (mb.base + row) * 4u, s + src * 4u, 16) != 0 ||
+                     (!posOnly && std::memcmp(d + (P + mb.base + row) * 4u, s + (r.P + src) * 4u, 16) != 0)) &&
                     ++r.checkBad <= 8)
                     std::fprintf(stderr, "[palmerge] CHECK FAILED frame %llu: palette row %u of a member differs\n", static_cast<unsigned long long>(g_frame), row);
             }
@@ -3413,7 +3478,7 @@ void PmWinFlush() {
             Run& ru = runs[j];
             const PmWRec& f = recs[ru.mem[0]];
             if (f.key != rc.key || f.layoutMask != rc.layoutMask) continue;
-            const uint32_t room = rc.skin ? kSkinMaxBones : PmMaxRows();
+            const uint32_t room = rc.skin ? kSkinMaxBones : PmMaxRowsFor(f.vs.perVtxPos == 3);
             if (ru.spanSum + rc.mb.span > room) { ++w.notRun; ++w.noRoomWhy[0]; continue; }
             if (ru.vtxSum + rc.mb.count > 0xFFFFu) { ++w.notRun; ++w.noRoomWhy[1]; continue; }
             if (ru.mem.size() >= 64) { ++w.notRun; ++w.noRoomWhy[2]; continue; }
@@ -3554,7 +3619,8 @@ bool PmTake(uint8_t gxPrim, uint32_t layoutMask, uint32_t vcdMtxMask, uint32_t p
     for (int k = 0; k < UB_COUNT && same; ++k)
         if (k != UB_PAL && (sk || k != UB_MV) && p.ublock[k] != g_blockOff[k]) same = false; // (a palette vertex shader declares no u_mv: vgx_shadergen.cpp; a skin shader has no u_pal)
     if (!same) { ++r.differ; PmClose(); return false; }
-    if (r.spanSum + span > (sk ? kSkinMaxBones : PmMaxRows()) || r.vtxSum + count > 0xFFFFu || r.m.size() >= 64) { ++r.noRoom; PmClose(); return false; }
+    const uint32_t room = sk ? kSkinMaxBones : PmMaxRowsFor(r.vs.perVtxPos == 3);
+    if (r.spanSum + span > room || r.vtxSum + count > 0xFFFFu || r.m.size() >= 64) { ++r.noRoom; PmClose(); return false; }
     if (!sk && r.spanSum + span > r.P && PalMergeModeRaw() == 2 && !PmWideKnown(p.vsId, r.vs)) { ++r.notListed; PmClose(); return false; }
     PmNoteMember(bufId, vtxByteOffset, idxOffset, vtxFirst, gxPrim, count, idxCount, span);
     return true;
@@ -3590,6 +3656,8 @@ void PalMergeForget(uint32_t bufId) {
 
 #include "vgx_sbatch.inc"
 #include "vgx_fepar.inc"
+
+extern "C" int VgxFeparCore3Busy(void) { return fepar::g_feparCore3Busy.load(std::memory_order_acquire); }
 
 void EmitDraw(uint8_t gxPrim, uint32_t layoutMask, uint32_t count) {
     const VtxLayout L = MakeLayout(layoutMask);
@@ -3744,6 +3812,14 @@ long CullMode() {
 
 // posMtxMax: the highest position-matrix row the draw's vertices name when they name one each (vcd bit 0), 0xFF/none when they do not.
 bool BoxOutsideScissorRs(const RenderState& rs, const float* b, bool perVertex, uint32_t posMtxMax) {
+    if (!perVertex && g_staticSegCullPlane) {
+        float p16[16], m[12];
+        FillProjMatrix(p16);
+        const uint32_t pi = g.matIdxA & 0x3F;
+        for (int r = 0; r < 3; ++r) std::memcpy(&m[r * 4], g.xfPos[pi + r < 64 ? pi + r : 63], 16);
+        const Viewport vp{rs.vpX, rs.vpY, rs.vpW, rs.vpH, rs.zNear, rs.zFar};
+        return CullBoxCoherent(b, m, p16, vp, rs.scX, rs.scY, rs.scW, rs.scH, g_staticSegCullPlane);
+    }
     float pr[6], m[12];
     for (int i = 0; i < 6; ++i) pr[i] = u2f(g.xfReg[0x20 + i]);
     const bool ortho = (g.xfReg[0x26] & 1) != 0;
@@ -3766,7 +3842,7 @@ bool BoxOutsideScissor(const float* b, bool perVertex, uint32_t posMtxMax) { ret
 // matrix index) and the draw's own box, so it gives the answer CullStaticDraw gives after the resolve; mode 2 makes both and counts a difference
 // (`[cullearly] MISMATCH`), and draws nothing differently.
 long CullEarlyMode() {
-    static const long m = static_cast<long>(VGX_KNOB(EnvInt("MSC_VGX_CULL_EARLY", 0)));
+    const long m = static_cast<long>(VGX_KNOB(EnvInt("MSC_VGX_CULL_EARLY", 0)));
     return m;
 }
 uint64_t g_cullEarlyDrops = 0, g_cullEarlyChecked = 0, g_cullEarlyBad = 0;
@@ -4877,7 +4953,7 @@ bool ShadowDownOn() {
 }
 // MSC_VGX_ATLAS_APART=0|1 (code default 0: the host shows no scene saved, see docs/TECHNICAL.md; needs MSC_VGX_ATLASJOIN=1): see AtlasPasses.
 bool AtlasApartOn() {
-    static const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_ATLAS_APART", 0) != 0));
+    const bool on = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_ATLAS_APART", 0) != 0));
     return on;
 }
 constexpr size_t kAtlasApartMax = 8;   // pictures kept out of the joint texture
@@ -5224,11 +5300,11 @@ void MeasurePassRepeats() {
 // Only filter steps: at most 4 draws, each one quad (up to 6 indices) that samples something, every sampled texture a copy of this frame and none the destination itself,
 // a copy that is exactly 2:1 of the pass's rectangle with no conversion.
 void DownPasses() {
-    static const long mode = static_cast<long>(VGX_KNOB(EnvInt("MSC_VGX_PASSDOWN", 0)));
+    const long mode = static_cast<long>(VGX_KNOB(EnvInt("MSC_VGX_PASSDOWN", 0)));
     if (!mode || g_buf.passes.empty()) return;
     static const bool dlog = std::getenv("MSC_VGX_PASSDOWN_LOG") != nullptr;   // (diagnostic: why a pass was not drawn at the copy's size)
     static int dlogN = 0;
-    static const bool twoQuads = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_PASSDOWN_TWOQUADS", 0) != 0));   // 1.3 (wave 9): a filter step of two quads (The Dump's and Sand Tomb's glow chain draws each step twice) may be drawn at the copy's size too
+    const bool twoQuads = static_cast<bool>(VGX_KNOB(EnvInt("MSC_VGX_PASSDOWN_TWOQUADS", 0) != 0));   // 1.3 (wave 9): a filter step of two quads (The Dump's and Sand Tomb's glow chain draws each step twice) may be drawn at the copy's size too
     auto why = [&](size_t pi, const char* w, int a1 = 0, int a2 = 0) { if (dlog && dlogN < 400) { ++dlogN; std::fprintf(stderr, "[passdown] f%llu pass at cmd %llu: %s %d %d\n", static_cast<unsigned long long>(g_frame), static_cast<unsigned long long>(pi), w, a1, a2); } };
     stats::Frame& fr = stats::Cur();
     std::vector<Cmd>& cmds = g_buf.cmds;
@@ -5256,8 +5332,10 @@ void DownPasses() {
         // A broadcast copy is only taken when the pass writes alpha alone and nothing in it depends on colour: every draw's colour plane is then the unused one
         // (rgb of the TEV equals its alpha for the glow's four-texture add, checked by the picture pair)
         for (size_t k = i + 1; k < j && ok && bcast && !ident; ++k) {
-            const RenderState& rs = g_buf.draws[cmds[k].arg].rs;
-            if (rs.colorWrite || !rs.alphaWrite || (rs.blend && (rs.blendSrc != BF_ONE || rs.blendDst != BF_ZERO)) || rs.dstAlphaPass || rs.depthTest) ok = false;
+            const DrawRec& d = g_buf.draws[cmds[k].arg];
+            const RenderState& rs = d.rs;
+            if (rs.colorWrite || !rs.alphaWrite || (rs.blend && (rs.blendSrc != BF_ONE || rs.blendDst != BF_ZERO)) || rs.dstAlphaPass || rs.depthTest ||
+                (d.fsId < g_fsReg.keys.size() && (g_fsReg.keys[d.fsId].pad & FSK_NOCOLOR))) ok = false;
         }
         const bool warbleOne = ok && Warble19PassDown(cmds, i, j, t);   // MSC_WARBLE_LITE bit 2
         for (size_t k = i + 1; k < j && ok && !warbleOne; ++k) {
@@ -6328,7 +6406,8 @@ void NoteFrame(const CmdBuf& b, uint64_t n) {
 // 1.3 (wave 8) per-match switch line
 void GetDrawSwitchCounts(DrawSwitchCounts& out) {
     out.cullOn = CullMode() == 1;
-    out.palMergeOn = PalMergeMode() != 0;
+    const long pm = PalMergeModeRaw();
+    out.palMergeOn = pm == 1 || (pm == 2 && g_pmArmed.load(std::memory_order_acquire) > 0);
     out.culled = g_cullTotal;
     out.culledTris = g_cullTotalTris;
     out.palRuns = g_pm.totRuns;

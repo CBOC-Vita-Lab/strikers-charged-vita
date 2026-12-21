@@ -685,8 +685,8 @@ int ArtThread(SceSize argsLen, void* argp) {
 }
 
 int Thread(SceSize, void*) {
-    // int33: keep VitaOS from auto-suspending (~15 s unattended) during early first-run seed copy / art build before PowerWatch starts.
-    sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+    // int33 / PLT-6: keep VitaOS from auto-suspending during boot without blocking OLED dimming.
+    sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
     // the picture first (about 1 MiB from the package), then the animation
     uint32_t* bg = static_cast<uint32_t*>(std::malloc(static_cast<size_t>(W) * H * 4u));
     const double t0 = NowS();
@@ -741,7 +741,7 @@ int Thread(SceSize, void*) {
         if (++powerTickDiv >= 30) {   // ~1 s at 30 Hz (2 vblanks per iteration)
             powerTickDiv = 0;
             if (g_mode.load(std::memory_order_relaxed) == 1 && !g_paused.load(std::memory_order_relaxed))
-                sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT);
+                sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND);
         }
         // compose the next picture off screen, then show it at the second vertical blank from now (30 updates a second)
         bool full = false;
@@ -918,8 +918,39 @@ void Progress(int kind, unsigned done, unsigned total) {
     }
 }
 
+#if defined(__vita__)
+static void JoinAndSafeDeleteBootThread() {
+    if (g_thread < 0) return;
+    SceUInt timeout = 300000;   // the thread leaves its loop within two vblanks
+    const int rc = sceKernelWaitThreadEnd(g_thread, nullptr, &timeout);
+    if (rc >= 0) {
+        sceKernelDeleteThread(g_thread);
+    } else {
+        sceKernelChangeThreadPriority(g_thread, 191);
+        sceKernelChangeThreadCpuAffinityMask(g_thread, SCE_KERNEL_CPU_MASK_USER_2);
+        SceUInt grace = 50000u;
+        if (sceKernelWaitThreadEnd(g_thread, nullptr, &grace) >= 0) {
+            sceKernelDeleteThread(g_thread);
+        } else {
+            SceKernelThreadInfo info{};
+            info.size = sizeof(info);
+            if (sceKernelGetThreadInfo(g_thread, &info) >= 0 &&
+                (info.status & (SCE_THREAD_DORMANT | SCE_THREAD_DEAD | SCE_THREAD_DELETED))) {
+                sceKernelDeleteThread(g_thread);
+            }
+        }
+    }
+    g_thread = -1;
+}
+#endif
+
 void Frame(uint64_t frames) {
-    if (g_mode.load(std::memory_order_relaxed) != 1) return;
+    const int mode = g_mode.load(std::memory_order_acquire);
+#if defined(__vita__)
+    // Reap the boot-screen thread even when normal fade-out ended via ComposeLocked() -> EndLocked() (mode == 3).
+    if (mode == 3 && g_thread >= 0) JoinAndSafeDeleteBootThread();
+#endif
+    if (mode != 1) return;
     if (g_finishPosted.load(std::memory_order_acquire)) {
         // a game picture after Finish(), whichever path showed it (the display callback's Compose is not always called: the ladder, a long present, a stall): once the fade time has passed
         // the loading screen ends here for good
@@ -931,12 +962,7 @@ void Frame(uint64_t frames) {
             if (ended) EndLocked(now);
         }
 #if defined(__vita__)
-        if (ended && g_thread >= 0) {
-            SceUInt timeout = 300000;   // the thread leaves its loop within two vblanks
-            sceKernelWaitThreadEnd(g_thread, nullptr, &timeout);
-            sceKernelDeleteThread(g_thread);
-            g_thread = -1;
-        }
+        if (ended) JoinAndSafeDeleteBootThread();
 #endif
         if (ended) return;
     }
@@ -1036,11 +1062,14 @@ void Stop() {
     g_artCancel = true;
 #endif
     g_stopThread.store(true);
-    std::lock_guard<std::mutex> lock(g_draw);
-    g_m.mode = BootState::kDone;
-    g_m.endedBy = "a fatal report has the screen";
     g_mode.store(3);
-    g_front = nullptr;
+    // Use try_to_lock so a crash/fatal on a thread holding g_draw never deadlocks before showing the fatal screen.
+    std::unique_lock<std::mutex> lock(g_draw, std::try_to_lock);
+    if (lock.owns_lock()) {
+        g_m.mode = BootState::kDone;
+        g_m.endedBy = "a fatal report has the screen";
+        g_front = nullptr;
+    }
 }
 
 // Tests (host): the background and one frame of the screen at a given bar value and time.

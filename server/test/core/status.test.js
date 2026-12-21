@@ -100,6 +100,8 @@ describe('season archive', () => {
     const b = await signUp(s, 'Bravo1');
     const c = await signUp(s, 'Charlie1');
     const first = season(s.clock.now);
+    s.store.sql.exec('UPDATE profiles SET wins = ? WHERE pid = ?', 40, a.pid);
+    s.store.sql.exec('UPDATE profiles SET wins = ? WHERE pid = ?', 25, b.pid);
     await put(s, a, 40);
     await put(s, b, 25);
     await put(s, c, 0); // a reset row is not a standing

@@ -5,7 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <string>
+#include <new>
+#include <utility>
 
 namespace NpBrandArt {
 namespace {
@@ -44,9 +45,10 @@ struct Bundle {
         length = Be32(e + 8);
         return true;
     }
-    bool Read(uint32_t offset, size_t length, std::vector<uint8_t>& out) {
-        out.resize(length);
-        return std::fseek(f, long(offset), SEEK_SET) == 0 && std::fread(out.data(), 1, length, f) == length;
+    bool Read(uint32_t offset, size_t length, std::unique_ptr<uint8_t[]>& out) {
+        out.reset(new (std::nothrow) uint8_t[length]);
+        if (!out) return false;
+        return std::fseek(f, long(offset), SEEK_SET) == 0 && std::fread(out.get(), 1, length, f) == length;
     }
 };
 
@@ -112,17 +114,19 @@ bool Art::LoadPicture(const char* mainui) {
         found = hash == kKeyArtHash;
     }
     if (!found || length < 0x20 + 512 * 512 / 2) return false;
-    std::vector<uint8_t> tex;
+    std::unique_ptr<uint8_t[]> tex;
     if (!b.Read(offset, 0x20 + 512 * 512 / 2, tex)) return false;
     // the header: u32 levels, u32 game format (2 = CMPR), ..., u16 width, u16 height at 0x0E
-    if (Be32(tex.data() + 4) != 2 || Be16(tex.data() + 0x0E) != 512 || Be16(tex.data() + 0x10) != 512) return false;
-    std::vector<uint32_t> art(512 * 512);
-    DecodeCmpr(tex.data() + 0x20, 512, 512, art.data());
-    tex = std::vector<uint8_t>();
+    if (Be32(tex.get() + 4) != 2 || Be16(tex.get() + 0x0E) != 512 || Be16(tex.get() + 0x10) != 512) return false;
+    std::unique_ptr<uint32_t[]> art(new (std::nothrow) uint32_t[512 * 512]);
+    if (!art) return false;
+    DecodeCmpr(tex.get() + 0x20, 512, 512, art.get());
+    tex.reset();
 
     // The same layout as the package's pictures: the sky (the picture's left part, enlarged: it is a soft glow) fills the screen, the picture
     // itself at its own proportions (a square as tall as the screen) on the right, fading in; the whole dimmed so that text reads.
-    std::vector<uint32_t> out(size_t(kWidth) * kHeight);
+    std::unique_ptr<uint32_t[]> out(new (std::nothrow) uint32_t[size_t(kWidth) * kHeight]);
+    if (!out) return false;
     const float skyX = 0, skyY = 40, skyW = 204, skyH = 307;   // the part of the picture used as the sky
     const float scale = std::fmax(kWidth / skyW, kHeight / skyH);
     const float sx0 = skyX + (skyW - kWidth / scale) / 2, sy0 = skyY + (skyH - kHeight / scale) / 2;
@@ -130,12 +134,12 @@ bool Art::LoadPicture(const char* mainui) {
     const float dim = 0.52f;
     for (int y = 0; y < kHeight; ++y)
         for (int x = 0; x < kWidth; ++x) {
-            Rgb c = Bilinear(art.data(), 512, 512, sx0 + x / scale, sy0 + y / scale);
+            Rgb c = Bilinear(art.get(), 512, 512, sx0 + x / scale, sy0 + y / scale);
             c.r *= 0.55f; c.g *= 0.55f; c.b *= 0.55f;
             if (x >= frontX) {
                 const float t = float(x - frontX) / kHeight;
                 const float m = t >= 0.45f ? 1.0f : t / 0.45f;
-                const Rgb f = Bilinear(art.data(), 512, 512, (x - frontX) * (511.0f / (kHeight - 1)), y * (511.0f / (kHeight - 1)));
+                const Rgb f = Bilinear(art.get(), 512, 512, (x - frontX) * (511.0f / (kHeight - 1)), y * (511.0f / (kHeight - 1)));
                 c.r += (f.r - c.r) * m; c.g += (f.g - c.g) * m; c.b += (f.b - c.b) * m;
             }
             // a shade on the left (where the labels are) and at the bottom (the help text)
@@ -144,14 +148,15 @@ bool Art::LoadPicture(const char* mainui) {
             const float k = dim * left * down;
             out[size_t(y) * kWidth + x] = Pack(Clamp(c.r * k), Clamp(c.g * k), Clamp(c.b * k));
         }
-    backdrop_.swap(out);
+    backdrop_ = std::move(out);
     return true;
 }
 
 bool Art::LoadFont(const char* fontRes) {
     Bundle b;
     if (!b.Open(fontRes)) return false;
-    std::string description;
+    std::unique_ptr<uint8_t[]> descBuf;
+    size_t descSize = 0;
     uint32_t pageOffset = 0, pageLength = 0;
     bool havePage = false;
     for (uint32_t i = 0; i < b.count; ++i) {
@@ -160,29 +165,30 @@ bool Art::LoadFont(const char* fontRes) {
         uint8_t magic[3];
         if (std::fseek(b.f, long(offset), SEEK_SET) != 0 || std::fread(magic, 1, 3, b.f) != 3) return false;
         if (std::memcmp(magic, "NLG", 3) == 0) {
-            std::vector<uint8_t> text;
-            if (length > 65536 || !b.Read(offset, length, text)) return false;
-            description.assign(reinterpret_cast<const char*>(text.data()), text.size());
+            if (length > 65536 || !b.Read(offset, length, descBuf)) return false;
+            descSize = length;
         } else if (!havePage) {
             havePage = true;
             pageOffset = offset;
             pageLength = length;
         }
     }
-    if (description.empty() || !havePage || pageLength < 0x20 + 512 * 512 + 512) return false;
+    if (!descBuf || descSize == 0 || !havePage || pageLength < 0x20 + 512 * 512 + 512) return false;
     // the page: CI8 (game format 8), 512 x 512, one level; the RGB5A3 palette follows the texels
-    std::vector<uint8_t> tex;
+    std::unique_ptr<uint8_t[]> tex;
     if (!b.Read(pageOffset, 0x20 + 512 * 512 + 512, tex)) return false;
-    if (Be32(tex.data() + 4) != 8 || Be16(tex.data() + 0x0E) != 512 || Be16(tex.data() + 0x10) != 512 || Be32(tex.data() + 0x14) != 256) return false;
-    const uint8_t* pal = tex.data() + 0x20 + 512 * 512;
+    if (Be32(tex.get() + 4) != 8 || Be16(tex.get() + 0x0E) != 512 || Be16(tex.get() + 0x10) != 512 || Be32(tex.get() + 0x14) != 256) return false;
+    const uint8_t* pal = tex.get() + 0x20 + 512 * 512;
     uint8_t palA[256], palL[256];
     for (int i = 0; i < 256; ++i) {
         const int v = int(Be16(pal + 2 * i));
         if (v & 0x8000) { palA[i] = 255; palL[i] = uint8_t(E5((v >> 10) & 31)); }
         else { const int a = (v >> 12) & 7; palA[i] = uint8_t((a << 5) | (a << 2) | (a >> 1)); palL[i] = uint8_t(((v >> 8) & 15) * 17); }
     }
-    std::vector<uint8_t> a(512 * 512), l(512 * 512);
-    const uint8_t* d = tex.data() + 0x20;
+    std::unique_ptr<uint8_t[]> a(new (std::nothrow) uint8_t[512 * 512]);
+    std::unique_ptr<uint8_t[]> l(new (std::nothrow) uint8_t[512 * 512]);
+    if (!a || !l) return false;
+    const uint8_t* d = tex.get() + 0x20;
     for (int ty = 0; ty < 512; ty += 4)
         for (int tx = 0; tx < 512; tx += 8)
             for (int y = 0; y < 4; ++y)
@@ -191,28 +197,34 @@ bool Art::LoadFont(const char* fontRes) {
                     a[(ty + y) * 512 + tx + x] = palA[n];
                     l[(ty + y) * 512 + tx + x] = palL[n];
                 }
+    tex.reset();
 
     // the description: "Glyph <c> Width <advance> <render width> <offset>" in the order the glyphs are packed on the page
+    const char* desc = reinterpret_cast<const char*>(descBuf.get());
     int px = 0, py = 0;
     size_t at = 0;
-    while (at < description.size()) {
-        size_t end = description.find('\n', at);
-        if (end == std::string::npos) end = description.size();
-        std::string line = description.substr(at, end - at);
-        at = end + 1;
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.compare(0, 9, "PageSize ") == 0) {
-            pageSize_ = std::atoi(line.c_str() + 9);
-        } else if (line.compare(0, 7, "Height ") == 0) {
-            lineHeight_ = std::atoi(line.c_str() + 7);
+    while (at < descSize) {
+        size_t end = at;
+        while (end < descSize && desc[end] != '\n') ++end;
+        size_t len = end - at;
+        if (len > 0 && desc[at + len - 1] == '\r') --len;
+        char line[256];
+        const size_t copy = len < sizeof(line) - 1 ? len : sizeof(line) - 1;
+        std::memcpy(line, desc + at, copy);
+        line[copy] = '\0';
+        at = end < descSize ? end + 1 : descSize;
+        if (std::strncmp(line, "PageSize ", 9) == 0) {
+            pageSize_ = std::atoi(line + 9);
+        } else if (std::strncmp(line, "Height ", 7) == 0) {
+            lineHeight_ = std::atoi(line + 7);
             const char* p;
-            if ((p = std::strstr(line.c_str(), "RenderHeight "))) renderHeight_ = std::atoi(p + 13);
-            if ((p = std::strstr(line.c_str(), " Ascent "))) ascent_ = std::atoi(p + 8);
-            if ((p = std::strstr(line.c_str(), "RenderAscent "))) renderAscent_ = std::atoi(p + 13);
-        } else if (line.compare(0, 6, "Glyph ") == 0) {
+            if ((p = std::strstr(line, "RenderHeight "))) renderHeight_ = std::atoi(p + 13);
+            if ((p = std::strstr(line, " Ascent "))) ascent_ = std::atoi(p + 8);
+            if ((p = std::strstr(line, "RenderAscent "))) renderAscent_ = std::atoi(p + 13);
+        } else if (std::strncmp(line, "Glyph ", 6) == 0) {
             int adv = 0, width = 0, off = 0;
             char name[16] = {};
-            if (std::sscanf(line.c_str() + 6, "%15s Width %d %d %d", name, &adv, &width, &off) != 4) continue;
+            if (std::sscanf(line + 6, "%15s Width %d %d %d", name, &adv, &width, &off) != 4) continue;
             const int c = name[1] == 0 ? uint8_t(name[0]) : std::atoi(name);
             if (pageSize_ != 512 || width <= 0 || width > 128 || c <= 0 || c >= 128) continue;
             if (px + width > pageSize_) { px = 0; py += renderHeight_; }
@@ -222,40 +234,41 @@ bool Art::LoadFont(const char* fontRes) {
         }
     }
     if (!glyphs_['I'].present || renderHeight_ <= 0 || renderHeight_ > 128) return false;
-    glyphA_.swap(a);
-    glyphL_.swap(l);
+    glyphA_ = std::move(a);
+    glyphL_ = std::move(l);
     return true;
 }
 
 bool Art::Load(const char* gameRoot) {
     Release();
-    if (!gameRoot) return false;
-    try {   // a screen in a running game has little memory to spare: running out is "no art", never a crash
-        const std::string root = std::string(gameRoot) + "/files/Art/fe/";
-        if (!LoadPicture((root + "mainui.dmn").c_str())) { Release(); return false; }
-        if (!LoadFont((root + "fonts/engfontheading36.res").c_str())) ReleaseFont();   // the font is optional
-        return true;
-    } catch (...) {
-        Release();
-        return false;
-    }
+    if (!gameRoot || !*gameRoot) return false;
+    // D22-10: platform builds compile with -fno-exceptions; all heap buffers use new (std::nothrow)
+    // and fixed stack path buffers so OOM cleanly falls back to the plain screen without aborting.
+    char mainui[512];
+    const int n1 = std::snprintf(mainui, sizeof(mainui), "%s/files/Art/fe/mainui.dmn", gameRoot);
+    if (n1 <= 0 || static_cast<size_t>(n1) >= sizeof(mainui)) return false;
+    if (!LoadPicture(mainui)) { Release(); return false; }
+    char fontRes[512];
+    const int n2 = std::snprintf(fontRes, sizeof(fontRes), "%s/files/Art/fe/fonts/engfontheading36.res", gameRoot);
+    if (n2 <= 0 || static_cast<size_t>(n2) >= sizeof(fontRes) || !LoadFont(fontRes)) ReleaseFont();   // the font is optional
+    return true;
 }
 
 void Art::ReleaseFont() {
-    std::vector<uint8_t>().swap(glyphA_);
-    std::vector<uint8_t>().swap(glyphL_);
+    glyphA_.reset();
+    glyphL_.reset();
     std::memset(glyphs_, 0, sizeof(glyphs_));
 }
 
 void Art::Release() {
-    std::vector<uint32_t>().swap(backdrop_);
-    std::vector<uint8_t>().swap(glyphA_);
-    std::vector<uint8_t>().swap(glyphL_);
+    backdrop_.reset();
+    glyphA_.reset();
+    glyphL_.reset();
     std::memset(glyphs_, 0, sizeof(glyphs_));
 }
 
 int Art::Heading(uint32_t* px, int x, int y, int height, const char* text, bool draw) const {
-    if (glyphA_.empty()) return 0;
+    if (!glyphA_) return 0;
     const float s = float(height) / float(lineHeight_);
     const int dx = x;
     float pen = float(x);

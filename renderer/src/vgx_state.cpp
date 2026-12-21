@@ -158,15 +158,43 @@ static inline void MarkXFReg(uint32_t r, uint32_t oldv, uint32_t newv) { // r = 
 }
 
 // ------------------------------------------------------------------ BP
+// Registers whose write is WriteBP's plain tail ("if it differs, store and mark"):
+// excludes 0x00 (coplanar Z-freeze counter), 0x45/0x47/0x48 (PE done/tokens),
+// 0x52 (EFB copy trigger), 0x64..0x67 & 0x80..0xBB (texture/TLUT logs),
+// 0xE0..0xE7 (TEV color/konst halves), and 0xFE (next-write mask).
+struct BpPlainTable {
+    uint8_t t[256];
+    constexpr BpPlainTable() : t() {
+        for (int i = 0; i < 256; ++i) {
+            t[i] = (i == 0x00 || i == 0x45 || i == 0x47 || i == 0x48 || i == 0x52 || i == 0xFE ||
+                    (i >= 0x64 && i <= 0x67) || (i >= 0x80 && i <= 0xBB) || (i >= 0xE0 && i <= 0xE7)) ? 0 : 1;
+        }
+    }
+};
+constexpr BpPlainTable kBpPlain;
+
 void WriteBP(uint32_t rv) {
     const uint8_t reg = static_cast<uint8_t>(rv >> 24);
     const uint32_t val = rv & 0x00FFFFFFu;
-    if (reg == 0xFE) { // mask for the next write only
+    if (__builtin_expect(reg == 0xFE, 0)) { // mask for the next write only
         g.bpMask = val;
         return;
     }
-    const uint32_t nv = (g.bp[reg] & ~g.bpMask) | (val & g.bpMask);
-    g.bpMask = 0x00FFFFFFu;
+    uint32_t nv;
+    if (__builtin_expect(g.bpMask == 0x00FFFFFFu, 1)) {
+        nv = val;
+    } else {
+        nv = (g.bp[reg] & ~g.bpMask) | (val & g.bpMask);
+        g.bpMask = 0x00FFFFFFu;
+    }
+    if (__builtin_expect(kBpPlain.t[reg], 1)) {
+        const uint32_t ov = g.bp[reg];
+        if (ov != nv) {
+            g.bp[reg] = nv;
+            MarkBP(reg, ov, nv);
+        }
+        return;
+    }
 
     if (reg >= 0xE0 && reg <= 0xE7) {
         // TEV colour registers and konst colours share addresses; bit 23 selects.
@@ -619,6 +647,129 @@ __attribute__((noinline)) uint32_t DecodeRgba8(const uint8_t* s, uint8_t* o, uin
     }
     return oob;
 }
+#if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(VGX_NO_NEON) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+// Exact when scale is 2^-k (k in 0..31, every GX VAT frac): smallest non-zero result is 2^-31,
+// well above float32 min normal 2^-126, so ARMv7 NEON flush-to-zero changes nothing (bit-exact).
+inline bool NeonScaleOk(float scale) {
+    const uint32_t b = f2u(scale);
+    return b >= 0x30000000u && b <= 0x3F800000u && (b & 0x7FFFFFu) == 0;
+}
+// Direct-stream (im == 0, big-endian, !PAD, N == 2 || N == 3) NEON decode kernels.
+template <int N>
+__attribute__((noinline)) uint32_t DecodeF32DirectNeon(const uint8_t* s, uint8_t* o, uint32_t count, uint32_t ss, uint32_t os, const uint8_t*,
+                                                       uint32_t, uint32_t, float) {
+    if constexpr (N == 2) {
+        for (uint32_t v = 0; v < count; ++v, s += ss, o += os) {
+            const uint8x8_t x = vrev32_u8(vld1_u8(s));
+            vst1_u8(o, x);
+        }
+        return 0;
+    } else {
+        // For v < count - 1, ss >= 12 guarantees s + 16 <= s + ss + 12 <= input end (no over-read).
+        // The last vertex uses exact 8-byte + 4-byte reads so 16-byte load never over-reads past end.
+        if (count > 1) {
+            for (uint32_t v = 0; v < count - 1; ++v, s += ss, o += os) {
+                const uint8x16_t x = vrev32q_u8(vld1q_u8(s));
+                vst1_u8(o, vget_low_u8(x));
+                const uint32_t w2 = vgetq_lane_u32(vreinterpretq_u32_u8(x), 2);
+                std::memcpy(o + 8, &w2, 4);
+            }
+        }
+        if (count > 0) {
+            const uint8x8_t xy = vrev32_u8(vld1_u8(s));
+            const uint32_t z = be32(s + 8);
+            vst1_u8(o, xy);
+            std::memcpy(o + 8, &z, 4);
+        }
+        return 0;
+    }
+}
+template <int TYPE, int N>
+__attribute__((noinline)) uint32_t DecodeFixedDirectNeon(const uint8_t* s, uint8_t* o, uint32_t count, uint32_t ss, uint32_t os, const uint8_t* adata,
+                                                         uint32_t astride, uint32_t maxOff, float scale) {
+    constexpr bool sixteen = (TYPE == C_S16 || TYPE == C_U16);
+    constexpr bool sgn = (TYPE == C_S16 || TYPE == C_S8);
+    auto store = [&](uint8_t* d, float32x4_t f) {
+        vst1_u8(d, vreinterpret_u8_f32(vget_low_f32(f)));
+        if constexpr (N == 3) {
+            const uint32_t z = vgetq_lane_u32(vreinterpretq_u32_f32(f), 2);
+            std::memcpy(d + 8, &z, 4);
+        }
+    };
+    auto cvt = [&](uint32x4_t x) -> float32x4_t {
+        if constexpr (sgn) return vmulq_n_f32(vcvtq_f32_s32(vreinterpretq_s32_u32(x)), scale);
+        else return vmulq_n_f32(vcvtq_f32_u32(x), scale);
+    };
+    for (; count >= 4; count -= 4, s += 4 * ss, o += 4 * os) {
+        if constexpr (sixteen) {
+            uint64_t e[4];
+            for (int k = 0; k < 4; ++k) {
+                uint32_t xy;
+                std::memcpy(&xy, s + static_cast<size_t>(k) * ss, 4);
+                uint64_t w = xy;
+                if constexpr (N == 3) {
+                    uint16_t z;
+                    std::memcpy(&z, s + static_cast<size_t>(k) * ss + 4, 2);
+                    w |= static_cast<uint64_t>(z) << 32;
+                }
+                e[k] = w;
+            }
+            const uint16x8_t a = vreinterpretq_u16_u8(vrev16q_u8(vcombine_u8(vcreate_u8(e[0]), vcreate_u8(e[1]))));
+            const uint16x8_t b = vreinterpretq_u16_u8(vrev16q_u8(vcombine_u8(vcreate_u8(e[2]), vcreate_u8(e[3]))));
+            uint32x4_t x0, x1, x2, x3;
+            if constexpr (sgn) {
+                x0 = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(vget_low_u16(a))));
+                x1 = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(vget_high_u16(a))));
+                x2 = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(vget_low_u16(b))));
+                x3 = vreinterpretq_u32_s32(vmovl_s16(vreinterpret_s16_u16(vget_high_u16(b))));
+            } else {
+                x0 = vmovl_u16(vget_low_u16(a));
+                x1 = vmovl_u16(vget_high_u16(a));
+                x2 = vmovl_u16(vget_low_u16(b));
+                x3 = vmovl_u16(vget_high_u16(b));
+            }
+            store(o, cvt(x0));
+            store(o + os, cvt(x1));
+            store(o + 2 * os, cvt(x2));
+            store(o + 3 * os, cvt(x3));
+        } else {
+            uint32_t e[4];
+            for (int k = 0; k < 4; ++k) {
+                uint16_t xy;
+                std::memcpy(&xy, s + static_cast<size_t>(k) * ss, 2);
+                uint32_t w = xy;
+                if constexpr (N == 3) w |= static_cast<uint32_t>(s[static_cast<size_t>(k) * ss + 2]) << 16;
+                e[k] = w;
+            }
+            const uint8x16_t bytes = vreinterpretq_u8_u64(vcombine_u64(
+                vcreate_u64(static_cast<uint64_t>(e[0]) | (static_cast<uint64_t>(e[1]) << 32)),
+                vcreate_u64(static_cast<uint64_t>(e[2]) | (static_cast<uint64_t>(e[3]) << 32))));
+            uint32x4_t x0, x1, x2, x3;
+            if constexpr (sgn) {
+                const int16x8_t lo = vmovl_s8(vget_low_s8(vreinterpretq_s8_u8(bytes)));
+                const int16x8_t hi = vmovl_s8(vget_high_s8(vreinterpretq_s8_u8(bytes)));
+                x0 = vreinterpretq_u32_s32(vmovl_s16(vget_low_s16(lo)));
+                x1 = vreinterpretq_u32_s32(vmovl_s16(vget_high_s16(lo)));
+                x2 = vreinterpretq_u32_s32(vmovl_s16(vget_low_s16(hi)));
+                x3 = vreinterpretq_u32_s32(vmovl_s16(vget_high_s16(hi)));
+            } else {
+                const uint16x8_t lo = vmovl_u8(vget_low_u8(bytes));
+                const uint16x8_t hi = vmovl_u8(vget_high_u8(bytes));
+                x0 = vmovl_u16(vget_low_u16(lo));
+                x1 = vmovl_u16(vget_high_u16(lo));
+                x2 = vmovl_u16(vget_low_u16(hi));
+                x3 = vmovl_u16(vget_high_u16(hi));
+            }
+            store(o, cvt(x0));
+            store(o + os, cvt(x1));
+            store(o + 2 * os, cvt(x2));
+            store(o + 3 * os, cvt(x3));
+        }
+    }
+    if (count) return DecodeAttr<0, TYPE, N, false, false>(s, o, count, ss, os, adata, astride, maxOff, scale);
+    return 0;
+}
+#endif
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
 // GXD_DEC_NEON. Lane loads through these types carry no alignment hint: array elements of 16-bit data are only 2-aligned, and a NEON load
 // through a pointer to a 4-byte type asks for 4-byte alignment (a data abort otherwise: found by the Vita port's pool bug, see W5-common.md).
@@ -1128,6 +1279,21 @@ static void DecodeVerticesImpl(const Plan& p, const uint8_t* src, uint32_t count
                     const float scale = 1.0f / static_cast<float>(1u << a.frac);
                     const int type = a.type <= C_F32 ? a.type : C_U8;
                     AttrFn fn = (le ? kAttrFnLe : kAttrFn)[im][type][padT ? 3 : (n >= 1 && n <= 3 ? n - 1 : 2)];
+#if (defined(__ARM_NEON) || defined(__ARM_NEON__)) && !defined(VGX_NO_NEON) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+                    if (im == 0 && !padT && (n == 2 || n == 3) && Gxd(GXD_DEC_NEON)) {
+                        if (type == C_F32) {
+                            fn = n == 2 ? &DecodeF32DirectNeon<2> : &DecodeF32DirectNeon<3>;
+                        } else if (count >= 4 && NeonScaleOk(scale)) {
+                            switch (type) {
+                            case C_S16: fn = n == 2 ? &DecodeFixedDirectNeon<C_S16, 2> : &DecodeFixedDirectNeon<C_S16, 3>; break;
+                            case C_U16: fn = n == 2 ? &DecodeFixedDirectNeon<C_U16, 2> : &DecodeFixedDirectNeon<C_U16, 3>; break;
+                            case C_S8:  fn = n == 2 ? &DecodeFixedDirectNeon<C_S8, 2>  : &DecodeFixedDirectNeon<C_S8, 3>;  break;
+                            case C_U8:  fn = n == 2 ? &DecodeFixedDirectNeon<C_U8, 2>  : &DecodeFixedDirectNeon<C_U8, 3>;  break;
+                            default: break;
+                            }
+                        }
+                    } else
+#endif
 #if defined(__ARM_NEON) || defined(__ARM_NEON__)
                     if (im == 2 && !padT && (n == 2 || n == 3) && Gxd(GXD_DEC_NEON)) {
                         if (type == C_S16) {

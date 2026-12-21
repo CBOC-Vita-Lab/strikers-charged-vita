@@ -142,16 +142,12 @@ void KoopaShellObject::Update(float deltaTime)
         mPhysics->SetRadius(mRadius);
     }
 
-    // Retail reads the new position's uninitialized height before clamping it.
+    // GAME-3: preserve exact shipped 2.0..2.2 behavior (clang folded the uninit clamp away, keeping mPosition.z).
     nlVector3 position = {
         mPosition.x + deltaTime * mVelocity.x,
         mPosition.y + deltaTime * mVelocity.y,
-        position.z
+        mPosition.z
     };
-    if (position.z < mPhysics->GetRadius())
-    {
-        position.z = mPhysics->GetRadius();
-    }
     ::SetPosition(this, position);
 
     if (fabsf(mPosition.y) > cField::GetSidelineY(1))

@@ -279,6 +279,10 @@ int main() {
         sdk = (dest / self.tool.OS).read_text()
         self.assertIn('c->disc_dir = "ux0:data/mscharged-perf-test/game";', sdk)
         self.assertNotIn('c->disc_dir = "ux0:data/mscharged/game";', sdk)
+        main = (dest / self.tool.MAIN).read_text()
+        self.assertIn('const char* chosen = "ux0:data/mscharged-perf-test/game";', main)
+        self.assertIn('Exists("ux0:data/mscharged-perf-test/game/sys/fst.bin")', main)
+        self.assertNotIn("ux0:data/mscharged/game", main)
 
     def archive(self, name, members):
         path = self.base / name
@@ -368,11 +372,21 @@ int main() {
         staged = self.base / "stage"
         self.tool.stage(source, staged)
         runtime = (ROOT / "native/platform/compat/np_disc_error.cpp").read_text()
-        format_block = runtime.split("std::snprintf(details, sizeof details,", 1)[1].split(", error);", 1)[0]
+        format_block = runtime.split("std::snprintf(details, sizeof details,", 1)[1].split(", error, root);", 1)[0]
         message = "".join(ast.literal_eval(token) for token in re.findall(r'"(?:\\.|[^"\\])*"', format_block))
-        self.assertIn("ux0:data/mscharged/game using the installer", message)
+        self.assertIn("%s using the installer", message)
+        self.assertIn(': "ux0:data/mscharged/game";', runtime)
+        staged_main = (staged / self.tool.MAIN).read_text()
+        self.assertNotIn("ux0:data/mscharged could not be created", staged_main)
+        self.assertNotIn('"ux0:/data/mscharged"', staged_main)
+        self.assertIn("ux0:data/mscharged-perf-test could not be created", staged_main)
+        self.assertIn('"ux0:/data/mscharged-perf-test"', staged_main)
+        self.assertIn('const char* chosen = "ux0:data/mscharged/game";', staged_main)
+        self.assertIn('Exists("ux0:data/mscharged/game/sys/fst.bin")', staged_main)
+        formatted_message = message.replace("to %s using the installer", "to ux0:data/mscharged/game using the installer")
         elf_path = self.base / "repair.velf"
         for index, extra in enumerate((message.encode() + b"\0",
+                                       formatted_message.encode() + b"\0",
                                        b"Copy assets to ux0:data/mscharged/game/sys/ (boot.bin, bi2.bin).\0")):
             velf, eboot = compiled_fixture(extra)
             elf_path.write_bytes(velf)

@@ -82,7 +82,7 @@ constexpr Option kTable[] = {
     // STR-008: MSC_RULE_NOMEGA=1 removes Mega Strikes. It changes the match: every console of a multiplayer match must use the same value (so_net.cpp compares it), ranked online
     // ignores it.
     {"MEGA STRIKES",
-     {"OFF removes Mega Strikes: a charged captain shot is a normal shot.", ""},
+     {"OFF: no Mega Strikes. Online, both players need the same setting.", ""},
      0,
      {{"ON (STANDARD)", {}}, {"OFF (BOTH MUST MATCH)", {{"MSC_RULE_NOMEGA", "1"}}}}},
     // STR-004 / SC06: AUTOMATIC writes nothing and the start follows the Vita's own language (vita_plan.cpp: Spanish or French; anything else English); ENGLISH writes
@@ -99,7 +99,7 @@ constexpr Option kTable[] = {
     // 17 Oct (W5 ITEM): DRAWING ONLY is the Vita default (VitaPlan sets MSC_GAME_FIXES=net,electro when the file does not name it). ALL adds the Boo fix, which changes the match:
     // both Vitas must use the same setting. set18: OFF (AS RETAIL, "none": the resting goal nets and the dark electrocution picture back) went as purely worse (kObsolete).
     {"ORIGINAL GAME FIXES",
-     {"Fixes retail bugs: resting goal nets, electrocution picture, Boo glitch.", ""},
+     {"ALL adds the Boo fix: no ranked play, and both players must match.", ""},
      0,
      {{"DRAWING ONLY", {}}, {"ALL (WITH BOO FIX)", {{"MSC_GAME_FIXES", "all"}}}}},
     // W5 CAM (np/unlocks.h): the content the game locks behind the cups and awards, opened by the game's own unlock predicates, never by the save's cup bits. Both default OFF.
@@ -1125,7 +1125,7 @@ void Draw(uint32_t* px, const State& s, int page, int selected, const char* mess
     // (CLASSIC: the game's own menus go back with Square (np_control_table.h); the screen takes Square as Circle in every layout and names the layout's own button)
     const bool classic = ClassicLayout(s);
     Text(px, 24, 516, kHint, running ? (classic ? "L/R: page  Up/Down: row  Left/Right: change  Triangle: buttons  Square: back"
-                                                 : "L/R: page  Up/Down: row  Left/Right: change  Triangle: buttons  Circle: back")
+                                                : "L/R: page  Up/Down: row  Left/Right: change  Triangle: buttons  Circle: back")
                                      : (classic ? "L/R: page  Up/Down: row  Left/Right: change  Triangle: buttons  Square: leave"
                                                 : "L/R: page  Up/Down: row  Left/Right: change  Triangle: buttons  Circle: leave"));
 }

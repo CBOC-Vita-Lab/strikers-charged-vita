@@ -226,6 +226,8 @@ export function loadConfig(env) {
       daily: envInt(env, 'DAILY_REQUEST_BUDGET', 45000, 0, 100_000_000),
       // this service's share of the account's 100,000 SQLite rows written a day (Durable Objects, Free plan; shared with the Galaxy service); 0 = not counted
       rowsDaily: envInt(env, 'DAILY_ROWS_BUDGET', 50000, 0, 100_000_000),
+      // this service's share of the account's 13,000 GB-s/day Durable Object duration limit (Free plan; shared across services); 0 = not enforced
+      dailyDoGbSecBudget: envInt(env, 'DAILY_DO_GB_SEC_BUDGET', 0, 0, 100_000_000),
       pacePct: envInt(env, 'BUDGET_PACE_PCT', 50, 1, 99), // from here answers to polls carry pollScale
       browsePct: envInt(env, 'BUDGET_BROWSE_PCT', 75, 1, 100), // from here rankings / public board data are refused
       newPct: 100 - envInt(env, 'LIVE_RESERVE_PCT', 20, 0, 90), // from here no new sessions; the reserve is for matches in progress

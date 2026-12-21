@@ -12,7 +12,7 @@ own menu, OPTIONS > VITA SETTINGS or the pause menu's VITA SETTINGS: `kRows` in 
 | Page | Rows (the menu's short name) |
 |---|---|
 | MAIN | All Characters, All Stadiums, Frame Rate, Controls, Language |
-| PICTURE | Crowd, Sharpness, Blur (Depth Of Field), HD Characters |
+| PICTURE | Crowd, Sharpness, Blur (Depth Of Field), HD Characters *(shown only when an optional HD texture pack `hdtex.pack` is installed)* |
 | TOUCH | Rear Touch, Mega Save (aim), Save Speed, Touch Strike, Touch Shakedown |
 | MATCH | Less Shake, Mega Strikes, Game Fixes, Pointer Speed |
 | ONLINE | Connection, ONLINE ACCOUNT, RESET TO DEFAULTS |

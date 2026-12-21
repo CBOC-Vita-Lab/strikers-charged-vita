@@ -47,8 +47,13 @@ CORE := vgx_api vgx_rec vgx_play vgx_guestmem vgx_dlcache vgx_state vgx_draw vgx
 SRCS := $(addprefix $(SRC)/,$(addsuffix .cpp,$(CORE))) $(ROOT)/vita/vgx_host_vita.cpp $(NAT)/vgx_native_bridge.cpp $(NAT)/vgx_native_vita_services.cpp
 OBJS := $(patsubst $(ROOT)/%.cpp,$(O)/%.o,$(SRCS))
 
-FLAGS := -std=gnu++20 -O2 -fno-math-errno -w -pipe $(VTARGET) $(CXXSYS) -DTARGET_PC -DNOMINMAX -D__VGX_VITA__ -DVGX_NATIVE '-DMSC_VGX_COMMIT="np branch"' \
+FLAGS := -std=gnu++20 -O2 -ffunction-sections -fdata-sections -fno-exceptions -fno-rtti -fno-unwind-tables -fno-asynchronous-unwind-tables -fno-math-errno -fno-trapping-math -DNDEBUG -w -pipe $(VTARGET) $(CXXSYS) -DTARGET_PC -DNOMINMAX -D__VGX_VITA__ -DVGX_NATIVE '-DMSC_VGX_COMMIT="np branch"' \
          -I$(ROOT)/vita/include -I$(VDEPS)/include -I$(SRC) -I$(ROOT)/vita -I$(NAT) -I$(NAT)/vita_shim -I$(ROOT)/include -I$(ROOT)/third_party $(EXTRA)
+
+# v2.2: selective -fno-threadsafe-statics on audited single-threaded VGX TUs (eliminates ~370 __cxa_guard_acquire / dmb ish sites).
+# vgx_shadertext.h hoists its mutex/set to namespace scope; vgx_fepar.inc worker knobs use atomic VGX_KNOB.
+VGX_NO_TS_STATICS := $(addprefix $(O)/src/,vgx_backend_gl.o vgx_draw.o vgx_dlcache.o vgx_texcache.o vgx_interp.o)
+$(VGX_NO_TS_STATICS): FLAGS += -fno-threadsafe-statics
 
 .PHONY: all clean syntax
 all: $(OUT)/libvgx-native-vita.a
@@ -61,10 +66,11 @@ $(O)/src/vgx_api.o: $(SRC)/vgx_api.cpp $(NAT)/vgx_native_rename.h $(wildcard $(S
 	@echo CXX $(notdir $<) '(renamed API)'
 	@clang++ $(FLAGS) -include $(NAT)/vgx_native_rename.h -c $< -o $@
 
+# v2.2: keep vgx_host_vita.o as a plain ELF object even under VGX_LTO=thin so GNU ld --wrap=vglMalloc/Calloc/Memalign/Realloc always binds cleanly.
 $(O)/vita/vgx_host_vita.o: $(ROOT)/vita/vgx_host_vita.cpp $(wildcard $(SRC)/*.h $(NAT)/*.h $(NAT)/vita_shim/*.h $(ROOT)/vita/*.h)
 	@mkdir -p $(dir $@)
 	@echo CXX $(notdir $<)
-	@clang++ $(FLAGS) '-DMSC_VGL_ID="$(VGL_ID)"' -c $< -o $@
+	@clang++ $(filter-out -flto=%,$(FLAGS)) '-DMSC_VGL_ID="$(VGL_ID)"' -c $< -o $@
 
 $(O)/native/%.o: $(NAT)/%.cpp $(wildcard $(SRC)/*.h $(NAT)/*.h $(NAT)/vita_shim/*.h)
 	@mkdir -p $(dir $@)

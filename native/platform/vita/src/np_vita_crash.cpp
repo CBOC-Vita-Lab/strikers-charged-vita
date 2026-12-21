@@ -22,12 +22,14 @@
 #include <kubridge.h>
 #include <psp2/kernel/processmgr.h>
 
+#include <atomic>
 #include <cstdio>
 
 // Weak: absent when kubridge.skprx is not loaded.
 extern "C" int kuKernelRegisterExceptionHandler(SceUInt32, KuKernelExceptionHandler, KuKernelExceptionHandler*, KuKernelExceptionHandlerOpt*) __attribute__((weak));
 
 extern "C" void kuKernelReleaseExceptionHandler(SceUInt32) __attribute__((weak));
+extern "C" int kuPowerGetSysClockFrequency(void) __attribute__((weak));
 
 namespace {
 
@@ -53,13 +55,12 @@ void CrashHandler(KuKernelExceptionContext* ctx) {
         VitaLog::FlushBlocking();
         sceKernelExitProcess(0);
     }
-    static int entered = 0;
+    static std::atomic<int> entered{0};
 #if defined(MSC_LAB)
-    if (entered != 0) VitaLab::RealExit(1);   // a fault inside this handler: no second attempt at anything
+    if (entered.exchange(1, std::memory_order_acq_rel) != 0) VitaLab::RealExit(1);   // a fault inside this handler: no second attempt at anything
 #else
-    if (entered != 0) sceKernelExitProcess(1);
+    if (entered.exchange(1, std::memory_order_acq_rel) != 0) sceKernelExitProcess(1);
 #endif
-    entered = 1;
     VitaPlan::Failed("crash");   // (the core plan's guard: the next start takes the next plan down)
     static const char* const kinds[] = {"data abort", "prefetch abort", "undefined instruction"};
     const char* kind = ctx->exceptionType < 3 ? kinds[ctx->exceptionType] : "exception";
@@ -93,8 +94,10 @@ void CrashHandler(KuKernelExceptionContext* ctx) {
 namespace VitaPlatform {
 
 int InstallCrashHandler() {
-    if (!kuKernelRegisterExceptionHandler) {
-        std::fprintf(stderr, "[vita] kubridge is not loaded: no on-screen crash report (a crash leaves the system's psp2core dump in ux0:data)\n");
+    // Require kubridge >= 0.3.1 (kuPowerGetSysClockFrequency() > 0) so kubridge 0.3.0's IRQ-spinlock
+    // deadlock in kuKernelRegisterExceptionHandler can never trigger, and weak stubs on stock Vitas return safely.
+    if (!kuKernelRegisterExceptionHandler || !kuPowerGetSysClockFrequency || kuPowerGetSysClockFrequency() <= 0) {
+        std::fprintf(stderr, "[vita] kubridge >= 0.3.1 is not loaded: no on-screen crash report (a crash leaves the system's psp2core dump in ux0:data)\n");
         return 0;
     }
     int installed = 0;

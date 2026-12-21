@@ -1,7 +1,7 @@
 // The daily request budget (core/budget.js): pollScale, the levels with the reserve for matches in progress, persistence, and the per-account /
 // per-address daily ceilings. DAILY_REQUEST_BUDGET is this service's share of the account's 100,000 a day; the other service has its own.
 import { describe, it, expect } from 'vitest';
-import { makeServer, signUp } from '../helpers.js';
+import { makeServer, makeVirtual, signUp, startMatch } from '../helpers.js';
 import { createApp } from '../../src/core/app.js';
 import { classify, refusedAt, FLUSH_EVERY } from '../../src/core/budget.js';
 
@@ -17,13 +17,14 @@ describe('classes', () => {
     expect(classify('GET', '/v1/ranked/queue')).toBe('live');
     expect(classify('POST', '/v1/rank/get')).toBe('browse');
     expect(classify('POST', '/v1/rank/put')).toBe('live');
-    expect(classify('POST', '/v1/matches/abc/result')).toBe('live');
+    expect(classify('POST', '/v1/matches/abc/result')).toBe('result');
     expect(classify('GET', '/v1/admin/stats')).toBe('admin');
     expect(refusedAt('browse-over', 'browse')).toBe(true);
     expect(refusedAt('browse-over', 'new')).toBe(false);
     expect(refusedAt('new-over', 'new')).toBe(true);
     expect(refusedAt('new-over', 'live')).toBe(false);
     expect(refusedAt('over', 'live')).toBe(true);
+    expect(refusedAt('over', 'result')).toBe(false);
     expect(refusedAt('over', 'admin')).toBe(false);
   });
 });
@@ -276,5 +277,138 @@ describe('daily ceilings', () => {
     expect(saved.startsWith(`${day1}:`)).toBe(true);
     // Day D+1 per-address ceiling must remain intact (2 already used -> 3rd refused)
     expect((await info(srv, '203.0.113.71')).status).toBe(429);
+  });
+
+  it('SRV-8: POST /v1/matches/:id/result stays allowed even when budget is at over', async () => {
+    const srv = makeServer({ DAILY_REQUEST_BUDGET: '200' });
+    const a = await signUp(srv, 'ResA1');
+    const b = await signUp(srv, 'ResB2');
+    await srv.call('POST', '/v1/ranked/queue', undefined, a.token);
+    const q = await srv.call('POST', '/v1/ranked/queue', undefined, b.token);
+    await startMatch(srv, a, b, q.data.roomCode);
+    const matchId = q.data.room.matchId;
+    await use(srv, 200 - srv.app.budget.state.used);
+    expect(srv.app.budget.level(srv.clock.now)).toBe('over');
+    expect((await srv.call('GET', `/v1/rooms/${q.data.roomCode}`, undefined, a.token)).status).toBe(503);
+    const body = { result: 0, score0: 3, score1: 1, checksum: 'deadbeefcafe0001' };
+    expect((await srv.call('POST', `/v1/matches/${matchId}/result`, body, a.token)).status).toBe(200);
+    const r2 = await srv.call('POST', `/v1/matches/${matchId}/result`, body, b.token);
+    expect(r2.status).toBe(200);
+    expect(r2.data.status).toBe('verified');
+  });
+
+  it('SRV-2: /v1/admin/stats budget reports approximate active DO wall time (doActiveMs, doGbSec) without double-counting overlapping holds', async () => {
+    const srv = makeVirtual();
+    const a = await signUp(srv, 'DurA1');
+    const b = await signUp(srv, 'DurB2');
+    const r1 = (await srv.call('POST', '/v1/rooms', undefined, a.token)).data;
+    const r2 = (await srv.call('POST', '/v1/rooms', undefined, b.token)).data;
+    // Two overlapping 10 s held polls starting 2 s apart -> union wall time = 12 s (NOT 20 s)
+    const h1 = srv.start('GET', `/v1/rooms/${r1.code}?v=${r1.version}&wait=10`, undefined, a.token);
+    await srv.advance(2000);
+    const h2 = srv.start('GET', `/v1/rooms/${r2.code}?v=${r2.version}&wait=10`, undefined, b.token);
+    await srv.advance(11000);
+    expect(h1.settled).toBe(true);
+    expect(h2.settled).toBe(true);
+    const st = await srv.call('GET', '/v1/admin/stats', undefined, undefined, { authorization: 'Bearer test-admin-token-0123456789' });
+    expect(st.status).toBe(200);
+    expect(st.data.budget.doActiveMs).toBe(12000);
+    expect(st.data.budget.doGbSec).toBeCloseTo(12 * 0.128, 3);
+    // Rolls over on new UTC day
+    await srv.advance(24 * 3600_000);
+    const st2 = await srv.call('GET', '/v1/admin/stats', undefined, undefined, { authorization: 'Bearer test-admin-token-0123456789' });
+    expect(st2.data.budget.doActiveMs).toBe(0);
+    expect(st2.data.budget.doGbSec).toBe(0);
+  });
+
+  it('DAILY_DO_GB_SEC_BUDGET triggers browse (/v1/friends) shedding at 75 % and persists budget_active_ms across reload', async () => {
+    // 10 GB-s daily budget -> 75 % is 7.5 GB-s = 58.59375 s active wall time (at 0.128 GB).
+    const srv = makeVirtual({ DAILY_DO_GB_SEC_BUDGET: '10', DAILY_REQUEST_BUDGET: '100000', DAILY_ROWS_BUDGET: '100000' });
+    const a = await signUp(srv, 'DoDurA1');
+    const r1 = (await srv.call('POST', '/v1/rooms', undefined, a.token)).data;
+    // Before 75 %: /v1/friends succeeds
+    expect((await srv.call('GET', '/v1/friends', undefined, a.token)).status).toBe(200);
+    // Run two 30 s held polls -> 60 s active wall time = 7.68 GB-s (76.8 % of 10 GB-s)
+    const h1 = srv.start('GET', `/v1/rooms/${r1.code}?v=${r1.version}&wait=30`, undefined, a.token);
+    await srv.advance(31000);
+    expect(h1.settled).toBe(true);
+    const h2 = srv.start('GET', `/v1/rooms/${r1.code}?v=${r1.version}&wait=30`, undefined, a.token);
+    await srv.advance(31000);
+    expect(h2.settled).toBe(true);
+    expect(srv.app.budget.level(srv.clock.now)).toBe('browse-over');
+    const shed = await srv.call('GET', '/v1/friends', undefined, a.token);
+    expect(shed.status).toBe(503);
+    expect(shed.data.error.code).toBe('over_budget');
+    expect(shed.headers.get('x-msc-budget')).toBe('browse-over');
+    // Persist and reload into a fresh app instance over the same SQLite store
+    srv.app.budget.flush();
+    const saved = srv.store.sql.exec(`SELECT value FROM settings WHERE key = ?`, 'budget_active_ms').toArray()[0]?.value;
+    expect(saved).toMatch(/^\d+:60000$/);
+    const app2 = createApp({ sql: srv.store.sql, tx: srv.store.tx, env: srv.env, now: () => srv.clock.now, log: () => {} });
+    expect(app2.budget.level(srv.clock.now)).toBe('browse-over');
+    expect(app2.budget.summary(srv.clock.now).doActiveMs).toBe(60000);
+    const shed2 = await app2.handle(new Request('https://x.invalid/v1/friends', {
+      headers: { authorization: `Bearer ${a.token}`, 'cf-connecting-ip': '203.0.113.10' },
+    }));
+    expect(shed2.status).toBe(503);
+    expect(shed2.headers.get('x-msc-budget')).toBe('browse-over');
+  });
+
+  it('activeEnd() automatically flushes doActiveMs after >= 60_000 ms across DO restart with fewer than FLUSH_EVERY requests', async () => {
+    const srv = makeVirtual({ DAILY_DO_GB_SEC_BUDGET: '5500', DAILY_REQUEST_BUDGET: '45000', DAILY_ROWS_BUDGET: '50000' });
+    const a = await signUp(srv, 'FlushDoA1');
+    const f0 = await srv.call('GET', '/v1/friends', undefined, a.token);
+    expect(f0.status).toBe(200);
+    // Only 2 held /v1/friends polls (35 s each = 70 s total active time), far fewer than FLUSH_EVERY (20) requests and no alarm/sweep
+    const h1 = srv.start('GET', `/v1/friends?v=${f0.data.rev}&wait=35`, undefined, a.token);
+    await srv.advance(36000);
+    expect(h1.settled).toBe(true);
+    // Below 60 s: not flushed yet by activeEnd
+    expect(srv.store.sql.exec(`SELECT value FROM settings WHERE key = ?`, 'budget_active_ms').toArray().length).toBe(0);
+    const h2 = srv.start('GET', `/v1/friends?v=${f0.data.rev}&wait=35`, undefined, a.token);
+    await srv.advance(36000);
+    expect(h2.settled).toBe(true);
+    expect(srv.app.budget.state.used).toBeLessThan(FLUSH_EVERY);
+    // >= 60_000 ms reached -> automatically persisted by activeEnd() without explicit flush() or sweep()
+    const saved = srv.store.sql.exec(`SELECT value FROM settings WHERE key = ?`, 'budget_active_ms').toArray()[0]?.value;
+    expect(saved).toMatch(/^\d+:70000$/);
+    // Simulate DO eviction/restart: fresh app over the same SQLite DB reloads persisted doActiveMs
+    const app2 = createApp({ sql: srv.store.sql, tx: srv.store.tx, env: srv.env, now: () => srv.clock.now, log: () => {} });
+    expect(app2.budget.summary(srv.clock.now).doActiveMs).toBe(70000);
+  });
+
+  it('app.needsAlarm() is false when idle or serving /v1/friends, and true with an active room, queue row, or unresolved match', async () => {
+    const srv = makeServer();
+    expect(srv.app.needsAlarm()).toBe(false);
+    const a = await signUp(srv, 'AlarmA1');
+    const b = await signUp(srv, 'AlarmB2');
+    expect((await srv.call('GET', '/v1/friends', undefined, a.token)).status).toBe(200);
+    expect(srv.app.needsAlarm()).toBe(false);
+
+    // Active room -> true; after leaving (closed) -> false
+    const room = await srv.call('POST', '/v1/rooms', undefined, a.token);
+    expect(room.status).toBe(200);
+    expect(srv.app.needsAlarm()).toBe(true);
+    expect((await srv.call('POST', `/v1/rooms/${room.data.code}/leave`, undefined, a.token)).status).toBe(200);
+    expect(srv.app.needsAlarm()).toBe(false);
+
+    // Active queue row -> true; after leaving queue -> false
+    expect((await srv.call('POST', '/v1/ranked/queue', undefined, a.token)).status).toBe(200);
+    expect(srv.app.needsAlarm()).toBe(true);
+    expect((await srv.call('DELETE', '/v1/ranked/queue', undefined, a.token)).status).toBe(200);
+    expect(srv.app.needsAlarm()).toBe(false);
+
+    // Active unresolved match -> true even after room closes; after both submit results -> false
+    await srv.call('POST', '/v1/ranked/queue', undefined, a.token);
+    const q = await srv.call('POST', '/v1/ranked/queue', undefined, b.token);
+    await startMatch(srv, a, b, q.data.roomCode);
+    const matchId = q.data.room.matchId;
+    await srv.call('POST', `/v1/rooms/${q.data.roomCode}/leave`, undefined, a.token);
+    await srv.call('POST', `/v1/rooms/${q.data.roomCode}/leave`, undefined, b.token);
+    expect(srv.app.needsAlarm()).toBe(true);
+    const body = { result: 0, score0: 2, score1: 1, checksum: 'deadbeefcafe0002' };
+    expect((await srv.call('POST', `/v1/matches/${matchId}/result`, body, a.token)).status).toBe(200);
+    expect((await srv.call('POST', `/v1/matches/${matchId}/result`, body, b.token)).status).toBe(200);
+    expect(srv.app.needsAlarm()).toBe(false);
   });
 });

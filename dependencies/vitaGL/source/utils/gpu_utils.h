@@ -226,7 +226,8 @@ void *gpu_alloc_palette(const void *data, uint32_t w, uint32_t bpe);
 // Dealloc a palette
 void gpu_free_palette(void *pal);
 
-// Generate mipmaps for a given texture
+// Generate or allocate mipmaps for a given texture
 void gpu_alloc_mipmaps(int level, texture *tex);
+void gpu_alloc_mipmaps_ex(int level, texture *tex, GLboolean generate);
 
 #endif

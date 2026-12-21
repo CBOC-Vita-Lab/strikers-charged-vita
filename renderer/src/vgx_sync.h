@@ -25,12 +25,13 @@ namespace vgx {
 
 class Sema {
 public:
-    explicit Sema(int initial = 0, const char* name = "vgx") {
+    explicit Sema(int initial = 0, const char* name = "vgx", int maxCount = 0x7FFFFFFF) {
 #if defined(__vita__)
-        m_id = sceKernelCreateSema(name, 0, initial, 0x7FFFFFFF, nullptr);
+        m_id = sceKernelCreateSema(name, 0, initial, maxCount, nullptr);
         m_name = name;
 #else
         (void)name;
+        (void)maxCount;
         sem_init(&m_sem, 0, static_cast<unsigned>(initial));
 #endif
     }

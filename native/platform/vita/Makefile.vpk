@@ -44,11 +44,11 @@ ifneq ($(NP_CLANG_LTO),)
 NP_LTOLINK := -Wl$(comma)-plugin$(comma)$(LLVMGOLD) $(if $(filter thin,$(NP_CLANG_LTO)),-Wl$(comma)-plugin-opt=thinlto) -Wl$(comma)-plugin-opt=jobs=2 \
               -Wl$(comma)-plugin-opt=-emulated-tls -Wl$(comma)-plugin-opt=O$(NP_LTO_OLEVEL) -Wl$(comma)-plugin-opt=cache-dir=$(NP_VBUILD)/../ltocache
 endif
-CXXFLAGS := -std=gnu++17 $(NP_OPT) $(NP_VARCH) $(NP_VDEFS) $(NP_VCXXSYS) $(INC) -w -Wno-psabi -MMD
-PLATSRC := np_vita_main np_vita_process np_vita_platform np_vita_input np_vita_audio np_vita_crash np_jobs np_port_parallel np_framesend \
+CXXFLAGS := -std=gnu++17 -fno-exceptions -fno-rtti $(NP_OPT) $(NP_VARCH) $(NP_VDEFS) $(NP_VCXXSYS) $(INC) -w -Wno-psabi -MMD
+PLATSRC := np_vita_main np_vita_process np_vita_platform np_vita_input np_vita_audio np_vita_crash kubridge_guard np_jobs np_port_parallel np_framesend \
            vita_log np_stdio_lock np_fasttls np_vita_envlock vita_silent_stdio vita_console vita_lab vita_memreport vita_threads vita_probe vita_plan np_vita_selftest np_vita_wire np_vita_settings np_settings np_settings_guard np_settings_guard_vita np_change_guard np_change_guard_vita np_startup_check np_brand_art np_fps_probe vita_bootscreen vita_bootart vita_livearea_art vita_sampler
 HARNSRC := np_harness np_vclock np_harness_game np_wrap_swap
-POBJS := $(patsubst %,$(D)/obj/%.o,$(PLATSRC)) $(patsubst %,$(D)/obj/h_%.o,$(HARNSRC)) $(D)/obj/vita_pad.o
+POBJS := $(patsubst %,$(D)/obj/%.o,$(PLATSRC)) $(patsubst %,$(D)/obj/h_%.o,$(HARNSRC)) $(D)/obj/vita_pad.o $(D)/obj/vita_aeabi_memops.o
 objs: $(POBJS)
 
 $(D)/obj/h_%.o: $(HARN)/src/%.cpp
@@ -61,9 +61,15 @@ $(D)/obj/%.o: $(NPV_DIR)/src/%.cpp
 $(D)/obj/np_fps_probe.o: CXXFLAGS += -I$(NPV_DIR)/../../include
 # vita_livearea_art.cpp uses stbi_zlib_compress from renderer/third_party/stb_image_write.h for 8-bit indexed PNG encoding
 $(D)/obj/vita_livearea_art.o: CXXFLAGS += -I$(NPV_DIR)/../../../renderer/third_party
+# np_brand_art.cpp (OOM catch) and np_vita_process.cpp (std::terminate diagnostics) require exceptions / type_info / unwind tables.
+$(D)/obj/np_brand_art.o: CXXFLAGS += -fexceptions -funwind-tables
+$(D)/obj/np_vita_process.o: CXXFLAGS += -fexceptions -frtti -funwind-tables
 $(D)/obj/vita_pad.o: $(NPV_DIR)/src/vita_pad.c
 	@mkdir -p $(dir $@)
 	$(NP_VCC) $(NP_VARCH) $(NP_OPT) -c $< -o $@
+$(D)/obj/vita_aeabi_memops.o: $(NPV_DIR)/src/vita_aeabi_memops.S
+	@mkdir -p $(dir $@)
+	$(NP_VCC) $(NP_VARCH) -c $< -o $@
 $(D)/obj/smoke_game.o: $(NPV_DIR)/tests/smoke_game.cpp
 	@mkdir -p $(dir $@)
 	$(NP_VCXX) $(CXXFLAGS) -c $< -o $@
@@ -75,7 +81,7 @@ $(D)/obj/smoke_game.o: $(NPV_DIR)/tests/smoke_game.cpp
 NP_GC ?= 1   # --gc-sections: the game objects are compiled with -ffunction-sections -fdata-sections (np/Makefile OPT)
 # NP_ORDER=<file> (default empty = the shipped link, unchanged): a GNU ld --section-ordering-file (binutils >= 2.43) from tools/vita_hot_order.py: the listed
 # .text.* input sections (profile-hot functions, hottest first) are placed first in .text. ld ignores a name that matches nothing: run `vita_hot_order.py check`.
-LINKCMD = $(NP_VLINK) $(NP_VARCH_ISA) $(NP_OPT) $(NP_LTOLINK) $(NP_PGOLINK) $(if $(filter 1,$(NP_GC)),-Wl$(comma)--gc-sections) $(if $(NP_ORDER),-Wl$(comma)--section-ordering-file$(comma)$(NP_ORDER)) -Wl,-u,sceUserMainThreadStackSize -Wl,-u,sceUserMainThreadName -Wl,-u,pthread_cancel $(NP_REQUIRE) -Wl,-q -Wl,-Map,$(basename $@).map $(NP_VWRAPS) $(NP_EXTRA_WRAPS) -o $@
+LINKCMD = $(NP_VLINK) $(NP_VARCH_ISA) $(NP_OPT) $(NP_LTOLINK) $(NP_PGOLINK) -Wl,-O2 $(if $(filter 1,$(NP_GC)),-Wl$(comma)--gc-sections) $(if $(NP_ORDER),-Wl$(comma)--section-ordering-file$(comma)$(NP_ORDER)) -Wl,-u,sceUserMainThreadStackSize -Wl,-u,sceUserMainThreadName -Wl,-u,pthread_cancel $(NP_REQUIRE) -Wl,-q -Wl,-Map,$(basename $@).map $(NP_VWRAPS) $(NP_EXTRA_WRAPS) -o $@
 GAPOK = $(NPV_DIR)/tools/seg_gap.sh $@
 define LINKRULE
 	@echo "linking $@"; $(LINKCMD) $(1) $(NP_VLIBS) $(NP_PGOLIBS) 2> $@.err || { grep -o "undefined reference to .*" $@.err | sort | uniq -c | sort -rn | head -40; tail -5 $@.err; false; }
@@ -99,16 +105,23 @@ NP_LOCKSTEP_REQUIRE := -Wl,--require-defined=_Z11NpLanActivev
 # Hardware JPEG (wave 9, galcheck): thp_jpeg_vita.cpp reaches the four sceJpeg MJpeg calls through weak declarations and -lSceJpeg_stub_weak is an archive, so in image r7
 # they stayed null and MSC_THP_HWJPEG (console default 1) never opened the codec. Requiring them pulls the stub members in; the stub library stays WEAK, so the import is a
 # weak one and a firmware without SceJpeg still loads the game. MSC_THP_HWJPEG=0 is the off switch; every failure of the codec falls back to software (thp_native.cpp).
-# kuKernelFlushCaches / kuKernelRegisterExceptionHandler are deliberately NOT required: kubridge is an optional plug-in (tools/check-image-weak.py says why).
+# v2.2: require kubridge's four WEAK stubs from libkubridge_stub_weak.a so cache flush, clock probe,
+# and on-screen crash exception handlers actually link when kubridge.skprx >= 0.3.1 is installed.
+# Because libkubridge_stub_weak.a emits WEAK imports and kubridge_guard.cpp wraps all four symbols
+# to inspect their 3-word ARM syscall stub before jumping, stock Vitas and kubridge < 0.3.1 stay safe.
 NP_JPEG_SYMS := sceJpegInitMJpegWithParam sceJpegFinishMJpeg sceJpegGetOutputInfo sceJpegDecodeMJpegYCbCr
 NP_JPEG_REQUIRE := $(addprefix -Wl$(comma)--require-defined=,$(NP_JPEG_SYMS))
-$(D)/mscharged-np.elf: NP_REQUIRE := $(NP_REQUIRE_FLAGS) $(NP_LOCKSTEP_REQUIRE) $(NP_JPEG_REQUIRE)
+NP_KUBRIDGE_SYMS := kuKernelFlushCaches kuPowerGetSysClockFrequency kuKernelRegisterExceptionHandler kuKernelReleaseExceptionHandler
+NP_KUBRIDGE_REQUIRE := $(addprefix -Wl$(comma)--require-defined=,$(NP_KUBRIDGE_SYMS))
+$(D)/mscharged-np.elf: NP_REQUIRE := $(NP_REQUIRE_FLAGS) $(NP_LOCKSTEP_REQUIRE) $(NP_JPEG_REQUIRE) $(NP_KUBRIDGE_REQUIRE)
 $(D)/mscharged-np.elf: $(POBJS) $(NP_GAME_OBJS) $(filter %.a,$(NP_GAME_LIBS)) $(NP_VBUILD)/stubs/libkubridge_stub_weak.a $(NP_FORVM_OBJS)
 	$(call LINKRULE,$(NP_FORVM_OBJS) $(POBJS) $(NP_GAME_OBJS) $(NP_GAME_LIBS))
 	@$(VBIN)/arm-vita-eabi-nm $@ | grep -qE ' [TtW] _Z11NpLanActivev$$' || { echo "LOCKSTEP GUARD: NpLanActive is not defined in $@: MSC_SLIP would run in LAN / online play"; rm -f $@; false; }
 	@echo "lockstep guard: NpLanActive defined in the image (NpSlipDelta's session check is live)"
 	@for f in $(NP_JPEG_SYMS); do $(VBIN)/arm-vita-eabi-nm $@ | grep -qE " [TtW] $$f$$" || { echo "JPEG GUARD: $$f is not defined in $@: hardware JPEG would be dead"; rm -f $@; false; }; done
 	@echo "jpeg guard: the four sceJpeg calls are defined in the image (hardware JPEG can open)"
+	@for f in $(NP_KUBRIDGE_SYMS); do $(VBIN)/arm-vita-eabi-nm $@ | grep -qE " [TtW] $$f$$" || { echo "KUBRIDGE GUARD: $$f is not defined in $@: kubridge stub would stay dead"; rm -f $@; false; }; done
+	@echo "kubridge guard: all four kubridge weak stubs are defined in the image"
 	@for f in __env_lock __env_unlock; do h=$$($(VBIN)/arm-vita-eabi-nm -S $@ | awk -v f=$$f '$$4==f {print $$2}'); n=$$(( 0x$${h:-0} )); [ "$$n" -gt 8 ] || { echo "ENV LOCK GUARD: $$f is $$n bytes in $@ (the SDK's empty one is 2): getenv/setenv would not lock"; $(RM) $@; false; }; done
 	@echo "env lock guard: __env_lock and __env_unlock are ours (np_vita_envlock.cpp), not libc's empty ones"
 # diag13 (MSC_SAMPLER): sceKernelSuspendThreadForVM / ResumeThreadForVM / GetThreadContextForVM must not be able to stop the eboot from loading on a firmware or setup that lacks them. The
@@ -155,8 +168,8 @@ VPK_FILES := -a $(ART_ICON)=sce_sys/icon0.png \
 	-a $(ART_BG)=sce_sys/livearea/contents/bg.png \
 	-a $(ART_START)=sce_sys/livearea/contents/startup.png
 # Keep legal notices inside standalone VPKs as well as the source bundle.
-NOTICE_ROOT := $(abspath ..)
-NOTICE_FILES := $(wildcard $(NOTICE_ROOT)/licenses/*.txt) $(NOTICE_ROOT)/THIRD_PARTY_NOTICES.md \
+NOTICE_ROOT := $(abspath $(NPV_DIR)/../../..)
+NOTICE_FILES := $(wildcard $(NOTICE_ROOT)/licenses/*) $(NOTICE_ROOT)/THIRD_PARTY_NOTICES.md \
                 $(wildcard $(NOTICE_ROOT)/renderer/third_party/LICENSE-*)
 VPK_FILES += $(foreach f,$(NOTICE_FILES),-a $(f)=licenses/$(notdir $(f)))
 ifneq ($(NP_ART_DIR),)

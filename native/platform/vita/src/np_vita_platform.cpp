@@ -220,6 +220,9 @@ void OnFramePresented() {
     lastFrames = frames;
 }
 
+// MEM-4: weak hook defined in native/src/NL/nlMemory.cpp returning game-heap free/largest bytes under bounded NpHeapTryLock (0 if lock busy).
+extern "C" int NpGameHeapFigures(unsigned* stdFree, unsigned* stdLargest, unsigned* virtFree, unsigned* virtLargest) __attribute__((weak));
+
 // The memory line: figures only, built on the caller's stack (it runs from the 30-second timer of the stall-watch thread and from a failing allocation).
 size_t MemoryLine(char* out, size_t cap) {
     if (!out || cap == 0) return 0;
@@ -240,7 +243,16 @@ size_t MemoryLine(char* out, size_t cap) {
     n = std::snprintf(out, cap, "C heap in use %u KiB (extent %u KiB, free %u KiB in %u pieces); %s", static_cast<unsigned>(heap.uordblks / 1024),
                       static_cast<unsigned>(heap.arena / 1024), static_cast<unsigned>(heap.fordblks / 1024), static_cast<unsigned>(heap.ordblks), vgx);
 #endif
-    return n < 0 ? 0 : (static_cast<size_t>(n) < cap ? static_cast<size_t>(n) : cap - 1);
+    size_t len = n < 0 ? 0 : (static_cast<size_t>(n) < cap ? static_cast<size_t>(n) : cap - 1);
+    if (NpGameHeapFigures && len + 1 < cap) {
+        unsigned stdFree = 0, stdLargest = 0, virtFree = 0, virtLargest = 0;
+        const int extra = NpGameHeapFigures(&stdFree, &stdLargest, &virtFree, &virtLargest)
+            ? std::snprintf(out + len, cap - len, "; game_std=%u/%uK game_virt=%u/%uK",
+                            stdFree / 1024u, stdLargest / 1024u, virtFree / 1024u, virtLargest / 1024u)
+            : std::snprintf(out + len, cap - len, "; game_heap=busy");
+        if (extra > 0) len = (len + static_cast<size_t>(extra) < cap) ? (len + static_cast<size_t>(extra)) : (cap - 1);
+    }
+    return len;
 }
 
 void ShowFatal(const char* category, const char* details) noexcept {
@@ -288,9 +300,9 @@ extern "C" void NpPlatformFatal(const char* category, const char* details) { Vit
 // this, and without it the player's log said nothing about memory (the caller wrote through a null pointer). One FATAL line with the heap's state,
 // written to the card before the abort.
 extern "C" void NpPlatformHostAllocFailed(size_t size) {
-    char figures[400];
+    char figures[480];
     VitaPlatform::MemoryLine(figures, sizeof(figures));
-    char text[560];
+    char text[640];
     std::snprintf(text, sizeof(text), "FATAL: host heap exhausted: a request for %lu KiB found no room; %s", static_cast<unsigned long>(size / 1024u), figures);
     VitaLog::Event(text);
 }
@@ -346,7 +358,7 @@ extern "C" void NpPlatformBootMark(const char* what) {
 
 #if defined(__vita__)
 extern "C" int NpVitaCpuMHz(void) { return scePowerGetArmClockFrequency(); }
-extern "C" void NpVitaKeepAwake(void) { sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DEFAULT); }
+extern "C" void NpVitaKeepAwake(void) { sceKernelPowerTick(SCE_KERNEL_POWER_TICK_DISABLE_AUTO_SUSPEND); }
 extern "C" int VgxQuiesceForExit(unsigned ms) __attribute__((weak));   // renderer/src/vgx_play.cpp
 extern "C" void NpPlatformExit(int code) {
     if (code == 0 && VitaThreads::ClearCore3MarkerOnExit) VitaThreads::ClearCore3MarkerOnExit();

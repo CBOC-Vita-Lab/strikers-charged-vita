@@ -79,6 +79,9 @@ int main() {
     CHECK(PictureIsPlainCopy(PictureUpscale(944, 536, 960, 544)));
     CHECK(!PictureIsPlainCopy(PictureUpscale(848, 480, 960, 544)));
     CHECK(!PictureIsPlainCopy(PictureUpscale(1000, 600, 960, 544)));   // (drawn larger than the screen: the host's own rule)
+    // GFX-4: width-only stretch (dh == h, e.g. 800x544 -> 960x544) uses the horizontal ratio directly (1.20 instead of sqrt(1.20) = 1.095)
+    CHECK(std::fabs(PictureUpscale(800, 544, 960, 544) - 1.2f) < 1e-5f);
+    CHECK(std::fabs(PictureUpscale(864, 544, 960, 544) - (960.0f / 864.0f)) < 1e-5f);
     CHECK(SharpenForUpscale(1.0f, 0.8f, 0.8f) == 0.0f);
     CHECK(SharpenForUpscale(1.02f, 0.8f, 0.8f) == 0.0f);
     CHECK(SharpenForUpscale(1.13f, 0.8f, 0.8f) > 0.27f && SharpenForUpscale(1.13f, 0.8f, 0.8f) < 0.31f);

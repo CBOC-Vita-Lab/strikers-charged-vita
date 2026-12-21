@@ -56,7 +56,7 @@ struct Fallback30 {
     }
 };
 
-// MSC_PICTURE_FLOORS: the presets with the Smooth 60 floor (vgx_floors.h ScaleFloor: the per-side scale of the game's own size that holds the floor's pixels, 1.13 of 640x448 for 800x456) as the lowest
+// MSC_PICTURE_FLOORS: the presets with the Smooth 60 floor (vgx_floors.h ScaleFloor: the per-side scale of the game's own size that holds the floor's pixels, 1.22 of 640x448 for 864x488) as the lowest
 // scale either number may have: no scene starts or ends below it (the old presets went down to 0.56, 448x320 at 0.70).
 inline Preset PresetForFloor(int kind, float minScale) {
     Preset p = PresetFor(kind);
@@ -86,7 +86,7 @@ inline int LevelFor(const float* scale, int count, int from, float want) {
 
 struct Gov {
     // configuration (MSC_LOCK60_*; defaults from the budget table)
-    float downAt = 0.90f;      // two of the last three frames over this share of the budget ask for a step
+    float downAt = 0.90f;      // three sustained frames over this share of the budget (with EMA over it) ask for a step
     float lateAt = 1.00f;      // one frame over this asks for a step at once
     float fit = 0.82f;         // a step down aims at this share of the budget (by the model, on the frame's own time)
     float upFit = 0.80f;       // a step up needs every proof frame's projected time under this share (a tenth of them may be over; none over upHard)
@@ -157,8 +157,8 @@ struct Gov {
         // down
         const bool askLateRaw = late && since >= lateGap && !inStartGrace;
         const bool askLate = askLateRaw && !steady;
-        if (askLateRaw && steady && !(hot >= 2 && ema > downAt * budget && since >= gap)) ++spikesHeld;
-        const bool askMean = hot >= 2 && ema > downAt * budget && since >= gap;
+        if (askLateRaw && steady && !(hot >= 3 && ema > downAt * budget && since >= gap)) ++spikesHeld;
+        const bool askMean = hot >= 3 && ema > downAt * budget && since >= gap;
         if ((askLate || askMean) && !holdUp) {
             const float own = askLate ? std::max(ms, ema) : ema;
             int l = level, k = 0;

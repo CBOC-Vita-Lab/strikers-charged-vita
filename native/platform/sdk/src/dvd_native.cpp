@@ -948,9 +948,13 @@ void keep_report() {
 
 void* keep_thread(void*) {
     for (;;) {
-        // twice a second: the heap under the release floor gives the cache back (a wait that ends at once when a file is asked for)
-        if (np_sem_timedwait_ns(&g_keep_sem, 500000000ull) == 0) {
-            if (g_sw.keepReleaseMib > 0 && g_keepBytes && heap_free_mib() < g_sw.keepReleaseMib) keep_release(((uint32_t)(g_sw.keepReleaseMib - heap_free_mib()) + 2u) * 1024u);
+        // v2.2: avoid 500 ms mallinfo() walks at prio 160 on Core 2 (global __malloc_lock priority inversion);
+        // keep_new_handler handles acute OOM immediately, and this background floor check runs every 30 s when idle.
+        if (np_sem_timedwait_ns(&g_keep_sem, 30000000000ull) == 0) {
+            if (g_sw.keepReleaseMib > 0 && g_keepBytes) {
+                const long freeMib = heap_free_mib();
+                if (freeMib < g_sw.keepReleaseMib) keep_release(((uint32_t)(g_sw.keepReleaseMib - freeMib) + 2u) * 1024u);
+            }
             continue;
         }
         for (;;) {

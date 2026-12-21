@@ -12,6 +12,7 @@
 #include <psp2/net/netctl.h>
 #include <psp2/sysmodule.h>
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,10 +21,10 @@ namespace NpNet {
 namespace {
 
 struct NetState {
-    bool moduleLoaded, netOwned, netctlOwned;
+    bool moduleLoaded, netOwned, netReady, netctlOwned;
     void* pool;
     uint32_t ip;   // our address when the socket was opened
-    NetState() : moduleLoaded(false), netOwned(false), netctlOwned(false), pool(0), ip(0) {}
+    NetState() : moduleLoaded(false), netOwned(false), netReady(false), netctlOwned(false), pool(0), ip(0) {}
 } g_state;
 
 uint32_t ParseDotted(const char* text) {
@@ -35,13 +36,23 @@ uint32_t ParseDotted(const char* text) {
 }
 
 // The network stack up (idempotent, shares what the Wi-Fi LAN backend started). The console's own address, or 0 when Wi-Fi is not connected.
+// v2.2 (Galaxy triage-5 bug 11): both the game thread (VitaUdp::Open) and resolver thread (ResolveIpv4) call NetUp();
+// serialize module load / sceNetInit / sceNetCtlInit / g_state updates so concurrent callers cannot double-init or leak the pool.
+static pthread_mutex_t g_netUpLock = PTHREAD_MUTEX_INITIALIZER;
+uint32_t NetUpLocked();
 uint32_t NetUp() {
+    pthread_mutex_lock(&g_netUpLock);
+    const uint32_t ip = NetUpLocked();
+    pthread_mutex_unlock(&g_netUpLock);
+    return ip;
+}
+uint32_t NetUpLocked() {
     if (sceSysmoduleIsLoaded(SCE_SYSMODULE_NET) != SCE_SYSMODULE_LOADED) {
         const int rc = sceSysmoduleLoadModule(SCE_SYSMODULE_NET);
-        if (rc < 0) { NPN_LOG("net module not loaded (0x%08X)\n", unsigned(rc)); return 0; }
-        g_state.moduleLoaded = true;
+        if (rc < 0 && sceSysmoduleIsLoaded(SCE_SYSMODULE_NET) != SCE_SYSMODULE_LOADED) { NPN_LOG("net module not loaded (0x%08X)\n", unsigned(rc)); return 0; }
+        if (rc >= 0) g_state.moduleLoaded = true;
     }
-    if (!g_state.netOwned) {
+    if (!g_state.netReady) {
         const int kPool = 1024 * 1024;   // C2: 1 MiB (the Wi-Fi LAN backend uses the same when it started the stack first: EBUSY below is then fine)
         void* pool = malloc(kPool);
         if (!pool) return 0;
@@ -52,20 +63,29 @@ uint32_t NetUp() {
         const int rc = sceNetInit(&param);
         if (rc >= 0) {
             g_state.netOwned = true;
+            g_state.netReady = true;
             g_state.pool = pool;
         } else {
             free(pool);
-            if (unsigned(rc) != unsigned(SCE_NET_ERROR_EBUSY)) { NPN_LOG("sceNetInit failed 0x%08X\n", unsigned(rc)); return 0; }
+            if (unsigned(rc) != unsigned(SCE_NET_ERROR_EBUSY)) { NPN_LOG("sceNetInit failed 0x%08X\n", unsigned(rc)); return 0; }   // not latched: the next call tries again
+            g_state.netReady = true;   // borrowed: someone else (the Wi-Fi LAN backend, ad hoc) started the stack
         }
     }
+    // D22-11: a borrowed stack (EBUSY above, netOwned false) can be terminated by its owner (MSC_NET_KEEP_STACK=0 radio path). When anything
+    // below fails on a borrowed stack, forget it so the next call probes sceNetInit again instead of trusting a stack that may be gone.
     if (!g_state.netctlOwned) {
         const int rc = sceNetCtlInit();
         if (rc >= 0) g_state.netctlOwned = true;
-        else if (unsigned(rc) != 0x80412102u) { NPN_LOG("sceNetCtlInit failed 0x%08X\n", unsigned(rc)); return 0; }
+        else if (unsigned(rc) != 0x80412102u) {
+            NPN_LOG("sceNetCtlInit failed 0x%08X\n", unsigned(rc));
+            if (!g_state.netOwned) g_state.netReady = false;
+            return 0;
+        }
     }
     int state = 0;
     if (sceNetCtlInetGetState(&state) < 0 || state != SCE_NETCTL_STATE_CONNECTED) {
         NPN_LOG("Wi-Fi is not connected (state %d)\n", state);
+        if (!g_state.netOwned) g_state.netReady = false;
         return 0;
     }
     SceNetCtlInfo info;

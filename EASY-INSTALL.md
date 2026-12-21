@@ -16,10 +16,12 @@ no FTP client.
 3. Click **Get** next to Mario Strikers Charged, or drop
    `Strikers-Charged-Vita-install.zip` / this repository's folder onto the
    window.
-4. Choose your own game: a Wii USA Rev 1 (`R4QE01`) ISO, RVZ or WBFS, or a
-   folder extracted with Dolphin. It checks it's the right disc and revision.
+4. Choose your own game: a Wii USA Rev 1 (`R4QE01`) ISO, RVZ, or WBFS (or any
+   format Dolphin opens), or a folder extracted with Dolphin. It checks it's
+   the right disc and revision.
 5. Choose `libshacccg.suprx` if it asks. It doesn't ask if the Vita already
-   has it.
+   has it in `ur0:data/` or `ur0:data/external/` (if you need to extract it on
+   your Vita first, run **ShaRKBR33D** from VitaDB).
 6. Click **Install**. Over Wi-Fi the game is installed with no button presses
    on the Vita. Over USB or a card reader, finish by pressing **X** on the VPK in
    VitaShell's `ux0:VPK` folder.

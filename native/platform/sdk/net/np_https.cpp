@@ -64,7 +64,7 @@ struct Slot {
     uint32_t gen;
     uint32_t seq;               // arrival order
     volatile int cancel;
-    bool released;              // released while running: the worker frees the slot at the end
+    int released;               // released while running: the worker frees the slot at the end (atomic int for lock-free poll validation)
     // the request, parsed and copied (read-only for the worker until it ends)
     char host[256];
     uint16_t port;
@@ -103,12 +103,24 @@ Slot* SlotOf(NpHttpsHandle h) {   // caller holds g_lock
     return (s->state != SS_FREE && s->gen == (h >> 8)) ? s : nullptr;
 }
 
-void FreeSlotMemory(Slot* s) {
-    free(s->body);
-    free(s->resp);
+inline bool TryLock(SpinLock& l) { return __atomic_exchange_n(&l.v, 1, __ATOMIC_ACQUIRE) == 0; }
+
+struct SlotBuffers {
+    uint8_t* body;
+    uint8_t* resp;
+};
+
+SlotBuffers DetachSlotMemory(Slot* s) {
+    SlotBuffers b = {s->body, s->resp};
     s->body = nullptr;
     s->resp = nullptr;
     s->body_len = s->resp_len = s->resp_cap = 0;
+    return b;
+}
+
+void FreeSlotBuffers(SlotBuffers b) {
+    free(b.body);
+    free(b.resp);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -150,6 +162,7 @@ struct Conn {
     char host[256];
     uint16_t port;
     int64_t last_used;
+    int64_t last_used_wall;     // WallSeconds() at last_used: MonoMs stops while the console sleeps, the wall clock does not
     int sys;                    // the last system error seen by the socket callbacks
     uint32_t version;
 };
@@ -159,14 +172,23 @@ struct DnsCacheEnt {
     char host[256];
     uint32_t ip;
     int64_t at_ms;
+    int64_t wall_sec;
 };
 DnsCacheEnt g_dnsCache[4];
 
 bool DnsCacheGet(const char* host, uint32_t* ip) {
     if (!host || !host[0] || strcmp(host, "localhost") == 0 || strcmp(host, "127.0.0.1") == 0) return false;
     const int64_t now = MonoMs();
+    const int64_t wall = WallSeconds();
     for (int i = 0; i < 4; i++) {
         if (g_dnsCache[i].at_ms && now >= g_dnsCache[i].at_ms && (now - g_dnsCache[i].at_ms) < 300000 && strcmp(g_dnsCache[i].host, host) == 0) {
+            if (wall > 0 && g_dnsCache[i].wall_sec > 0) {
+                const int64_t dw = wall - g_dnsCache[i].wall_sec;
+                if (dw < 0 || dw >= 300) {
+                    g_dnsCache[i].at_ms = 0;
+                    return false;
+                }
+            }
             *ip = g_dnsCache[i].ip;
             return true;
         }
@@ -191,6 +213,7 @@ void DnsCachePut(const char* host, uint32_t ip) {
     snprintf(g_dnsCache[victim].host, sizeof g_dnsCache[victim].host, "%s", host);
     g_dnsCache[victim].ip = ip;
     g_dnsCache[victim].at_ms = MonoMs();
+    g_dnsCache[victim].wall_sec = WallSeconds();
 }
 void DnsCacheDrop(const char* host) {
     if (!host || !host[0]) return;
@@ -406,6 +429,7 @@ int Connect(Ctx& c) {
     g_conn.host[sizeof g_conn.host - 1] = 0;
     g_conn.port = s->port;
     g_conn.last_used = MonoMs();
+    g_conn.last_used_wall = WallSeconds();
     c.connecting = false;
     return 0;
 }
@@ -637,10 +661,11 @@ int ParseHead(Ctx& c, const char* buf, size_t len, Head& h) {
 }
 
 // Sends the request and reads the answer. 0 = answer complete (error may still be HTTP_STATUS/REDIRECT, set here); -1 = failed.
-// *any_bytes is set once any byte of the answer arrived (a reused connection that died before that may be retried).
-int Exchange(Ctx& c, bool* any_bytes, bool* keep) {
+// *any_bytes is set once any byte of the answer arrived; *sent_all is set once the full request was sent (used to gate POST timeout retries).
+int Exchange(Ctx& c, bool* any_bytes, bool* sent_all, bool* keep) {
     Slot* s = c.s;
     *any_bytes = false;
+    *sent_all = false;
     *keep = false;
     SetStage(c, NP_HTTPS_S_SEND);
     c.connecting = false;
@@ -670,6 +695,7 @@ int Exchange(Ctx& c, bool* any_bytes, bool* keep) {
     if (n == 0 || n >= sizeof head) return Fail(c, NP_HTTPS_E_BAD_REQUEST, "request head too long");
     if (SendAll(c, (const uint8_t*)head, (size_t)n) != 0) return -1;
     if (s->body_len && SendAll(c, s->body, s->body_len) != 0) return -1;
+    *sent_all = true;
 
     // answer head: read until the blank line (interim 1xx answers are skipped)
     SetStage(c, NP_HTTPS_S_RESPONSE);
@@ -801,7 +827,9 @@ void RunRequest(Slot* s) {
             // a kept connection serves only the same host and port, while fresh, and only if the server has not closed or sent unexpected data;
             // TLS 1.3 servers (Cloudflare, Fastly) send post-handshake NewSessionTicket records, which we drain here before deciding reuse.
             const int64_t now = MonoMs();
-            const bool fresh = s->keep_alive && now >= g_conn.last_used && (now - g_conn.last_used) < 30000 && g_conn.port == s->port && strcmp(g_conn.host, s->host) == 0;
+            const int64_t wallNow = WallSeconds();
+            const int64_t idleWall = (wallNow > 0 && g_conn.last_used_wall > 0) ? (wallNow - g_conn.last_used_wall) : 0;  // (a sleep in between: the NAT / server dropped it, no RST arrives)
+            const bool fresh = s->keep_alive && now >= g_conn.last_used && (now - g_conn.last_used) < 30000 && idleWall >= 0 && idleWall < 30 && g_conn.port == s->port && strcmp(g_conn.host, s->host) == 0;
             if (fresh && attempt == 0 && tls::Pending(g_conn.tls) == 0) {
                 int w = SockWait(&g_conn.sock, false, 0);
                 // Drain TLS 1.3 post-handshake NewSessionTicket records, including multiple tickets packed into one TCP segment (T_NEW_TICKET).
@@ -833,11 +861,18 @@ void RunRequest(Slot* s) {
         }
         s->res.reused_connection = reused ? 1 : 0;
         s->res.tls_version = g_conn.version;
-        bool any = false, keep = false;
-        const int rc = Exchange(c, &any, &keep);
+        bool any = false, sent_all = false, keep = false;
+        const int rc = Exchange(c, &any, &sent_all, &keep);
         if (rc != 0) {
             if (!reused && c.dns_cached && !s->cancel) DnsCacheDrop(s->host);
-            const bool dead_reuse = reused && !any && s->res.error == NP_HTTPS_E_IO && !s->cancel;
+            const bool idempotent = strcmp(s->method, "GET") == 0 || strcmp(s->method, "HEAD") == 0;
+            // NET-9: do not retry timed-out held polls (t_io > DefaultIoMs()) or timeouts without enough total budget left for another IO wait.
+            const bool held_poll = s->t_io > DefaultIoMs();
+            const bool timeout_retryable = s->res.error == NP_HTTPS_E_TIMEOUT && (idempotent || !sent_all) && !held_poll;
+            const bool io_retryable = s->res.error == NP_HTTPS_E_IO;
+            const int64_t left = c.total_end - MonoMs();
+            const bool has_budget = io_retryable ? (left > 500) : (left >= (int64_t)s->t_io);
+            const bool dead_reuse = reused && !any && (io_retryable || timeout_retryable) && !s->cancel && has_budget;
             ConnClose(false);
             if (dead_reuse && attempt == 0) {   // the server had closed the idle connection: once more on a fresh one
                 free(s->resp);
@@ -849,7 +884,7 @@ void RunRequest(Slot* s) {
             }
             goto done;
         }
-        if (keep && s->res.error != NP_HTTPS_E_REDIRECT) { g_conn.last_used = MonoMs(); }
+        if (keep && s->res.error != NP_HTTPS_E_REDIRECT) { g_conn.last_used = MonoMs(); g_conn.last_used_wall = WallSeconds(); }
         else ConnClose(true);
         break;
     }
@@ -911,29 +946,41 @@ void WorkerMain(void*) {
             Slot* s = &g_slots[i];
             if (s->state == SS_QUEUED && (!next || (int32_t)(s->seq - best) < 0)) { next = s; best = s->seq; }
         }
-        if (next) next->state = SS_RUNNING;
+        if (next) {
+            __atomic_store_n(&next->state, SS_RUNNING, __ATOMIC_RELEASE);
+        }
         g_lock.unlock();
         if (__atomic_load_n(&g_quit, __ATOMIC_ACQUIRE)) {
-            if (next) { g_lock.lock(); next->state = SS_QUEUED; g_lock.unlock(); }
+            if (next) {
+                g_lock.lock();
+                __atomic_store_n(&next->state, SS_QUEUED, __ATOMIC_RELEASE);
+                g_lock.unlock();
+            }
             break;
         }
         if (!next) {
             EventWait(g_event, 1000);
 #if defined(NP_HTTPS_HAVE_TLS)
-            if (g_conn.open && MonoMs() - g_conn.last_used > 30000) ConnClose(true);   // an idle kept connection is not held longer than its life
+            if (g_conn.open) {
+                const int64_t wallNow = WallSeconds();
+                const int64_t idleWall = (wallNow > 0 && g_conn.last_used_wall > 0) ? (wallNow - g_conn.last_used_wall) : 0;
+                if (MonoMs() - g_conn.last_used > 30000 || idleWall < 0 || idleWall >= 30) ConnClose(true);   // an idle kept connection is not held longer than its life
+            }
 #endif
             continue;
         }
         RunRequest(next);
+        SlotBuffers to_free = {nullptr, nullptr};
         g_lock.lock();
         if (next->released) {
-            FreeSlotMemory(next);
-            next->state = SS_FREE;
-            next->released = false;
+            to_free = DetachSlotMemory(next);
+            __atomic_store_n(&next->state, SS_FREE, __ATOMIC_RELEASE);
+            __atomic_store_n(&next->released, 0, __ATOMIC_RELEASE);
         } else {
-            next->state = SS_DONE;
+            __atomic_store_n(&next->state, SS_DONE, __ATOMIC_RELEASE);
         }
         g_lock.unlock();
+        FreeSlotBuffers(to_free);
     }
 #if defined(NP_HTTPS_HAVE_TLS)
     ConnClose(true);
@@ -1132,18 +1179,18 @@ NpHttpsHandle np_https_start(const NpHttpsRequest* rq, NpHttpsError* err) {
     uint32_t gen = ++g_genCounter & 0xFFFFFFu;
     if (gen == 0) gen = ++g_genCounter & 0xFFFFFFu;
     *s = *t;                     // (copies the parsed request; the rest of t is zero)
-    s->gen = gen;
+    __atomic_store_n(&s->gen, gen, __ATOMIC_RELAXED);
     s->seq = ++g_seqCounter;
     s->body = body;
     s->body_len = rq->body_len;
     s->cancel = 0;
-    s->released = false;
+    __atomic_store_n(&s->released, 0, __ATOMIC_RELAXED);
     s->stage = NP_HTTPS_S_QUEUED;
     s->got = 0;
     s->resp = nullptr;
     s->resp_len = s->resp_cap = 0;
     memset(&s->res, 0, sizeof s->res);
-    s->state = SS_QUEUED;
+    __atomic_store_n(&s->state, SS_QUEUED, __ATOMIC_RELEASE);
     g_lock.unlock();
     free(t);
     EventSignal(g_event);
@@ -1152,7 +1199,19 @@ NpHttpsHandle np_https_start(const NpHttpsRequest* rq, NpHttpsError* err) {
 }
 
 int np_https_poll(NpHttpsHandle h, NpHttpsResult* out) {
-    g_lock.lock();
+    const uint32_t idx = (h & 0xFFu);
+    if (idx < 1 || idx > NP_HTTPS_SLOTS) return -1;
+    const Slot* probe = &g_slots[idx - 1];
+    if (!TryLock(g_lock)) {
+        // Validate handle atomically so invalid/released handles never return 0 under lock contention;
+        // preserve caller's previous *out snapshot instead of zeroing to QUEUED/0 bytes.
+        const int st = __atomic_load_n(&probe->state, __ATOMIC_ACQUIRE);
+        const uint32_t gen = __atomic_load_n(&probe->gen, __ATOMIC_ACQUIRE);
+        const int rel = __atomic_load_n(&probe->released, __ATOMIC_ACQUIRE);
+        if (st == SS_FREE || gen != (h >> 8) || rel != 0) return -1;
+        if (out && !out->body) out->body = kEmpty;
+        return 0;
+    }
     Slot* s = SlotOf(h);
     if (!s || s->released) { g_lock.unlock(); return -1; }
     if (s->state != SS_DONE) {
@@ -1185,7 +1244,7 @@ void np_https_cancel(NpHttpsHandle h) {
             s->res.error = NP_HTTPS_E_CANCELLED;
             s->res.stage = NP_HTTPS_S_QUEUED;
             snprintf(s->res.message, sizeof s->res.message, "cancelled");
-            s->state = SS_DONE;
+            __atomic_store_n(&s->state, SS_DONE, __ATOMIC_RELEASE);
         } else if (s->state == SS_RUNNING) {
             s->cancel = 1;
             abort_dns = true;
@@ -1197,19 +1256,21 @@ void np_https_cancel(NpHttpsHandle h) {
 
 void np_https_release(NpHttpsHandle h) {
     bool abort_dns = false;
+    SlotBuffers to_free = {nullptr, nullptr};
     g_lock.lock();
     Slot* s = SlotOf(h);
     if (s && !s->released) {
         if (s->state == SS_RUNNING) {
             s->cancel = 1;
-            s->released = true;   // the worker frees it
+            __atomic_store_n(&s->released, 1, __ATOMIC_RELEASE);   // the worker frees it
             abort_dns = true;
         } else {
-            FreeSlotMemory(s);
-            s->state = SS_FREE;
+            to_free = DetachSlotMemory(s);
+            __atomic_store_n(&s->state, SS_FREE, __ATOMIC_RELEASE);
         }
     }
     g_lock.unlock();
+    FreeSlotBuffers(to_free);
     if (abort_dns) ResolveAbort();
 }
 
@@ -1228,13 +1289,15 @@ void np_https_shutdown(uint32_t timeout_ms) {
             __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
             EventDestroy(g_event);
             g_event = nullptr;
+            SlotBuffers to_free[NP_HTTPS_SLOTS];
             g_lock.lock();
             for (int i = 0; i < NP_HTTPS_SLOTS; i++) {
-                FreeSlotMemory(&g_slots[i]);
-                g_slots[i].state = SS_FREE;
-                g_slots[i].released = false;
+                to_free[i] = DetachSlotMemory(&g_slots[i]);
+                __atomic_store_n(&g_slots[i].state, SS_FREE, __ATOMIC_RELEASE);
+                __atomic_store_n(&g_slots[i].released, 0, __ATOMIC_RELEASE);
             }
             g_lock.unlock();
+            for (int i = 0; i < NP_HTTPS_SLOTS; i++) FreeSlotBuffers(to_free[i]);
         }
     }
     g_workerLock.unlock();

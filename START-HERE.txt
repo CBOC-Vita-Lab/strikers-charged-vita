@@ -1,4 +1,4 @@
-MARIO STRIKERS CHARGED FOR PS VITA - VERSION 1.3
+MARIO STRIKERS CHARGED FOR PS VITA - VERSION 2.2
 ================================================
 
 Thanks for downloading! This is a native PS Vita version of Mario Strikers
@@ -7,10 +7,11 @@ Charged. You need your own copy of the Wii game; no game data is included.
 
 WHAT YOU NEED
 -------------
-- A Vita with homebrew enabled and VitaShell
+- A PS Vita (firmware 3.60-3.74 with HENkaku/Enso) and VitaShell
 - Your own Mario Strikers Charged disc: Wii, USA, Rev 1 (R4QE01),
-  as an ISO, RVZ or extracted folder
-- libshacccg.suprx in ur0:data/ (most homebrew-ready Vitas already have it)
+  as an ISO, RVZ, or WBFS (or any format Dolphin opens), or an extracted folder
+- libshacccg.suprx in ur0:data/ (or ur0:data/external/; most homebrew-ready
+  Vitas already have it — if not, run ShaRKBR33D on your Vita to extract it)
 - About 3 GB of free space
 
 
@@ -30,8 +31,12 @@ MANUAL INSTALL
    MANUAL-PREPARE-GAME.md shows how. Then copy them so you have:
      ux0:data/mscharged/game/sys/
      ux0:data/mscharged/game/files/
+   (Optional: if you keep game data on a uma0: card/USB drive, you can put
+   sys/ and files/ in uma0:data/mscharged/game/ instead; saves and settings
+   stay on ux0:data/mscharged/.)
 
-3. Check that ur0:data/libshacccg.suprx is there. If not, copy your own.
+3. Check that ur0:data/libshacccg.suprx (or ur0:data/external/libshacccg.suprx)
+   is present. If not, run ShaRKBR33D on your Vita to extract it.
 
 4. Open the VPK in VitaShell, install it, and launch the bubble.
 
@@ -48,6 +53,7 @@ HAVE FUN
 --------
 Controls: CONTROLS.md
 What's new: CHANGELOG.md
-Known issues: KNOWN-ISSUES.md
+Known issues & bug reports: KNOWN-ISSUES.md
 Pause a match and pick VITA SETTINGS (or OPTIONS > VITA SETTINGS in the main menu) to change options.
 If a setting ever stops the game from starting, hold L + R while it starts (SAFE START) to reset the settings.
+If the game crashes or something goes wrong, see "If The Game Crashes / Reporting A Problem" in KNOWN-ISSUES.md.

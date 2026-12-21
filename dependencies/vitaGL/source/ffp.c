@@ -829,9 +829,12 @@ uint8_t reload_ffp_shaders(SceGxmVertexAttribute *attrs, SceGxmVertexStream *str
 			sceIoRead(f, ffp_vertex_program, size);
 			sceIoClose(f);
 		} else {
+			vgl_compiler_enter();
 			// Restarting vitaShaRK if we released it before
-			if (!is_shark_online)
-				start_shader_compiler();
+			if (!__atomic_load_n(&is_shark_online, __ATOMIC_ACQUIRE) && !vgl_ensure_shader_compiler()) {
+				vgl_compiler_leave();
+				SET_GL_ERROR_WITH_RET(GL_INVALID_OPERATION, 0)
+			}
 
 			// Compiling the new shader
 			char vshader[8192];
@@ -841,6 +844,7 @@ uint8_t reload_ffp_shaders(SceGxmVertexAttribute *attrs, SceGxmVertexStream *str
 			ffp_vertex_program = (SceGxmProgram *)vglMalloc(size);
 			vgl_fast_memcpy((void *)ffp_vertex_program, (void *)t, size);
 			shark_clear_output();
+			vgl_compiler_leave();
 				
 			// Saving compiled shader in filesystem cache
 			f = sceIoOpen(fname, SCE_O_WRONLY | SCE_O_TRUNC | SCE_O_CREAT, 0777);
@@ -1057,9 +1061,12 @@ uint8_t reload_ffp_shaders(SceGxmVertexAttribute *attrs, SceGxmVertexStream *str
 			sceIoRead(f, ffp_fragment_program, size);
 			sceIoClose(f);
 		} else {
+			vgl_compiler_enter();
 			// Restarting vitaShaRK if we released it before
-			if (!is_shark_online)
-				start_shader_compiler();
+			if (!__atomic_load_n(&is_shark_online, __ATOMIC_ACQUIRE) && !vgl_ensure_shader_compiler()) {
+				vgl_compiler_leave();
+				SET_GL_ERROR_WITH_RET(GL_INVALID_OPERATION, 0)
+			}
 
 			// Compiling the new shader
 			char fshader[8192];
@@ -1129,6 +1136,7 @@ uint8_t reload_ffp_shaders(SceGxmVertexAttribute *attrs, SceGxmVertexStream *str
 			ffp_fragment_program = (SceGxmProgram *)vglMalloc(size);
 			vgl_fast_memcpy((void *)ffp_fragment_program, (void *)t, size);
 			shark_clear_output();
+			vgl_compiler_leave();
 
 			// Saving compiled shader in filesystem cache
 			f = sceIoOpen(fname, SCE_O_WRONLY | SCE_O_CREAT | SCE_O_TRUNC, 0777);
@@ -1267,7 +1275,11 @@ uint8_t reload_ffp_shaders(SceGxmVertexAttribute *attrs, SceGxmVertexStream *str
 					}
 				}
 			}
-			sceClibMemcpy(buffer, ffp_fragment_unif_buf, ffp_fragment_unif_buf_size);
+			if (buffer) {
+				sceClibMemcpy(buffer, ffp_fragment_unif_buf, ffp_fragment_unif_buf_size);
+				if (__builtin_expect(vgl_unif_pool_cached, 0))
+					vgl_dcache_flush(buffer, ffp_fragment_unif_buf_size);
+			}
 		}
 		dirty_frag_unifs = 0;
 	}
@@ -1320,7 +1332,11 @@ uint8_t reload_ffp_shaders(SceGxmVertexAttribute *attrs, SceGxmVertexStream *str
 				}
 			}
 		}
-		sceClibMemcpy(buffer, ffp_vertex_unif_buf, ffp_vertex_unif_buf_size);
+		if (buffer) {
+			sceClibMemcpy(buffer, ffp_vertex_unif_buf, ffp_vertex_unif_buf_size);
+			if (__builtin_expect(vgl_unif_pool_cached, 0))
+				vgl_dcache_flush(buffer, ffp_vertex_unif_buf_size);
+		}
 		dirty_vert_unifs = 0;
 	}
 #ifdef HAVE_PROFILING

@@ -123,6 +123,120 @@ int main() {
         b.draws[1].rs.colorWrite = 1; // shadow volume writing color -> must refuse
         CHECK(!svol::PlanBuffer(b, b.draws.data(), 640, 448, true, p), "color-writing vol draw must refuse");
     }
-    std::printf("PASS svol_stencil (all 6 invariant suites)\n");
+    // 7. 0-volume shadow pass: refused when initialAlphaZero=false and no in-buffer full-EFB zero-alpha clear.
+    {
+        CmdBuf b{};
+        DrawRec opaque{};
+        opaque.layer = 6;
+        opaque.rs.colorWrite = 1;
+        opaque.rs.alphaWrite = 0;
+        b.draws.push_back(opaque);
+        b.cmds.push_back({CMD_DRAW, 0});
+        b.copyTex.push_back(MakeAlphaCopy(42));
+        b.cmds.push_back({CMD_COPY_TEX, 0});
+        b.draws.push_back(MakeBlendDraw(42, 0));
+        b.cmds.push_back({CMD_DRAW, 1});
+        CHECK(!svol::PlanBuffer(b, b.draws.data(), 640, 448, true, p, nullptr, false),
+              "0-vol must refuse when initialAlphaZero=false");
+        CHECK(svol::PlanBuffer(b, b.draws.data(), 640, 448, true, p, nullptr, true),
+              "0-vol must allow when initialAlphaZero=true");
+        CHECK(p.active && p.volDraws == 0 && p.firstVolCmd == -1 && p.lastVolCmd == -1 && p.copyCmd == 1 && p.blendCmd == 2,
+              "0-vol plan fields");
+    }
+    // 8. 0-volume shadow pass: explicit full-EFB alpha=0 clear (after an earlier alpha write) enables elision; partial or elided-only refuses.
+    {
+        CmdBuf b{};
+        DrawRec alphaDraw{};
+        alphaDraw.layer = 6;
+        alphaDraw.rs.colorWrite = 1;
+        alphaDraw.rs.alphaWrite = 1;
+        b.draws.push_back(alphaDraw);
+        b.cmds.push_back({CMD_DRAW, 0});
+
+        CopyTexCmd clr{};
+        clr.skip = true;
+        clr.src = {0, 0, 640, 448};
+        clr.clear.enable = true;
+        clr.clear.alpha = true;
+        clr.clear.rgba[3] = 0.0f;
+        b.copyTex.push_back(clr);
+        b.cmds.push_back({CMD_COPY_TEX, 0});
+
+        b.copyTex.push_back(MakeAlphaCopy(42));
+        b.cmds.push_back({CMD_COPY_TEX, 1});
+        b.draws.push_back(MakeBlendDraw(42, 0));
+        b.cmds.push_back({CMD_DRAW, 1});
+        CHECK(svol::PlanBuffer(b, b.draws.data(), 640, 448, true, p, nullptr, false),
+              "0-vol must allow after full-EFB clearA=0");
+        CHECK(p.active && p.volDraws == 0 && p.copyCmd == 2 && p.blendCmd == 3, "0-vol after clear fields");
+
+        // Partial rect clear must refuse:
+        b.copyTex[0].src = {0, 0, 320, 448};
+        CHECK(!svol::PlanBuffer(b, b.draws.data(), 640, 448, true, p, nullptr, false),
+              "0-vol must refuse after partial-EFB clearA=0");
+
+        // Elided clear (clear.enable=false) without initialAlphaZero must refuse:
+        b.copyTex[0].src = {0, 0, 640, 448};
+        b.copyTex[0].clear.enable = false;
+        b.copyTex[0].clearElided = true;
+        CHECK(!svol::PlanBuffer(b, b.draws.data(), 640, 448, true, p, nullptr, false),
+              "0-vol must refuse when clear is elided without initialAlphaZero");
+    }
+    // 9. 0-volume shadow pass: fromPass CopyTex EFB clear (non-zero alpha) invalidates initialAlphaZero=true; fromPass full clearA=0 proves alpha=0.
+    {
+        CmdBuf b{};
+        PassCmd pass{};
+        pass.rect = {0, 0, 320, 224};
+        b.passes.push_back(pass);
+        b.cmds.push_back({CMD_PASS_BEGIN, 0});
+
+        CopyTexCmd endPass{};
+        endPass.texId = 77;
+        endPass.fromPass = true;
+        endPass.src = {0, 0, 640, 448};
+        endPass.clear.enable = true;
+        endPass.clear.alpha = true;
+        endPass.clear.rgba[3] = 1.0f;
+        b.copyTex.push_back(endPass);
+        b.cmds.push_back({CMD_COPY_TEX, 0});
+
+        b.copyTex.push_back(MakeAlphaCopy(42));
+        b.cmds.push_back({CMD_COPY_TEX, 1});
+        b.draws.push_back(MakeBlendDraw(42, 0));
+        b.cmds.push_back({CMD_DRAW, 0});
+        CHECK(!svol::PlanBuffer(b, b.draws.data(), 640, 448, true, p, nullptr, true),
+              "0-vol must refuse when fromPass CopyTex clears EFB alpha to 1.0");
+
+        // Switching fromPass clear to alpha=0 proves EFB alpha is zero even with initialAlphaZero=false:
+        b.copyTex[0].clear.rgba[3] = 0.0f;
+        CHECK(svol::PlanBuffer(b, b.draws.data(), 640, 448, true, p, nullptr, false),
+              "0-vol must allow when fromPass CopyTex clears full EFB alpha to 0.0");
+    }
+    // 10. CMD_VARIANT / CMD_SHADER / CMD_PROGRAM inside [firstVolCmd, blendCmd] or [zeroCopy, zeroBlend] must refuse.
+    {
+        const CmdType forbidden[3] = {CMD_VARIANT, CMD_SHADER, CMD_PROGRAM};
+        for (CmdType bad : forbidden) {
+            // Between volume draws (inside [firstVolCmd, copyCmd])
+            CmdBuf b = BuildValid(false);
+            b.cmds.insert(b.cmds.begin() + 2, Cmd{bad, 0});
+            CHECK(!svol::PlanBuffer(b, b.draws.data(), 640, 448, true, p), "forbidden cmd between volumes must refuse");
+
+            // Between copyCmd and blendCmd (inside [copyCmd, blendCmd])
+            CmdBuf b2 = BuildValid(false);
+            b2.cmds.insert(b2.cmds.begin() + 4, Cmd{bad, 0});
+            CHECK(!svol::PlanBuffer(b2, b2.draws.data(), 640, 448, true, p), "forbidden cmd before blend must refuse");
+
+            // Between zeroCopy and zeroBlend (0-vol pass)
+            CmdBuf b3{};
+            b3.copyTex.push_back(MakeAlphaCopy(42));
+            b3.cmds.push_back({CMD_COPY_TEX, 0});
+            b3.cmds.push_back({bad, 0});
+            b3.draws.push_back(MakeBlendDraw(42, 0));
+            b3.cmds.push_back({CMD_DRAW, 0});
+            CHECK(!svol::PlanBuffer(b3, b3.draws.data(), 640, 448, true, p, nullptr, true),
+                  "forbidden cmd between 0-vol copy and blend must refuse");
+        }
+    }
+    std::printf("PASS svol_stencil (all 10 invariant suites)\n");
     return 0;
 }

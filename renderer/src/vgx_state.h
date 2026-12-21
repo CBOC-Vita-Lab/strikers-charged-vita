@@ -233,6 +233,8 @@ void SetPendingPosMtxMax(uint32_t row);
 // MSC_VGX_CULL: the bounding box of the next EmitStaticDraw's vertices as stored (min xyz, max xyz; the positions in the layout's first 12 bytes), or null
 // when the display-list cache has none (the draw is skinned, has non-finite positions, ...). Set by the cache around the call.
 extern const float* g_staticSegBounds;
+// MSC_VGX_CULL coherent plane hint (0..4: left, right, top, bottom, behind-eye; 7: visible/none). Set by the cache around EmitStaticDraw.
+extern uint8_t* g_staticSegCullPlane;
 // 1.3 MSC_VGX_PALMERGE (vgx_draw.cpp "palette runs"): set by the cache around EmitStaticDraw: the segment's kept decoded vertices (null: not kept) and
 // the serial of its buffer id; StaticSegVerts finds them again while the buffer is the same; PalMergeForget drops the combined buffers made from a
 // buffer that is being released; AllocStaticBufferIdFresh gives an id that was not freed in this frame.
@@ -320,6 +322,7 @@ uint32_t AcquireCopyTexture(const void* dest, uint16_t w, uint16_t h, uint32_t f
 uint32_t AllocTextureId(); // a back-end texture id that belongs to no guest texture (copy atlases)
 void DestroyCopyTexture(const void* dest);
 void InvalidateAllTextures();
+extern uint32_t g_tlutLoadGen;
 // MSC_VGX_TEXSAME=0|1|2 (fe26; code default 0, Vita plan 1): a texture bind of the object the slot holds, with no guest write notification since the slot's last bind, leaves the
 // bindings clean (vgx_play.cpp R_TEX), so ResolveState's early exit is taken for the draw. =2: the bindings are dirtied as before and each resolution is compared with the
 // slot's binding from before ("texsame: MISMATCH"). The counters feed the front-end report.

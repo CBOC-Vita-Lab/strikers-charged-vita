@@ -1,7 +1,7 @@
 // The smallest picture the renderer may draw (owner, 17 Nov 2026: "448x320 is unacceptable"). One named constant per mode; every ladder (the Quality hold ladder, the held-scene ladder, the
 // start tables, the Smooth 60 presets, the dynamic-resolution levels) is cut at it, and renderer/tests/floors.cpp fails when a rung below it is reachable.
 //   Quality (MSC_PICTURE_HOLD): never below 864x488 (0.90 of 960x544) in live play, replays, cut-scenes, Mega Strikes and menus.
-//   Smooth 60 (MSC_LOCK60):     never below 800x456 (0.8333 of 960x544), the very lowest; when 60 does not hold there the frame-rate controller goes to a steady 30 and the picture goes back up.
+//   Smooth 60 (MSC_LOCK60):     never below 864x488 (421,632 px, matching Quality); rungs run 960x544 -> 864x544 -> 800x544 (435,200 px); when 60 does not hold there the frame-rate controller goes to a steady 30 and the picture goes back up.
 // Pure, no platform includes. Render only: the size of the picture reaches nothing the simulation or the network reads.
 #pragma once
 #include <algorithm>
@@ -17,8 +17,8 @@ constexpr int kScreenW = 960, kScreenH = 544;
 #define VGX_FLOOR_QUALITY_H 488
 #endif
 #ifndef VGX_FLOOR_SMOOTH_W
-#define VGX_FLOOR_SMOOTH_W 800
-#define VGX_FLOOR_SMOOTH_H 456
+#define VGX_FLOOR_SMOOTH_W 864
+#define VGX_FLOOR_SMOOTH_H 488
 #endif
 constexpr int kQualityMinW = VGX_FLOOR_QUALITY_W, kQualityMinH = VGX_FLOOR_QUALITY_H;   // MSC_PICTURE_HOLD
 constexpr int kSmoothMinW = VGX_FLOOR_SMOOTH_W, kSmoothMinH = VGX_FLOOR_SMOOTH_H;       // MSC_LOCK60
@@ -26,8 +26,8 @@ constexpr int kSmoothMinW = VGX_FLOOR_SMOOTH_W, kSmoothMinH = VGX_FLOOR_SMOOTH_H
 enum Mode { kQuality = 0, kSmooth = 1 };
 inline int MinW(int mode) { return mode == kSmooth ? kSmoothMinW : kQualityMinW; }
 inline int MinH(int mode) { return mode == kSmooth ? kSmoothMinH : kQualityMinH; }
-// A size is allowed when it has at least the floor's PIXELS: the ladders of the Smooth 60 mode draw in the game's own 4:3-ish shape (640x448 times a scale) and stretch it, so 728x512 holds
-// the pixels of 800x456; the Quality ladder is in the screen's shape, where the pixel test and the sides agree (864x488, 912x520).
+// A size is allowed when it has at least the floor's PIXELS: the ladders of the Smooth 60 mode draw in the game's own 4:3-ish shape (640x448 times a scale) and stretch it, so 800x544 (435,200 px) holds
+// at least the pixels of 864x488 (421,632 px); the Quality ladder is in the screen's shape, where the pixel test and the sides agree (864x488, 912x520).
 inline long MinPixels(int mode) { return static_cast<long>(MinW(mode)) * MinH(mode); }
 inline bool SizeAllowed(int mode, int w, int h) { return static_cast<long>(w) * h >= MinPixels(mode); }
 // How many of the leading entries of a ladder (sizes w[0], h[0] ... in the order they are taken, each smaller than the one before) are at or above the floor.
@@ -52,7 +52,7 @@ inline float ScaleFloor(int mode, int ownW, int ownH) {
     return std::ceil(s * 100.0f - 0.001f) / 100.0f;
 }
 // The Smooth 60 level table (MSC_LOCK60 with the floors): scale, and samples a pixel.
-// Rung 0 is the steady 30's FULL picture (960x544 2x when multisampling is on); rung 1 is full native 960x544 1x (zero upscale blur when GPU fits); rungs 2-3 are 768x544 and 728x512.
+// Rung 0 is the steady 30's FULL picture (960x544 2x when multisampling is on); rung 1 is full native 960x544 1x (zero upscale blur / Direct Display when GPU fits); rungs 2-3 are 864x544 and 800x544.
 struct SmoothRung { float s; int ms; };
 constexpr int kSmoothRungs = 4;
 // NATIVE 60 keeps the pacing, fill and crowd governors, but has no smaller EFB
@@ -61,8 +61,8 @@ inline int SmoothTable(int msaaTop, SmoothRung out[kSmoothRungs], int lock60 = 1
     out[0] = {1.50f, msaaTop >= 2 ? 2 : 1};
     out[1] = {1.50f, 1};
     if (lock60 == 2) return 2;
-    out[2] = {1.20f, 1};
-    out[3] = {1.13f, 1};
+    out[2] = {1.35f, 1};
+    out[3] = {1.25f, 1};
     return kSmoothRungs;
 }
 // The Quality level table of the dynamic ladder when the hold ladder is not in force (MSC_FPS=30, DYNAMIC RESOLUTION off, MSC_VITA_MSAA named, MSC_PICTURE_HOLD=0, LOCKED 30, PERFORMANCE; 18 Nov, F1 of
@@ -78,9 +78,10 @@ inline void QualityTable(int msaaTop, SmoothRung out[kQualityRungs]) {
     out[2] = {0.86f, 1};
     out[3] = {0.50f, 1};
 #else
-    out[0] = {1.50f, msaaTop >= 2 ? 2 : 1};
-    out[1] = {1.38f, 1};
-    out[2] = {1.30f, 1};
+    const int ms = msaaTop >= 2 ? 2 : 1;
+    out[0] = {1.50f, ms};
+    out[1] = {1.30f, ms};
+    out[2] = {1.26f, 1};
     out[3] = {ScaleFloor(kQuality, 640, 448), 1};
 #endif
 }

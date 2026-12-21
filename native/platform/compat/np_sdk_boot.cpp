@@ -4,7 +4,12 @@
 #include "np/np_sdk.h"
 
 namespace {
+#if defined(__vita__)
+// Run after EarlyBoot (init_priority 101) so LoadEnvFile() and NpGameRootPath() -> NP_DISC_DIR are ready first.
+__attribute__((constructor(103))) void NpBootSdk()
+#else
 __attribute__((constructor(101))) void NpBootSdk()
+#endif
 {
     NpSdkConfig cfg;
     NpSdk_ConfigDefaults(&cfg);   // NP_DISC_DIR, NP_DATA_DIR, NP_MEM1_MB ... from the environment
