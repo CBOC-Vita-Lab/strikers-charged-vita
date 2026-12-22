@@ -1,0 +1,45 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Mario Strikers Charged",
+  "project": "Mario Strikers Charged for PS Vita",
+  "system": "Wii",
+  "type": "port",
+  "targets": [
+    "PS Vita"
+  ],
+  "status": "released",
+  "original": {
+    "region": "USA",
+    "revision": "Rev 1",
+    "serial": "R4QE01"
+  },
+  "approach": "Native PS Vita port built from the reconstructed Wii source using VitaSDK and vitaGL.",
+  "maintainers": [
+    {
+      "name": "CBOC-Vita",
+      "link": "https://github.com/CBOC-Vita"
+    }
+  ],
+  "launchers": [
+    {
+      "path": "cboc-release.json",
+      "in": "repo",
+      "format": "CBOC Vita Installer"
+    }
+  ],
+  "links": [
+    {
+      "label": "Installation guide",
+      "url": "https://github.com/CBOC-Vita-Lab/strikers-charged-vita/blob/main/EASY-INSTALL.md"
+    },
+    {
+      "label": "Latest release",
+      "url": "https://github.com/CBOC-Vita-Lab/strikers-charged-vita/releases/latest"
+    },
+    {
+      "label": "Wii decompilation",
+      "url": "https://github.com/yannicksuter/mscharged-decomp"
+    }
+  ],
+  "notes": "Requires your own Wii USA Rev 1 disc image or extracted game files and libshacccg.suprx."
+}
